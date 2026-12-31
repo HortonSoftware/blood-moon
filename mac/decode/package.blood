@@ -1,0 +1,5 @@
+/// Mac: frames into pictures with VideoToolbox.
+Package {
+    name: "remote.mac.decode"
+    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.stream" }]
+}

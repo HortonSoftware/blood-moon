@@ -1,0 +1,7 @@
+/// Sessions as a pure state machine: channels, resend, reconnect and bitrate. Time and packets are handed in.
+Package {
+    name: "remote.session"
+    caps: []
+    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+    test_deps: [Dep { name: "remote.sim" }]
+}

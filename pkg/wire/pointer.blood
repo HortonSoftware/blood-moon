@@ -1,0 +1,135 @@
+/// The host's pointer. It isn't in the picture: the viewer draws it.
+namespace remote.wire
+
+/// Where the host's pointer is. The packet with the highest number wins.
+@derive(Copy, Eq, Show)
+pub struct PointerPlace {
+    /// The image to draw, or 0 while the host hides its pointer.
+    pub shape: u32,
+    /// The hot spot, in pixels of the host's picture. It can lie outside.
+    pub x: i32,
+    pub y: i32,
+}
+
+priv const FAR: i32 = 65_536
+
+priv fn PointerPlace.check(m: PointerPlace) fails { WireError } {
+    need(m.x >= -FAR && m.x <= FAR && m.y >= -FAR && m.y <= FAR, .Size)?
+}
+priv fn take_pointer_place(mut r: std.bytes.Reader) -> PointerPlace fails { WireError } {
+    let m = PointerPlace { shape: take_u32(mut r)?, x: take_i32(mut r)?, y: take_i32(mut r)? }
+    m.check()?
+    m
+}
+priv fn put_pointer_place(m: PointerPlace, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u32_le(m.shape)
+    out.push_u32_le(m.x.to_u32())
+    out.push_u32_le(m.y.to_u32())
+}
+
+/// How to draw a pointer image over the picture.
+@derive(Copy, Eq, Show)
+pub enum Blend {
+    /// Straight alpha.
+    Alpha,
+    /// Alpha 0 replaces the picture's pixel. Alpha 255 inverts it with the colour (exclusive or).
+    Invert,
+}
+
+/// The largest side of a pointer image. The host shrinks larger ones.
+pub const MAX_POINTER_SIDE: u16 = 256
+
+priv const SHAPE_FIELDS: u64 = 15
+/// Image data in every part but the last.
+pub const SHAPE_PART_LEN: u64 = MAX_BODY - SHAPE_FIELDS
+
+/// A whole pointer image. Few pixels, and the one thing here that isn't left on the card.
+@derive(Eq, Show)
+pub struct PointerImage {
+    /// From 1. The same number is always the same image.
+    pub shape: u32,
+    pub blend: Blend,
+    pub width: u16,
+    pub height: u16,
+    /// The pixel that does the pointing.
+    pub hot_x: u16,
+    pub hot_y: u16,
+    /// Blue, green, red, alpha for each pixel, row after row, no gaps.
+    pub data: Vec<u8>,
+}
+
+/// One packet's share of a pointer image. The size gives the length and the number of parts.
+@derive(Copy, Eq)
+pub struct ShapePart {
+    pub shape: u32,
+    pub blend: Blend,
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
+    /// Which part, from 0. It starts at `index * SHAPE_PART_LEN` in the image.
+    pub index: u16,
+    pub data: [u8],
+}
+
+/// The bytes of an image of this size.
+pub fn shape_len(width: u16, height: u16) -> u64 { width.to_u64() * height.to_u64() * 4 }
+
+/// The number of parts of an image of `len` bytes.
+pub fn shape_parts(len: u64) -> u64 { parts_of(len, SHAPE_PART_LEN) }
+
+/// Part `index` of `p`, ready to send. Fails when there is no such part or the image can't be sent.
+pub fn PointerImage.part(p: PointerImage, index: u64) -> ShapePart fails { WireError } {
+    need(p.data.len() == shape_len(p.width, p.height), .Shape)?
+    let size = match part_size(p.data.len(), SHAPE_PART_LEN, index) {
+        .Some(n) => n
+        .None => fail .Value { field: .Index }
+    }
+    let at = index * SHAPE_PART_LEN
+    let part = ShapePart {
+        shape: p.shape,
+        blend: p.blend,
+        width: p.width,
+        height: p.height,
+        hot_x: p.hot_x,
+        hot_y: p.hot_y,
+        index: index.to_u16(),
+        data: p.data[at..at + size],
+    }
+    part.check()?
+    part
+}
+
+priv fn ShapePart.check(m: ShapePart) fails { WireError } {
+    need(m.shape != 0, .Shape)?
+    need(m.width >= 1 && m.width <= MAX_POINTER_SIDE && m.height >= 1 && m.height <= MAX_POINTER_SIDE, .Size)?
+    need(m.hot_x < m.width && m.hot_y < m.height, .Shape)?
+    match part_size(shape_len(m.width, m.height), SHAPE_PART_LEN, m.index.to_u64()) {
+        .Some(n) => need(m.data.len() == n, .PartLength)?
+        .None => fail .Value { field: .Index }
+    }
+}
+priv fn take_shape_part(mut r: std.bytes.Reader, packet: [u8]) -> ShapePart from { packet } fails { WireError } {
+    let shape = take_u32(mut r)?
+    let blend: Blend = match take_u8(mut r)? { 1 => .Alpha, 2 => .Invert, _ => fail .Value { field: .Shape } }
+    let width = take_u16(mut r)?
+    let height = take_u16(mut r)?
+    let hot_x = take_u16(mut r)?
+    let hot_y = take_u16(mut r)?
+    let index = take_u16(mut r)?
+    let m = ShapePart { shape, blend, width, height, hot_x, hot_y, index, data: take_rest(mut r, packet)? }
+    m.check()?
+    m
+}
+priv fn put_shape_part(m: ShapePart, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u32_le(m.shape)
+    out.push(match m.blend { .Alpha => 1u8, .Invert => 2u8 })
+    out.push_u16_le(m.width)
+    out.push_u16_le(m.height)
+    out.push_u16_le(m.hot_x)
+    out.push_u16_le(m.hot_y)
+    out.push_u16_le(m.index)
+    out.push_bytes(m.data)
+}

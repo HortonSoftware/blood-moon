@@ -1,0 +1,51 @@
+/// Which packets arrived, and when. The host sets the bitrate from it, and each side finds its lost packets with it.
+namespace remote.wire
+
+/// The most packets one report covers.
+pub const MAX_REPORTED: u64 = 512
+/// The age of a packet that hasn't arrived.
+pub const MISSING: u16 = 0xFFFF
+/// One step of an age, in microseconds.
+pub const AGE_STEP_US: u64 = 16
+
+/// `ages[i]` tells about packet `first + i`: how long before `at_us` it came in, in steps of `AGE_STEP_US`, or
+/// `MISSING`. 0xFFFE means that long ago or longer. The last entry is the newest packet that arrived.
+@derive(Eq, Show)
+pub struct Report {
+    pub first: u64,
+    /// When this report was made, on the reporting computer's clock.
+    pub at_us: u64,
+    pub ages: Vec<u16>,
+}
+
+/// The age to report at `at_us` for a packet that came in at `arrived_us`.
+pub fn age_at(at_us: u64, arrived_us: u64) -> u16 {
+    if arrived_us >= at_us { return 0 }
+    let steps = (at_us - arrived_us) / AGE_STEP_US
+    if steps >= MISSING.to_u64() { MISSING - 1 } else { steps.to_u16() }
+}
+
+priv fn Report.check(m: Report) fails { WireError } {
+    let n = m.ages.len()
+    need(n >= 1 && n <= MAX_REPORTED, .Count)?
+    need(m.first != 0 && m.first <= std.u64.MAX - MAX_REPORTED, .Number)?
+    need(m.ages[n - 1] != MISSING, .Age)?
+}
+priv fn take_report(mut r: std.bytes.Reader) -> Report fails { WireError } {
+    let first = take_u64(mut r)?
+    let at_us = take_u64(mut r)?
+    let count = take_u16(mut r)?.to_u64()
+    need(count >= 1 && count <= MAX_REPORTED, .Count)?
+    let ages: Vec<u16> = Vec.with_capacity(count)
+    for _ in 0..count { ages.push(take_u16(mut r)?) }
+    let m = Report { first, at_us, ages }
+    m.check()?
+    m
+}
+priv fn put_report(m: Report, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u64_le(m.first)
+    out.push_u64_le(m.at_us)
+    out.push_u16_le(m.ages.len().to_u16())
+    for a in m.ages { out.push_u16_le(a) }
+}

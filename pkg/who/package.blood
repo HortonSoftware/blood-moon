@@ -1,0 +1,5 @@
+/// Asks Tailscale on this computer who is calling, and decides who may come in.
+Package {
+    name: "remote.who"
+    deps: [Dep { name: "remote.seams" }]
+}

@@ -1,0 +1,3 @@
+/// Windows: the window with the picture, as `ViewerSink`.
+/// Nothing is here yet.
+namespace remote.win.show

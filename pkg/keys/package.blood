@@ -1,0 +1,6 @@
+/// The key tables, the number pad, Caps Lock, and what is held down.
+Package {
+    name: "remote.keys"
+    caps: []
+    deps: [Dep { name: "remote.wire" }]
+}

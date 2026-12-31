@@ -1,0 +1,149 @@
+/// `Picture` is how capture hands a picture to the encoder, and how a decoder hands one to the window.
+/// It never leaves its process and never holds pixels.
+namespace remote.picture
+
+/// A width and height in pixels.
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The largest side of any picture here.
+pub const MAX_SIDE: u32 = 8192
+
+/// True when both sides are between 1 and `MAX_SIDE`.
+pub fn Size.is_usable(s: Size) -> bool {
+    s.width >= 1 && s.height >= 1 && s.width <= MAX_SIDE && s.height <= MAX_SIDE
+}
+
+/// The graphics object that holds the picture. The numbers are addresses in this process.
+@derive(Copy, Eq, Show)
+pub enum Handle {
+    /// An `ID3D11Texture2D`, and which slice of it. The texture belongs to the process's one Direct3D device.
+    D3d11 { texture: u64, slice: u32 },
+    /// A `CVPixelBuffer` that lies in an IOSurface.
+    CoreVideo { buffer: u64 },
+    /// Nothing real, for tests.
+    Simulated { id: u64 },
+}
+
+/// True when the address isn't zero.
+pub fn Handle.is_set(h: Handle) -> bool {
+    match h {
+        .D3d11 { texture, .. } => texture != 0
+        .CoreVideo { buffer } => buffer != 0
+        .Simulated { id } => id != 0
+    }
+}
+
+/// How the picture lies in memory on the card.
+@derive(Copy, Eq, Show)
+pub enum Layout {
+    /// Blue, green, red, alpha, 8 bits each: what Windows' desktop capture gives.
+    Bgra8,
+    /// Full brightness and quarter colour in two planes, 8 bits: 4:2:0.
+    Nv12,
+    /// Full brightness and full colour in two planes, 8 bits: 4:4:4 as the Mac's decoder gives it.
+    Nv24,
+    /// Full colour in one plane, 8 bits: 4:4:4 as Direct3D's decoder gives it.
+    Ayuv,
+}
+
+/// How brightness and colour were made from red, green and blue.
+@derive(Copy, Eq, Show)
+pub enum Matrix {
+    Rgb,
+    Bt601,
+    Bt709,
+}
+
+/// Whether 8-bit values use 0 to 255, or 16 to 235 (240 for colour).
+@derive(Copy, Eq, Show)
+pub enum Range {
+    Full,
+    Limited,
+}
+
+/// The brightness curve.
+@derive(Copy, Eq, Show)
+pub enum Transfer {
+    Srgb,
+    Bt709,
+}
+
+/// The colour description. There is no "unknown": whoever makes a picture must say. Primaries are always BT.709,
+/// which sRGB shares.
+@derive(Copy, Eq, Show)
+pub struct Color {
+    pub matrix: Matrix,
+    pub range: Range,
+    pub transfer: Transfer,
+}
+
+/// What a Windows desktop picture is before it is encoded.
+pub const DESKTOP_COLOR: Color = Color { matrix: .Rgb, range: .Full, transfer: .Srgb }
+
+/// What a picture looks like.
+@derive(Copy, Eq, Show)
+pub struct About {
+    /// The part to show, from the top left.
+    pub size: Size,
+    /// The whole object, which a decoder may round up.
+    pub coded: Size,
+    pub layout: Layout,
+    pub color: Color,
+}
+
+/// Which picture, and when. All times are microseconds.
+@derive(Copy, Eq, Show)
+pub struct Stamps {
+    /// The frame number, from 1. The same on both computers.
+    pub frame: u32,
+    /// When the host's screen showed it, on the host's clock.
+    pub shown_us: u64,
+    /// When this process got it, captured or decoded, on this computer's clock.
+    pub ready_us: u64,
+}
+
+/// Why something can't be a `Picture`.
+@derive(Copy, Eq, Show)
+pub enum BadPicture {
+    NoHandle,
+    BadSize,
+    /// The visible part is larger than the whole.
+    TooLarge,
+    /// BGRA is always RGB, and the other layouts never are.
+    ColorMismatch,
+    NoFrameNumber,
+}
+
+/// One picture on the card. It holds one reference to its graphics object, and `linear` makes the compiler refuse code
+/// that forgets to give it back: every `Picture` ends in `into_handle`, whose caller releases the object.
+pub linear struct Picture {
+    priv handle: Handle,
+    priv about: About,
+    priv stamps: Stamps,
+}
+
+/// Takes over one reference to `handle`. After a failure the caller still owns it.
+pub fn Picture.new(handle: Handle, about: About, stamps: Stamps) -> Picture fails { BadPicture } {
+    if !handle.is_set() { fail .NoHandle }
+    if !about.size.is_usable() || !about.coded.is_usable() { fail .BadSize }
+    if about.size.width > about.coded.width || about.size.height > about.coded.height { fail .TooLarge }
+    if (about.layout == .Bgra8) != (about.color.matrix == .Rgb) { fail .ColorMismatch }
+    if stamps.frame == 0 { fail .NoFrameNumber }
+    Picture { handle, about, stamps }
+}
+
+/// The graphics object, only to use while `p` lives.
+pub fn Picture.handle(p: Picture) -> Handle { p.handle }
+pub fn Picture.about(p: Picture) -> About { p.about }
+pub fn Picture.stamps(p: Picture) -> Stamps { p.stamps }
+
+/// Ends `p` and hands over its reference. The caller must release the object: `Release` for Direct3D,
+/// `CVPixelBufferRelease` for Core Video.
+pub fn Picture.into_handle(move p: Picture) -> Handle {
+    let Picture { handle, .. } = move p
+    handle
+}

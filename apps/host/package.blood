@@ -1,0 +1,5 @@
+/// The host's parts put together.
+Package {
+    name: "remote.host"
+    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.session" }, Dep { name: "remote.who" }]
+}

@@ -1,0 +1,20 @@
+# Compiler store, caches and build results
+.cache/
+.blood/
+out/
+*.exe
+*.pdb
+*.obj
+*.ilk
+.DS_Store
+
+# Never commit screen content, recordings or keys
+*.h264
+*.h265
+*.hevc
+*.nv12
+*.bgra
+*.p12
+*.pfx
+*.pem
+*.key

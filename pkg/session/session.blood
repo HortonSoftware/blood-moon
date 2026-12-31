@@ -1,0 +1,3 @@
+/// Sessions as a pure state machine: channels, resend, reconnect and bitrate. Time and packets are handed in.
+/// Nothing is here yet.
+namespace remote.session

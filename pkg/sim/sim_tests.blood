@@ -1,0 +1,153 @@
+/// The interfaces fit together: a simulated screen goes through real packets and a bad network to a simulated window.
+namespace remote.sim
+
+priv const S: u64 = 77
+
+priv fn wanted() -> remote.seams.Wanted {
+    remote.seams.Wanted {
+        codecs: remote.wire.CodecSet.new().with(.Hevc420),
+        largest: remote.picture.Size { width: 3840, height: 2160 },
+        bits_per_second: 40_000_000,
+    }
+}
+
+priv fn drain(mut l: Link, now_us: u64) -> u64 {
+    let n: u64 = 0
+    while l.receive(now_us) is .Some(_) { n += 1 }
+    n
+}
+
+test "a link delays, loses and repeats packets, the same way for the same seed" (seed: u64) {
+    let shape = LinkShape { jitter_us: 3000, loss_permille: 100, twice_permille: 50 }
+    let a = Link.new(shape, seed)
+    let b = Link.new(shape, seed)
+    for i in 0..1000u64 {
+        a.send(i * 100, [i.to_u8()])
+        b.send(i * 100, [i.to_u8()])
+    }
+    assert a.receive(5999) is .None
+    assert a.dropped() > 50 && a.dropped() < 200
+    let last: u64 = 1_000_000
+    let got = drain(mut a, last)
+    assert got == drain(mut b, last)
+    assert got > 1000 - a.dropped()
+    assert a.next_arrival() is .None
+}
+
+test "a narrow link spaces packets and drops what doesn't fit" {
+    // 9.6 Mbit/s: one full packet a millisecond, and room for ten.
+    let l = Link.new(LinkShape { delay_us: 0, bits_per_second: 9_600_000, queue_bytes: 12_000 }, 1)
+    for _ in 0..20u64 { l.send(0, Vec.filled<u8>(1200, 1)) }
+    assert l.dropped() == 9
+    assert drain(mut l, 999) == 0
+    assert drain(mut l, 3000) == 3
+    assert drain(mut l, 60_000) == 8
+}
+
+test "the memory socket keeps packets apart and cuts oversized ones" {
+    provide { MemoryNet } {
+        let them = std.sys.SocketAddr.localhost(9)
+        NetControl.deliver(them, [1, 2])
+        NetControl.deliver(them, Vec.filled<u8>(3000, 5))
+        let into: Vec<u8> = [9, 9, 9]
+        assert remote.seams.PacketNet.receive(mut into, 0)? == .Some(them)
+        assert into == [1u8, 2u8]
+        assert remote.seams.PacketNet.receive(mut into, 0)? == .Some(them)
+        assert into.len() == 1201
+        assert (try remote.wire.parse(into, .Host)) is .Err(_)
+        assert remote.seams.PacketNet.receive(mut into, 0)? is .None
+        remote.seams.PacketNet.send(them, [7])?
+        assert NetControl.take_sent() == [Parcel { address: them, packet: [7] }]
+        assert NetControl.take_sent().len() == 0
+        NetControl.set_error(.Some(.AddressGone))
+        assert (try remote.seams.PacketNet.send(them, [7])) is .Err(.AddressGone)
+    }
+}
+
+/// Sends every frame of `count` steps over `l`, puts them together with no repair at all, and shows the whole ones.
+priv fn run(mut l: Link, count: u64) needs { remote.seams.PacketClock, ClockControl, remote.seams.HostSource, remote.seams.ViewerSink }
+    fails { remote.wire.WireError, remote.seams.SourceError, remote.seams.SinkError } {
+    let number: u64 = 0
+    let packet: Vec<u8> = []
+    // The one frame being put together, and how many of its parts are here.
+    let open: Option<remote.wire.Frame> = .None
+    let have: u64 = 0
+    remote.seams.HostSource.start(wanted())?
+    for _ in 0..count {
+        while remote.seams.HostSource.next(0)? is .Some(event) {
+            match event {
+                .Stream(c) => remote.seams.ViewerSink.open(c)?
+                .Frame(f) => for i in 0..remote.wire.frame_parts(f.data.len()) {
+                    number += 1
+                    remote.wire.write(mut packet, .Host, remote.wire.Packet { session: S, number, message: .Video(f.part(i)?) })?
+                    l.send(remote.seams.PacketClock.now_us(), packet)
+                }
+                .Pointer(_) | .Shape(_) | .Status(_) => ()
+            }
+        }
+        ClockControl.advance(1000)
+        while l.receive(remote.seams.PacketClock.now_us()) is .Some(arrived) {
+            let .Video(p) = remote.wire.parse(arrived, .Host)?.message else { continue }
+            let same = if open is .Some(f) { f.frame == p.frame } else { false }
+            if !same {
+                have = 0
+                open = .Some(remote.wire.Frame {
+                    config: p.config,
+                    frame: p.frame,
+                    base: p.base,
+                    shown_us: p.shown_us,
+                    encoded_us: p.encoded_us,
+                    data: Vec.filled<u8>(p.frame_len.to_u64(), 0),
+                })
+            }
+            let .Some(f) = std.mem.take(mut open) else { continue }
+            let at = p.index.to_u64() * remote.wire.PART_LEN
+            f.data.copy_from_slice(at, p.data, 0, p.data.len())
+            have += 1
+            if have == remote.wire.frame_parts(f.data.len()) {
+                remote.seams.ViewerSink.show(move f)?
+                open = .None
+            } else {
+                open = .Some(move f)
+            }
+        }
+    }
+}
+
+test "a simulated screen reaches a simulated window through real packets" {
+    provide { ManualClock, SimSource, SimSink } {
+        let l = Link.new(LinkShape { jitter_us: 2000 }, 5)
+        run(mut l, 1000)?
+        let decoded = SinkControl.decoded()
+        // One second at 60 a second, less the one still under way.
+        assert decoded.len() >= 59
+        for i in 0..decoded.len() { assert decoded[i].to_u64() == i + 1 }
+        while remote.seams.ViewerSink.poll() is .Some(e) { assert e is .Shown { .. } }
+    }
+}
+
+test "with loss and no repair the sink says what is broken, and the source can build on an older frame" {
+    provide { ManualClock, SimSource, SimSink } {
+        let l = Link.new(LinkShape { loss_permille: 20 }, 5)
+        run(mut l, 1000)?
+        let broken: u64 = 0
+        while remote.seams.ViewerSink.poll() is .Some(e) { if e is .Broken { .. } { broken += 1 } }
+        assert broken > 0
+        // Ask for a complete picture, as a viewer with nothing would.
+        remote.seams.HostSource.build_on(0)
+        ClockControl.advance(FRAME_US)
+        let .Some(.Frame(f)) = remote.seams.HostSource.next(0)? else { fail remote.seams.SourceError.NoScreen }
+        assert f.base == 0 && f.data.len() == COMPLETE_LEN
+        let n = f.frame
+        remote.seams.ViewerSink.show(move f)?
+        assert remote.seams.ViewerSink.poll() is .Some(.Shown { frame, .. }) && frame == n
+    }
+}
+
+test "a source refuses a viewer that can decode nothing it makes" {
+    provide { ManualClock, SimSource } {
+        let none = remote.seams.Wanted { codecs: remote.wire.CodecSet.new(), ..wanted() }
+        assert (try remote.seams.HostSource.start(none)) is .Err(.NoCodec)
+        assert remote.seams.HostSource.next(0)? is .None
+    }
+}

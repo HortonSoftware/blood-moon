@@ -1,0 +1,103 @@
+/// A host source and a viewer sink without any screen. The source's frames follow a pattern that the sink checks, so a
+/// frame that was put together wrongly can't pass.
+namespace remote.sim
+
+/// One frame every 16,667 microseconds.
+pub const FRAME_US: u64 = 16_667
+/// The bytes of a complete picture and of one that builds on another.
+pub const COMPLETE_LEN: u64 = 40_000
+pub const SMALL_LEN: u64 = 8_000
+
+/// The pattern in frame `n`.
+pub fn pattern(n: u32, len: u64) -> Vec<u8> {
+    let data: Vec<u8> = Vec.with_capacity(len)
+    let from = n.to_u64() * 31
+    for i in 0..len { data.push(((from + i) % 251).to_u8()) }
+    data
+}
+
+@derive(Copy)
+priv struct SourceState { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, size: remote.picture.Size }
+
+/// Shows a 3840x2160 HEVC screen that never rests. `next` doesn't wait: it gives a frame when the clock says it is due.
+pub layer SimSource: remote.seams.HostSource needs { remote.seams.PacketClock } {
+    let state: std.sync.Shared<std.sync.Mutex<SourceState>> =
+        std.sync.Shared.new_mutex<SourceState>(SourceState { size: remote.picture.Size { width: 3840, height: 2160 } })
+    fn start(wanted: remote.seams.Wanted) fails { remote.seams.SourceError } {
+        if !wanted.codecs.contains(.Hevc420) { fail .NoCodec }
+        let now = remote.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<SourceState, ()>(state, { mut s =>
+            s.running = true
+            s.told = false
+            s.config += 1
+            s.base = 0
+            s.due_us = now
+        })
+    }
+    fn next(_wait_us: u64) -> Option<remote.seams.SourceEvent> fails { remote.seams.SourceError } {
+        let now = remote.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<SourceState, Option<remote.seams.SourceEvent>>(state, { mut s => step(mut s, now) })
+    }
+    fn build_on(last_good: u32) { std.sync.Shared.with_mutex<SourceState, ()>(state, { mut s => s.base = last_good }) }
+    fn set_bitrate(_bits_per_second: u32) { () }
+    fn stop() { std.sync.Shared.with_mutex<SourceState, ()>(state, { mut s => s.running = false }) }
+}
+
+priv fn step(mut s: SourceState, now: u64) -> Option<remote.seams.SourceEvent> {
+    if !s.running { return .None }
+    if !s.told {
+        s.told = true
+        return .Some(.Stream(remote.wire.StreamConfig {
+            config: s.config,
+            codec: .Hevc420,
+            size: s.size,
+            rate: 60,
+            color: remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
+        }))
+    }
+    if now < s.due_us { return .None }
+    s.due_us += FRAME_US
+    s.frame += 1
+    let base = s.base
+    s.base = s.frame
+    let data = pattern(s.frame, if base == 0 { COMPLETE_LEN } else { SMALL_LEN })
+    .Some(.Frame(remote.wire.Frame { config: s.config, frame: s.frame, base, shown_us: now, encoded_us: now, data }))
+}
+
+/// What a simulated sink was told.
+pub service SinkControl {
+    /// The frames it has decoded, oldest first.
+    fn decoded() -> Vec<u32>;
+}
+
+priv struct SinkState { config: u16, decoded: Vec<u32>, events: std.VecDeque<remote.seams.SinkEvent> }
+
+/// "Decodes" a frame when its base was decoded before and its bytes follow the pattern, and else calls it broken.
+pub layer SimSink: remote.seams.ViewerSink, SinkControl needs { remote.seams.PacketClock } {
+    let state: std.sync.Shared<std.sync.Mutex<SinkState>> =
+        std.sync.Shared.new_mutex<SinkState>(SinkState { config: 0, decoded: [], events: std.VecDeque.new() })
+    fn open(stream: remote.wire.StreamConfig) fails { remote.seams.SinkError } {
+        std.sync.Shared.with_mutex<SinkState, ()>(state, { mut s => s.config = stream.config })
+    }
+    fn show(move frame: remote.wire.Frame) fails { remote.seams.SinkError } {
+        let now = remote.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<SinkState, ()>(state, { mut s =>
+            let known = frame.base == 0 || s.decoded.contains(frame.base)
+            if frame.config == s.config && known && frame.data == pattern(frame.frame, frame.data.len()) {
+                s.decoded.push(frame.frame)
+                s.events.push_back(.Shown { frame: frame.frame, decoded_us: now, shown_us: now })
+            } else {
+                s.events.push_back(.Broken { frame: frame.frame })
+            }
+        })
+    }
+    fn pointer(_place: remote.wire.PointerPlace) { () }
+    fn shape(move _image: remote.wire.PointerImage) { () }
+    fn status(_now: remote.wire.HostStatus) { () }
+    fn poll() -> Option<remote.seams.SinkEvent> {
+        std.sync.Shared.with_mutex<SinkState, Option<remote.seams.SinkEvent>>(state, { mut s => s.events.pop_front() })
+    }
+    fn decoded() -> Vec<u32> {
+        std.sync.Shared.with_mutex<SinkState, Vec<u32>>(state, { mut s => s.decoded.clone() })
+    }
+}

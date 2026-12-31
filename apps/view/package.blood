@@ -1,0 +1,5 @@
+/// The viewer's parts put together.
+Package {
+    name: "remote.view"
+    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.session" }]
+}

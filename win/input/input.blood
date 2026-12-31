@@ -1,0 +1,3 @@
+/// Windows: keys, buttons and pointer into the desktop, as `HostInput`.
+/// Nothing is here yet.
+namespace remote.win.input

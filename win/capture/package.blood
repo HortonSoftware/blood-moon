@@ -1,0 +1,5 @@
+/// Windows: the desktop as pictures on the graphics card, and the pointer.
+Package {
+    name: "remote.win.capture"
+    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+}

@@ -1,0 +1,39 @@
+namespace remote.picture
+
+priv const LIMITED: Color = Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
+
+priv fn about(layout: Layout, color: Color) -> About {
+    About { size: Size { width: 1920, height: 1080 }, coded: Size { width: 1920, height: 1088 }, layout, color }
+}
+
+priv fn stamps() -> Stamps { Stamps { frame: 1, shown_us: 10, ready_us: 20 } }
+
+priv fn refusal(handle: Handle, about: About, stamps: Stamps) -> Option<BadPicture> {
+    match try Picture.new(handle, about, stamps) {
+        .Ok(p) => { let _ = Picture.into_handle(move p); .None }
+        .Err(e) => .Some(e)
+    }
+}
+
+test "a picture keeps what it was given and hands its handle back" {
+    let h = Handle.D3d11 { texture: 4096, slice: 3 }
+    let p = Picture.new(h, about(.Nv12, LIMITED), stamps())?
+    assert p.handle() == h
+    assert p.about() == about(.Nv12, LIMITED)
+    assert p.stamps() == stamps()
+    assert Picture.into_handle(move p) == h
+}
+
+test "a picture that can't be right is refused" {
+    let h = Handle.Simulated { id: 1 }
+    let ok = about(.Nv12, LIMITED)
+    assert refusal(h, ok, stamps()) is .None
+    assert refusal(.CoreVideo { buffer: 0 }, ok, stamps()) == .Some(.NoHandle)
+    assert refusal(h, About { size: Size { width: 0, height: 5 }, ..ok }, stamps()) == .Some(.BadSize)
+    assert refusal(h, About { coded: Size { width: 8193, height: 1088 }, ..ok }, stamps()) == .Some(.BadSize)
+    assert refusal(h, About { coded: Size { width: 1920, height: 1079 }, ..ok }, stamps()) == .Some(.TooLarge)
+    assert refusal(h, about(.Nv12, DESKTOP_COLOR), stamps()) == .Some(.ColorMismatch)
+    assert refusal(h, about(.Bgra8, LIMITED), stamps()) == .Some(.ColorMismatch)
+    assert refusal(h, about(.Bgra8, DESKTOP_COLOR), stamps()) is .None
+    assert refusal(h, ok, Stamps { frame: 0, ..stamps() }) == .Some(.NoFrameNumber)
+}

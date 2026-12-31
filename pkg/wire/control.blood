@@ -1,0 +1,207 @@
+/// The two reliable streams, `Control` and `Input`. Each item has a number, from 1, counted for each stream and direction.
+/// A sender repeats its unconfirmed items, a receiver applies each item once and in order, and `Confirm` says how far it
+/// came.
+namespace remote.wire
+
+/// The most items in one packet.
+pub const MAX_BATCH: u64 = 64
+
+/// Which reliable stream.
+@derive(Copy, Eq, Show)
+pub enum Stream {
+    Control,
+    Input,
+}
+
+/// "I have every item before `next`."
+@derive(Copy, Eq, Show)
+pub struct Confirm {
+    pub stream: Stream,
+    pub next: u32,
+}
+
+priv fn Confirm.check(m: Confirm) fails { WireError } { need(m.next != 0, .Number)? }
+priv fn take_confirm(mut r: std.bytes.Reader) -> Confirm fails { WireError } {
+    let m = Confirm {
+        stream: match take_u8(mut r)? { 1 => .Control, 2 => .Input, _ => fail .Value { field: .Stream } },
+        next: take_u32(mut r)?,
+    }
+    m.check()?
+    m
+}
+priv fn put_confirm(m: Confirm, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push(match m.stream { .Control => 1u8, .Input => 2u8 })
+    out.push_u32_le(m.next)
+}
+
+/// Checks the number and count that every batch starts with. The numbers of a batch never run over.
+priv fn check_batch(first: u32, count: u64) fails { WireError } {
+    need(count >= 1 && count <= MAX_BATCH, .Count)?
+    need(first != 0 && first.to_u64() + count <= std.u32.MAX.to_u64(), .Number)?
+}
+
+/// What the picture will be from the first frame that names this `config` on.
+@derive(Copy, Eq, Show)
+pub struct StreamConfig {
+    /// From 1. A new size, codec or colour gets a new number and starts with a complete picture.
+    pub config: u16,
+    pub codec: Codec,
+    /// The part to show.
+    pub size: remote.picture.Size,
+    /// The most pictures a second.
+    pub rate: u16,
+    pub color: remote.picture.Color,
+}
+
+/// What the host's screen is doing, when it isn't simply showing.
+@derive(Copy, Eq, Show)
+pub enum HostStatus {
+    Showing,
+    Locked,
+    Starting,
+    NoEncoder,
+}
+
+/// Why a session ends.
+@derive(Copy, Eq, Show)
+pub enum ByeWhy {
+    /// Someone closed it.
+    Closed,
+    /// Another device took over.
+    TakenOver,
+    /// This device may no longer connect.
+    Blocked,
+    /// The program on the other side is stopping.
+    Stopping,
+}
+
+/// One item of the control stream.
+@derive(Copy, Eq, Show)
+pub enum Control {
+    /// Host only.
+    Stream(StreamConfig),
+    /// Host only.
+    Status(HostStatus),
+    /// Viewer only: look without touching, or stop doing so.
+    ViewOnly(bool),
+    /// Both. Nothing comes after it. `TakenOver` and `Blocked` are the host's only.
+    Bye(ByeWhy),
+}
+
+/// Items `first`, `first + 1` and so on.
+@derive(Eq, Show)
+pub struct ControlBatch {
+    pub first: u32,
+    pub items: Vec<Control>,
+}
+
+priv fn Control.check(c: Control, from: Side) fails { WireError } {
+    match c {
+        .Stream(s) => {
+            need(from == .Host, .Tag)?
+            need(s.config != 0, .Config)?
+            need(s.size.is_usable(), .Size)?
+            need(s.rate >= 1 && s.rate <= 240, .Rate)?
+            need(s.color.matrix != .Rgb, .Color)?
+        }
+        .Status(_) => need(from == .Host, .Tag)?
+        .ViewOnly(_) => need(from == .Viewer, .Tag)?
+        .Bye(why) => need(from == .Host || why is .Closed | .Stopping, .Reason)?
+    }
+}
+priv fn take_control(mut r: std.bytes.Reader) -> Control fails { WireError } {
+    match take_u8(mut r)? {
+        1 => {
+            let config = take_u16(mut r)?
+            let codec = codec_from(take_u8(mut r)?)?
+            let size = take_size(mut r)?
+            let rate = take_u16(mut r)?
+            .Stream(StreamConfig { config, codec, size, rate, color: take_color(mut r)? })
+        }
+        2 => .Status(match take_u8(mut r)? {
+            1 => .Showing
+            2 => .Locked
+            3 => .Starting
+            4 => .NoEncoder
+            _ => fail .Value { field: .Reason }
+        })
+        3 => .ViewOnly(take_flag(mut r)?)
+        4 => .Bye(match take_u8(mut r)? {
+            1 => .Closed
+            2 => .TakenOver
+            3 => .Blocked
+            4 => .Stopping
+            _ => fail .Value { field: .Reason }
+        })
+        _ => fail .Value { field: .Tag }
+    }
+}
+priv fn put_control(c: Control, mut out: Vec<u8>) {
+    match c {
+        .Stream(s) => {
+            out.push(1)
+            out.push_u16_le(s.config)
+            out.push(codec_code(s.codec))
+            put_size(mut out, s.size)
+            out.push_u16_le(s.rate)
+            put_color(mut out, s.color)
+        }
+        .Status(s) => {
+            out.push(2)
+            out.push(match s { .Showing => 1u8, .Locked => 2u8, .Starting => 3u8, .NoEncoder => 4u8 })
+        }
+        .ViewOnly(on) => { out.push(3); put_flag(mut out, on) }
+        .Bye(why) => {
+            out.push(4)
+            out.push(match why { .Closed => 1u8, .TakenOver => 2u8, .Blocked => 3u8, .Stopping => 4u8 })
+        }
+    }
+}
+
+priv fn take_control_batch(mut r: std.bytes.Reader, from: Side) -> ControlBatch fails { WireError } {
+    let first = take_u32(mut r)?
+    let count = take_u8(mut r)?.to_u64()
+    check_batch(first, count)?
+    let items: Vec<Control> = []
+    for _ in 0..count {
+        let c = take_control(mut r)?
+        c.check(from)?
+        items.push(c)
+    }
+    ControlBatch { first, items }
+}
+priv fn put_control_batch(m: ControlBatch, mut out: Vec<u8>, from: Side) fails { WireError } {
+    check_batch(m.first, m.items.len())?
+    out.push_u32_le(m.first)
+    out.push(m.items.len().to_u8())
+    for c in m.items {
+        c.check(from)?
+        put_control(c, mut out)
+    }
+}
+
+/// Matrix and transfer use the numbers of ITU-T H.273, the same as inside the video stream.
+priv fn take_color(mut r: std.bytes.Reader) -> remote.picture.Color fails { WireError } {
+    let matrix: remote.picture.Matrix = match take_u8(mut r)? {
+        1 => .Bt709
+        6 => .Bt601
+        _ => fail .Value { field: .Color }
+    }
+    let range: remote.picture.Range = match take_u8(mut r)? {
+        0 => .Limited
+        1 => .Full
+        _ => fail .Value { field: .Color }
+    }
+    let transfer: remote.picture.Transfer = match take_u8(mut r)? {
+        1 => .Bt709
+        13 => .Srgb
+        _ => fail .Value { field: .Color }
+    }
+    remote.picture.Color { matrix, range, transfer }
+}
+priv fn put_color(mut out: Vec<u8>, c: remote.picture.Color) {
+    out.push(match c.matrix { .Rgb => 0u8, .Bt709 => 1u8, .Bt601 => 6u8 })
+    out.push(match c.range { .Limited => 0u8, .Full => 1u8 })
+    out.push(match c.transfer { .Bt709 => 1u8, .Srgb => 13u8 })
+}

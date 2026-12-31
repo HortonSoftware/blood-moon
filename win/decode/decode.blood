@@ -1,0 +1,3 @@
+/// Windows: frames into pictures on the graphics card.
+/// Nothing is here yet.
+namespace remote.win.decode

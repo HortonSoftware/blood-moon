@@ -1,0 +1,95 @@
+/// One direction of a network with delay, uneven delay, loss, copies and a narrowest place. The same seed gives the same
+/// network.
+namespace remote.sim
+
+@derive(Copy, Eq, Show)
+pub struct LinkShape {
+    /// The shortest way there, in microseconds.
+    pub delay_us: u64 = 6000,
+    /// Up to this much more, different for each packet, so packets can overtake each other.
+    pub jitter_us: u64 = 0,
+    /// Lost packets in a thousand.
+    pub loss_permille: u64 = 0,
+    /// Packets in a thousand that arrive twice.
+    pub twice_permille: u64 = 0,
+    /// The narrowest place, or 0 for none.
+    pub bits_per_second: u64 = 0,
+    /// Bytes that may wait there. More are dropped.
+    pub queue_bytes: u64 = 250_000,
+}
+
+priv struct Flying { at_us: u64, order: u64, packet: Vec<u8> }
+
+pub struct Link {
+    priv shape: LinkShape,
+    priv random: u64,
+    priv flying: Vec<Flying>,
+    priv order: u64,
+    /// When the narrowest place is free again.
+    priv free_us: u64,
+    priv dropped: u64,
+}
+
+pub fn Link.new(shape: LinkShape, seed: u64) -> Link {
+    Link { shape, random: seed, flying: [], order: 0, free_us: 0, dropped: 0 }
+}
+
+/// Changes the network from the next packet on.
+pub fn Link.set_shape(mut l: Link, shape: LinkShape) { l.shape = shape }
+
+/// How many packets were lost or dropped so far.
+pub fn Link.dropped(l: Link) -> u64 { l.dropped }
+
+@overflow(wrap)
+priv fn roll(mut l: Link, below: u64) -> u64 {
+    l.random = l.random * 6364136223846793005 + 1442695040888963407
+    (l.random >> 33) % below
+}
+
+priv fn launch(mut l: Link, from_us: u64, packet: [u8]) {
+    let extra = if l.shape.jitter_us == 0 { 0u64 } else { roll(mut l, l.shape.jitter_us + 1) }
+    l.order += 1
+    l.flying.push(Flying { at_us: from_us + l.shape.delay_us + extra, order: l.order, packet: packet.to_vec() })
+}
+
+/// Puts a packet on its way at `now_us`.
+pub fn Link.send(mut l: Link, now_us: u64, packet: [u8]) {
+    let leaves = now_us
+    let rate = l.shape.bits_per_second
+    if rate != 0 {
+        let start = std.num.max(l.free_us, now_us)
+        if (start - now_us) * rate / 8_000_000 > l.shape.queue_bytes { l.dropped += 1; return }
+        leaves = start + packet.len() * 8_000_000 / rate
+        l.free_us = leaves
+    }
+    if roll(mut l, 1000) < l.shape.loss_permille { l.dropped += 1; return }
+    launch(mut l, leaves, packet)
+    if roll(mut l, 1000) < l.shape.twice_permille { launch(mut l, leaves, packet) }
+}
+
+/// The first packet that has arrived by `now_us`, or `.None`.
+pub fn Link.receive(mut l: Link, now_us: u64) -> Option<Vec<u8>> {
+    let best: Option<u64> = .None
+    for i in 0..l.flying.len() {
+        if l.flying[i].at_us > now_us { continue }
+        let sooner = match best {
+            .None => true
+            .Some(b) => l.flying[i].at_us < l.flying[b].at_us
+                || (l.flying[i].at_us == l.flying[b].at_us && l.flying[i].order < l.flying[b].order)
+        }
+        if sooner { best = .Some(i) }
+    }
+    let .Some(i) = best else { return .None }
+    let last = l.flying.len() - 1
+    if i != last { l.flying.swap(i, last) }
+    match try l.flying.pop() { .Ok(f) => { let Flying { packet, .. } = move f; .Some(packet) }, .Err(_) => .None }
+}
+
+/// When the next packet arrives, or `.None` when none is on its way.
+pub fn Link.next_arrival(l: Link) -> Option<u64> {
+    let at: Option<u64> = .None
+    for f in l.flying {
+        at = match at { .None => .Some(f.at_us), .Some(a) => .Some(std.num.min(a, f.at_us)) }
+    }
+    at
+}

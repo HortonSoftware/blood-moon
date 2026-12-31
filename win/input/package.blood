@@ -1,0 +1,5 @@
+/// Windows: keys, buttons and pointer into the desktop, as `HostInput`.
+Package {
+    name: "remote.win.input"
+    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.keys" }]
+}

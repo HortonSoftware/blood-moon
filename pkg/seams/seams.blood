@@ -1,0 +1,162 @@
+/// The session code needs only these services. Windows and Mac code provides them, and `remote.sim` has simulated ones.
+/// All times are microseconds.
+namespace remote.seams
+
+/// Time that never goes back. Its zero means nothing, so a time is only good on the computer it was taken on.
+pub shareable service PacketClock {
+    fn now_us() -> u64;
+}
+
+/// Why a packet didn't go out or can't come in.
+@derive(Copy, Eq, Show)
+pub enum NetError {
+    /// Our own address is gone. Wait for Tailscale, then listen again.
+    AddressGone,
+    /// The network has no room or no way there now. Treat the packet as lost.
+    NotNow,
+    /// The socket is closed.
+    Closed,
+}
+
+/// One UDP socket. `send` and `receive` may run on different threads.
+pub shareable service PacketNet {
+    /// Sends one whole packet, or nothing. It doesn't wait.
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { NetError };
+    /// Waits up to `wait_us` for a packet and puts it into `into`, replacing what was there. `.None` when none came.
+    /// A packet longer than `remote.wire.MAX_PACKET` arrives with its first `MAX_PACKET + 1` bytes, so the parser refuses it.
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { NetError };
+}
+
+/// Whether a device may come in, and which one it is.
+@derive(Eq, Show)
+pub enum Admission {
+    /// `device` is Tailscale's stable ID.
+    Allowed { device: str },
+    Refused(RefusedBecause),
+}
+
+/// Why not. For our own log only: a refused caller gets no answer.
+@derive(Copy, Eq, Show)
+pub enum RefusedBecause {
+    /// The caller is this computer.
+    ThisComputer,
+    OtherUser,
+    /// It has a tag, or somebody shared it with us.
+    NotPersonal,
+    /// The person blocked it.
+    Blocked,
+    /// Tailscale doesn't answer or doesn't know the address.
+    Unknown,
+}
+
+/// The rule for who may connect. There is no error: whatever goes wrong is a refusal.
+pub service Door {
+    fn admit(caller: std.sys.IpAddr) -> Admission;
+}
+
+/// What the viewer can take, from its `Hello`.
+@derive(Copy, Eq, Show)
+pub struct Wanted {
+    pub codecs: remote.wire.CodecSet,
+    pub largest: remote.picture.Size,
+    /// The bitrate to begin with.
+    pub bits_per_second: u32,
+}
+
+/// Why there is no picture to send.
+@derive(Copy, Eq, Show)
+pub enum SourceError {
+    /// No encoder here makes anything that the viewer can decode.
+    NoCodec,
+    NoEncoder,
+    /// The screen can't be captured now, for example while it is locked. Try `start` again later.
+    NoScreen,
+    /// Something in the system failed, with its own number. The source has stopped.
+    System { code: i64 },
+}
+
+/// What a host source has next.
+@derive(Eq, Show)
+pub enum SourceEvent {
+    /// The picture changes from the next frame on: a new size, codec or colour. Also the first event after `start`.
+    Stream(remote.wire.StreamConfig),
+    Frame(remote.wire.Frame),
+    Pointer(remote.wire.PointerPlace),
+    Shape(remote.wire.PointerImage),
+    Status(remote.wire.HostStatus),
+}
+
+/// The host's screen as compressed frames. Capture and encoder lie behind it, and pictures stay on the card in there.
+/// All calls come from one thread.
+pub service HostSource {
+    /// Begins. The first frame is a complete picture. Calling it again starts over with other wishes; `config` and frame
+    /// numbers go on rising.
+    fn start(wanted: Wanted) fails { SourceError };
+    /// Waits up to `wait_us` for something new. `.None` is normal: nothing changed on the screen.
+    fn next(wait_us: u64) -> Option<SourceEvent> fails { SourceError };
+    /// The viewer lost frames. The next frame must build on `last_good` or an older frame it has decoded, or be a complete
+    /// picture. 0 means that it has none.
+    fn build_on(last_good: u32);
+    fn set_bitrate(bits_per_second: u32);
+    fn stop();
+}
+
+/// Puts the viewer's hands on the host. It does what it is told: view only, order and repeats are settled before.
+/// All calls come from one thread.
+pub service HostInput {
+    fn apply(event: remote.wire.InputEvent);
+    /// Moves the pointer, and scrolls by the difference to the totals of the last call.
+    fn motion(m: remote.wire.Motion);
+    /// Lets go of everything and forgets the scroll totals. Called when a session begins, breaks or ends.
+    fn release_all();
+}
+
+/// Why the viewer can't show anything.
+@derive(Copy, Eq, Show)
+pub enum SinkError {
+    /// No decoder for this stream.
+    NoDecoder,
+    /// Something in the system failed, with its own number.
+    System { code: i64 },
+}
+
+/// What became of a frame, or of the window.
+@derive(Copy, Eq, Show)
+pub enum SinkEvent {
+    /// On the screen. Both times are on the viewer's clock.
+    Shown { frame: u32, decoded_us: u64, shown_us: u64 },
+    /// Decoded, but a newer one was shown instead.
+    Skipped { frame: u32 },
+    /// It couldn't be decoded. The session then asks for a frame that builds on an older one.
+    Broken { frame: u32 },
+    /// The person closed the picture.
+    Closed,
+}
+
+/// The window that shows the host. Decoder and drawing lie behind it, and pictures stay on the card in there. It always
+/// shows the newest picture and never builds a queue. All calls come from one thread, and none waits for the display.
+pub service ViewerSink {
+    /// The stream is about to change. Opens a decoder for it.
+    fn open(stream: remote.wire.StreamConfig) fails { SinkError };
+    /// A whole frame, in order, whose base has been handed over before.
+    fn show(move frame: remote.wire.Frame) fails { SinkError };
+    fn pointer(place: remote.wire.PointerPlace);
+    fn shape(move image: remote.wire.PointerImage);
+    fn status(now: remote.wire.HostStatus);
+    /// The oldest event not yet taken, or `.None`.
+    fn poll() -> Option<SinkEvent>;
+}
+
+/// What the person did.
+@derive(Eq, Show)
+pub enum ViewerAct {
+    Event(remote.wire.InputEvent),
+    /// Only the newest one counts, so a reader may skip older ones, but never past an `Event`.
+    Motion(remote.wire.Motion),
+}
+
+/// The person's hands on the viewer: keys, buttons and pointer while the picture has focus.
+pub service ViewerInput {
+    /// The oldest act not yet taken, or `.None`. Losing focus gives a `ReleaseAll`.
+    fn poll() -> Option<ViewerAct>;
+}

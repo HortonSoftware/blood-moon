@@ -1,0 +1,196 @@
+/// Starting a session, and measuring the way there and back.
+///
+/// The bytes of `Hello` and `Refused` never change, whatever the version, and their header always says version 1. So two
+/// computers with different versions can still tell each other so.
+namespace remote.wire
+
+/// How the picture is compressed. Each says its colour detail too, so an impossible pair can't be written down.
+@derive(Copy, Eq, Show)
+pub enum Codec {
+    /// H.264, 8 bits, 4:2:0.
+    H264,
+    /// HEVC, 8 bits, 4:2:0.
+    Hevc420,
+    /// HEVC, 8 bits, 4:4:4.
+    Hevc444,
+}
+
+priv fn codec_code(c: Codec) -> u8 {
+    match c { .H264 => 1, .Hevc420 => 2, .Hevc444 => 3 }
+}
+priv fn codec_from(code: u8) -> Codec fails { WireError } {
+    match code { 1 => .H264, 2 => .Hevc420, 3 => .Hevc444, _ => fail .Value { field: .Codec } }
+}
+
+/// A set of codecs. Bits from a newer version are kept and otherwise ignored.
+@derive(Copy, Eq, Show)
+pub struct CodecSet {
+    priv bits: u16,
+}
+
+pub fn CodecSet.new() -> CodecSet { CodecSet { bits: 0 } }
+pub fn CodecSet.with(s: CodecSet, c: Codec) -> CodecSet { CodecSet { bits: s.bits | (1u16 << codec_code(c).to_u16()) } }
+pub fn CodecSet.contains(s: CodecSet, c: Codec) -> bool { (s.bits & (1u16 << codec_code(c).to_u16())) != 0 }
+
+/// "Show me your screen." Repeated with the same `nonce` until an answer comes.
+@derive(Copy, Eq, Show)
+pub struct Hello {
+    pub oldest_version: u8,
+    pub newest_version: u8,
+    /// A fresh random number for this attempt. The answer repeats it.
+    pub nonce: u64,
+    /// The session to take up again after a lost connection, or 0 for a new one.
+    pub resume: u64,
+    /// What the viewer can decode.
+    pub codecs: CodecSet,
+    /// The largest picture it can decode.
+    pub largest: remote.picture.Size,
+    /// It only wants to look. The host then ignores all input.
+    pub view_only: bool,
+}
+
+priv fn Hello.check(m: Hello) fails { WireError } {
+    need(m.oldest_version >= 1 && m.oldest_version <= m.newest_version, .Versions)?
+    need(m.nonce != 0, .Nonce)?
+    need(m.largest.is_usable(), .Size)?
+}
+priv fn take_hello(mut r: std.bytes.Reader) -> Hello fails { WireError } {
+    let m = Hello {
+        oldest_version: take_u8(mut r)?,
+        newest_version: take_u8(mut r)?,
+        nonce: take_u64(mut r)?,
+        resume: take_u64(mut r)?,
+        codecs: CodecSet { bits: take_u16(mut r)? },
+        largest: take_size(mut r)?,
+        view_only: take_flag(mut r)?,
+    }
+    m.check()?
+    m
+}
+priv fn put_hello(m: Hello, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push(m.oldest_version)
+    out.push(m.newest_version)
+    out.push_u64_le(m.nonce)
+    out.push_u64_le(m.resume)
+    out.push_u16_le(m.codecs.bits)
+    put_size(mut out, m.largest)
+    put_flag(mut out, m.view_only)
+}
+
+/// The newest version both sides speak, or `.None`.
+pub fn pick_version(m: Hello) -> Option<u8> {
+    let newest = if m.newest_version < VERSION { m.newest_version } else { VERSION }
+    let oldest = if m.oldest_version > OLDEST_VERSION { m.oldest_version } else { OLDEST_VERSION }
+    if newest >= oldest { .Some(newest) } else { .None }
+}
+
+/// "You are in." The header carries the session's number, which is random.
+@derive(Copy, Eq, Show)
+pub struct Welcome {
+    pub nonce: u64,
+    /// The version of every later packet, in both directions.
+    pub version: u8,
+    /// The old session goes on. When false, everything starts from the beginning.
+    pub resumed: bool,
+}
+
+priv fn Welcome.check(m: Welcome) fails { WireError } {
+    need(m.nonce != 0, .Nonce)?
+    need(m.version >= OLDEST_VERSION && m.version <= VERSION, .Versions)?
+}
+priv fn take_welcome(mut r: std.bytes.Reader) -> Welcome fails { WireError } {
+    let m = Welcome { nonce: take_u64(mut r)?, version: take_u8(mut r)?, resumed: take_flag(mut r)? }
+    m.check()?
+    m
+}
+priv fn put_welcome(m: Welcome, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u64_le(m.nonce)
+    out.push(m.version)
+    put_flag(mut out, m.resumed)
+}
+
+/// Why there is no session. A device that isn't allowed in gets no answer at all, so that isn't listed.
+@derive(Copy, Eq, Show)
+pub enum RefusedWhy {
+    /// No version in common. `Refused` says which ones the host speaks.
+    Version,
+    /// The host can't make a picture that the viewer can decode.
+    Codec,
+    /// The host can't show a screen now.
+    NotReady,
+}
+
+/// "Not now", with the reason.
+@derive(Copy, Eq, Show)
+pub struct Refused {
+    pub nonce: u64,
+    pub why: RefusedWhy,
+    pub oldest_version: u8,
+    pub newest_version: u8,
+}
+
+priv fn Refused.check(m: Refused) fails { WireError } {
+    need(m.nonce != 0, .Nonce)?
+    need(m.oldest_version >= 1 && m.oldest_version <= m.newest_version, .Versions)?
+}
+priv fn take_refused(mut r: std.bytes.Reader) -> Refused fails { WireError } {
+    let m = Refused {
+        nonce: take_u64(mut r)?,
+        why: match take_u8(mut r)? { 1 => .Version, 2 => .Codec, 3 => .NotReady, _ => fail .Value { field: .Reason } },
+        oldest_version: take_u8(mut r)?,
+        newest_version: take_u8(mut r)?,
+    }
+    m.check()?
+    m
+}
+priv fn put_refused(m: Refused, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u64_le(m.nonce)
+    out.push(match m.why { .Version => 1u8, .Codec => 2u8, .NotReady => 3u8 })
+    out.push(m.oldest_version)
+    out.push(m.newest_version)
+}
+
+/// Asks for a `Pong`. Also keeps a quiet connection open.
+@derive(Copy, Eq, Show)
+pub struct Ping {
+    /// The sender's clock.
+    pub sent_us: u64,
+}
+
+priv fn take_ping(mut r: std.bytes.Reader) -> Ping fails { WireError } { Ping { sent_us: take_u64(mut r)? } }
+priv fn put_ping(m: Ping, mut out: Vec<u8>) { out.push_u64_le(m.sent_us) }
+
+/// The answer. From the four times, the asker works out the round trip and how far the two clocks are apart.
+@derive(Copy, Eq, Show)
+pub struct Pong {
+    /// `Ping.sent_us`, unchanged.
+    pub asked_us: u64,
+    /// When the `Ping` came in, on the answering computer's clock.
+    pub received_us: u64,
+    /// When this answer left, on the same clock.
+    pub answered_us: u64,
+}
+
+priv fn Pong.check(m: Pong) fails { WireError } { need(m.answered_us >= m.received_us, .Times)? }
+priv fn take_pong(mut r: std.bytes.Reader) -> Pong fails { WireError } {
+    let m = Pong { asked_us: take_u64(mut r)?, received_us: take_u64(mut r)?, answered_us: take_u64(mut r)? }
+    m.check()?
+    m
+}
+priv fn put_pong(m: Pong, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u64_le(m.asked_us)
+    out.push_u64_le(m.received_us)
+    out.push_u64_le(m.answered_us)
+}
+
+priv fn take_size(mut r: std.bytes.Reader) -> remote.picture.Size fails { WireError } {
+    remote.picture.Size { width: take_u32(mut r)?, height: take_u32(mut r)? }
+}
+priv fn put_size(mut out: Vec<u8>, s: remote.picture.Size) {
+    out.push_u32_le(s.width)
+    out.push_u32_le(s.height)
+}

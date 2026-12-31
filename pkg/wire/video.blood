@@ -1,0 +1,208 @@
+/// The picture: parts of compressed frames, and what the viewer says about the ones it misses.
+namespace remote.wire
+
+/// Bytes before the picture data in a `Video` body.
+priv const VIDEO_FIELDS: u64 = 32
+/// Picture data in every part but the last.
+pub const PART_LEN: u64 = MAX_BODY - VIDEO_FIELDS
+/// The largest compressed frame.
+pub const MAX_FRAME: u64 = 8 * 1024 * 1024
+
+/// One compressed picture. The host makes it, and the viewer puts it together again from its parts.
+@derive(Eq, Show)
+pub struct Frame {
+    /// The `StreamConfig` it belongs to.
+    pub config: u16,
+    /// From 1, one more for each frame of the session.
+    pub frame: u32,
+    /// The frame it builds on, or 0 for a complete picture. The viewer can decode it only if it has decoded that one.
+    pub base: u32,
+    /// When the host's screen showed it, on the host's clock.
+    pub shown_us: u64,
+    /// When the encoder had finished it, on the same clock.
+    pub encoded_us: u64,
+    /// Annex B: start codes, with the parameter sets in front of each complete picture.
+    pub data: Vec<u8>,
+}
+
+/// One packet's share of a frame.
+@derive(Copy, Eq)
+pub struct VideoPart {
+    pub config: u16,
+    pub frame: u32,
+    pub base: u32,
+    /// Which part, from 0. It starts at `index * PART_LEN` in the frame.
+    pub index: u16,
+    /// The bytes of the whole frame, which give the number of parts.
+    pub frame_len: u32,
+    pub shown_us: u64,
+    pub encoded_us: u64,
+    pub data: [u8],
+}
+
+/// How many parts of at most `part` bytes hold `len` bytes.
+priv fn parts_of(len: u64, part: u64) -> u64 { (len + part - 1) / part }
+
+/// The bytes that part `index` must have, or `.None` when there is no such part.
+priv fn part_size(len: u64, part: u64, index: u64) -> Option<u64> {
+    let count = parts_of(len, part)
+    if index >= count { return .None }
+    if index + 1 < count { .Some(part) } else { .Some(len - index * part) }
+}
+
+/// The number of parts of a frame of `len` bytes.
+pub fn frame_parts(len: u64) -> u64 { parts_of(len, PART_LEN) }
+
+/// Part `index` of `f`, ready to send. Fails when there is no such part or the frame can't be sent.
+pub fn Frame.part(f: Frame, index: u64) -> VideoPart fails { WireError } {
+    need(f.data.len() >= 1 && f.data.len() <= MAX_FRAME, .FrameLength)?
+    let size = match part_size(f.data.len(), PART_LEN, index) {
+        .Some(n) => n
+        .None => fail .Value { field: .Index }
+    }
+    let at = index * PART_LEN
+    VideoPart {
+        config: f.config,
+        frame: f.frame,
+        base: f.base,
+        index: index.to_u16(),
+        frame_len: f.data.len().to_u32(),
+        shown_us: f.shown_us,
+        encoded_us: f.encoded_us,
+        data: f.data[at..at + size],
+    }
+}
+
+priv fn VideoPart.check(m: VideoPart) fails { WireError } {
+    need(m.config != 0, .Config)?
+    need(m.frame != 0, .Frame)?
+    need(m.base < m.frame, .Base)?
+    let len = m.frame_len.to_u64()
+    need(len >= 1 && len <= MAX_FRAME, .FrameLength)?
+    need(m.encoded_us >= m.shown_us, .Times)?
+    match part_size(len, PART_LEN, m.index.to_u64()) {
+        .Some(n) => need(m.data.len() == n, .PartLength)?
+        .None => fail .Value { field: .Index }
+    }
+}
+priv fn take_video_part(mut r: std.bytes.Reader, packet: [u8]) -> VideoPart from { packet } fails { WireError } {
+    let config = take_u16(mut r)?
+    let frame = take_u32(mut r)?
+    let base = take_u32(mut r)?
+    let index = take_u16(mut r)?
+    let frame_len = take_u32(mut r)?
+    let shown_us = take_u64(mut r)?
+    let encoded_us = take_u64(mut r)?
+    let m = VideoPart { config, frame, base, index, frame_len, shown_us, encoded_us, data: take_rest(mut r, packet)? }
+    m.check()?
+    m
+}
+priv fn put_video_part(m: VideoPart, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u16_le(m.config)
+    out.push_u32_le(m.frame)
+    out.push_u32_le(m.base)
+    out.push_u16_le(m.index)
+    out.push_u32_le(m.frame_len)
+    out.push_u64_le(m.shown_us)
+    out.push_u64_le(m.encoded_us)
+    out.push_bytes(m.data)
+}
+
+/// Everything after the fields, as a view of `packet`, which `r` reads.
+priv fn take_rest(mut r: std.bytes.Reader, packet: [u8]) -> [u8] from { packet } fails { WireError } {
+    let at = r.pos()
+    let n = r.remaining()
+    if r.skip(n) is .None { fail .Truncated }
+    packet[at..]
+}
+
+/// What `Resend` asks for.
+@derive(Copy, Eq, Show)
+pub enum Item {
+    Frame(u32),
+    /// A pointer image, by its number.
+    Shape(u32),
+}
+
+/// `count` parts from `first` on.
+@derive(Copy, Eq, Show)
+pub struct Parts {
+    pub first: u16,
+    pub count: u16,
+}
+
+/// The most ranges in one `Resend`.
+pub const MAX_RANGES: u64 = 64
+
+/// "Send these parts again." The ranges rise and never touch. A range may run past the end, because a viewer that got no
+/// part at all doesn't know the length: the host sends what exists.
+@derive(Eq, Show)
+pub struct Resend {
+    pub item: Item,
+    pub ranges: Vec<Parts>,
+}
+
+priv fn Resend.check(m: Resend) fails { WireError } {
+    match m.item {
+        .Frame(n) => need(n != 0, .Frame)?
+        .Shape(n) => need(n != 0, .Shape)?
+    }
+    need(m.ranges.len() >= 1 && m.ranges.len() <= MAX_RANGES, .Count)?
+    // The first part that the next range may start at.
+    let free: u64 = 0
+    for p in m.ranges {
+        let end = p.first.to_u64() + p.count.to_u64()
+        need(p.count != 0 && p.first.to_u64() >= free && end <= 65_536, .Ranges)?
+        free = end + 1
+    }
+}
+priv fn take_resend(mut r: std.bytes.Reader) -> Resend fails { WireError } {
+    let tag = take_u8(mut r)?
+    let number = take_u32(mut r)?
+    let item: Item = match tag { 1 => .Frame(number), 2 => .Shape(number), _ => fail .Value { field: .Tag } }
+    let count = take_u8(mut r)?.to_u64()
+    need(count >= 1 && count <= MAX_RANGES, .Count)?
+    let ranges: Vec<Parts> = []
+    for _ in 0..count { ranges.push(Parts { first: take_u16(mut r)?, count: take_u16(mut r)? }) }
+    let m = Resend { item, ranges }
+    m.check()?
+    m
+}
+priv fn put_resend(m: Resend, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    match m.item {
+        .Frame(n) => { out.push(1); out.push_u32_le(n) }
+        .Shape(n) => { out.push(2); out.push_u32_le(n) }
+    }
+    out.push(m.ranges.len().to_u8())
+    for p in m.ranges {
+        out.push_u16_le(p.first)
+        out.push_u16_le(p.count)
+    }
+}
+
+/// "I gave up on a frame. Build the next one on one that I have." Repeated until a frame arrives that builds on
+/// `last_good` or on nothing.
+@derive(Copy, Eq, Show)
+pub struct Refresh {
+    /// The newest frame it gave up on.
+    pub lost: u32,
+    /// The newest frame it decoded, always an older one, or 0 for none.
+    pub last_good: u32,
+}
+
+priv fn Refresh.check(m: Refresh) fails { WireError } {
+    need(m.lost != 0, .Frame)?
+    need(m.last_good < m.lost, .Base)?
+}
+priv fn take_refresh(mut r: std.bytes.Reader) -> Refresh fails { WireError } {
+    let m = Refresh { lost: take_u32(mut r)?, last_good: take_u32(mut r)? }
+    m.check()?
+    m
+}
+priv fn put_refresh(m: Refresh, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    out.push_u32_le(m.lost)
+    out.push_u32_le(m.last_good)
+}

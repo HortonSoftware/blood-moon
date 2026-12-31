@@ -1,0 +1,3 @@
+/// The key tables, the number pad, Caps Lock, and what is held down.
+/// Nothing is here yet.
+namespace remote.keys

@@ -1,0 +1,185 @@
+/// Keys, buttons and the pointer.
+namespace remote.wire
+
+/// A place on the picture: 0 is the left or top edge, 65535 the right or bottom one. It stays right when the size changes.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: u16,
+    pub y: u16,
+}
+
+/// A number-pad key that means a digit or the decimal point on the viewer. The host types that meaning, whatever its own
+/// Num Lock says.
+@derive(Copy, Eq, Show)
+pub enum PadKey {
+    Digit(u8),
+    Decimal,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+/// The most bytes in one `InputEvent.Text`.
+pub const MAX_TEXT: u64 = 256
+
+/// One item of the input stream.
+@derive(Eq, Show)
+pub enum InputEvent {
+    /// A key by its place on the keyboard: a usage of USB HID page 7, so left and right modifiers and the number pad are
+    /// told apart. A held key repeats as more `down: true`.
+    Key { usage: u8, down: bool },
+    /// The number pad, when it means digits. Its other keys, and all of it when it means arrows, are `Key`.
+    Pad { key: PadKey, down: bool },
+    /// Finished characters from a phone's keyboard. No control characters: Enter and Tab are keys.
+    Text(str),
+    /// A button, with the place it was used, so that a click never lands where the pointer was before.
+    Button { button: Button, down: bool, at: Spot },
+    /// Caps Lock must be on or off from here on.
+    CapsLock(bool),
+    /// Let go of every key and button.
+    ReleaseAll,
+}
+
+/// Items `first`, `first + 1` and so on.
+@derive(Eq, Show)
+pub struct InputBatch {
+    pub first: u32,
+    pub items: Vec<InputEvent>,
+}
+
+/// True for a usage that is a key: 0x04 (A) to 0xA4, and the modifiers 0xE0 to 0xE7.
+pub fn is_key_usage(usage: u8) -> bool { (usage >= 0x04 && usage <= 0xA4) || (usage >= 0xE0 && usage <= 0xE7) }
+
+priv fn check_text(s: str) fails { WireError } {
+    need(s.len() >= 1 && s.len() <= MAX_TEXT, .Text)?
+    for b in std.bytes.of_str(s) { need(b >= 0x20 && b != 0x7F, .Text)? }
+}
+
+priv fn InputEvent.check(e: InputEvent) fails { WireError } {
+    match e {
+        .Key { usage, .. } => need(is_key_usage(usage), .Key)?
+        .Pad { key, .. } => if key is .Digit(d) { need(d <= 9, .Key)? }
+        .Text(s) => check_text(s)?
+        .Button { .. } | .CapsLock(_) | .ReleaseAll => ()
+    }
+}
+priv fn take_input_event(mut r: std.bytes.Reader) -> InputEvent fails { WireError } {
+    match take_u8(mut r)? {
+        1 => .Key { usage: take_u8(mut r)?, down: take_flag(mut r)? }
+        2 => {
+            let code = take_u8(mut r)?
+            need(code <= 10, .Key)?
+            .Pad { key: if code == 10 { .Decimal } else { .Digit(code) }, down: take_flag(mut r)? }
+        }
+        3 => {
+            let n = take_u16(mut r)?.to_u64()
+            need(n >= 1 && n <= MAX_TEXT, .Text)?
+            let bytes = match r.take(n) { .Some(b) => b, .None => fail .Truncated }
+            let s = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Value { field: .Text } }
+            .Text(s)
+        }
+        4 => {
+            let button: Button = match take_u8(mut r)? {
+                1 => .Left
+                2 => .Right
+                3 => .Middle
+                4 => .Back
+                5 => .Forward
+                _ => fail .Value { field: .Key }
+            }
+            .Button { button, down: take_flag(mut r)?, at: take_spot(mut r)? }
+        }
+        5 => .CapsLock(take_flag(mut r)?)
+        6 => .ReleaseAll
+        _ => fail .Value { field: .Tag }
+    }
+}
+priv fn put_input_event(e: InputEvent, mut out: Vec<u8>) {
+    match e {
+        .Key { usage, down } => { out.push(1); out.push(usage); put_flag(mut out, down) }
+        .Pad { key, down } => {
+            out.push(2)
+            out.push(match key { .Digit(d) => d, .Decimal => 10u8 })
+            put_flag(mut out, down)
+        }
+        .Text(s) => {
+            out.push(3)
+            out.push_u16_le(s.len().to_u16())
+            out.push_bytes(std.bytes.of_str(s))
+        }
+        .Button { button, down, at } => {
+            out.push(4)
+            out.push(match button { .Left => 1u8, .Right => 2u8, .Middle => 3u8, .Back => 4u8, .Forward => 5u8 })
+            put_flag(mut out, down)
+            put_spot(mut out, at)
+        }
+        .CapsLock(on) => { out.push(5); put_flag(mut out, on) }
+        .ReleaseAll => out.push(6)
+    }
+}
+
+priv fn take_input_batch(mut r: std.bytes.Reader) -> InputBatch fails { WireError } {
+    let first = take_u32(mut r)?
+    let count = take_u8(mut r)?.to_u64()
+    check_batch(first, count)?
+    let items: Vec<InputEvent> = []
+    for _ in 0..count {
+        let e = take_input_event(mut r)?
+        e.check()?
+        items.push(move e)
+    }
+    InputBatch { first, items }
+}
+priv fn put_input_batch(m: InputBatch, mut out: Vec<u8>) fails { WireError } {
+    check_batch(m.first, m.items.len())?
+    out.push_u32_le(m.first)
+    out.push(m.items.len().to_u8())
+    for e in m.items {
+        e.check()?
+        put_input_event(e, mut out)
+    }
+}
+
+priv fn take_spot(mut r: std.bytes.Reader) -> Spot fails { WireError } {
+    Spot { x: take_u16(mut r)?, y: take_u16(mut r)? }
+}
+priv fn put_spot(mut out: Vec<u8>, s: Spot) {
+    out.push_u16_le(s.x)
+    out.push_u16_le(s.y)
+}
+
+/// The largest total in a `Motion`, either way.
+pub const MAX_SCROLL: i64 = 1_099_511_627_776
+
+/// Where the pointer is now, and how far it has scrolled in all. The packet with the highest number wins, so a lost one
+/// needs no repeat. A host ignores a `Motion` that is older than the last button it applied.
+@derive(Copy, Eq, Show)
+pub struct Motion {
+    pub at: Spot,
+    /// Scrolled to the right since the session began. 120 is one notch of a wheel.
+    pub scroll_x: i64,
+    /// Scrolled up since the session began.
+    pub scroll_y: i64,
+}
+
+priv fn Motion.check(m: Motion) fails { WireError } {
+    need(m.scroll_x >= -MAX_SCROLL && m.scroll_x <= MAX_SCROLL, .Scroll)?
+    need(m.scroll_y >= -MAX_SCROLL && m.scroll_y <= MAX_SCROLL, .Scroll)?
+}
+priv fn take_motion(mut r: std.bytes.Reader) -> Motion fails { WireError } {
+    let m = Motion { at: take_spot(mut r)?, scroll_x: take_i64(mut r)?, scroll_y: take_i64(mut r)? }
+    m.check()?
+    m
+}
+priv fn put_motion(m: Motion, mut out: Vec<u8>) fails { WireError } {
+    m.check()?
+    put_spot(mut out, m.at)
+    out.push_u64_le(m.scroll_x.to_u64())
+    out.push_u64_le(m.scroll_y.to_u64())
+}

@@ -1,0 +1,269 @@
+/// One UDP packet holds one message:
+///
+///     0  2  magic, 52 4D
+///     2  1  version
+///     3  1  kind
+///     4  8  session, 0 before there is one
+///     12 8  packet number, from 1, counted separately in each direction, never used twice
+///     20 2  body length, exactly the bytes that follow
+///     22 .  body
+///
+/// Numbers are little-endian. A packet is right in every byte or it is refused: no unknown values, nothing left over.
+/// The same checks run before sending, so what `write` accepts, `parse` accepts.
+namespace remote.wire
+
+/// The version this code speaks.
+pub const VERSION: u8 = 1
+/// The oldest version this code still speaks.
+pub const OLDEST_VERSION: u8 = 1
+/// The largest packet. Tailscale carries 1,280 bytes with its own headers inside.
+pub const MAX_PACKET: u64 = 1200
+/// Bytes before the body.
+pub const HEADER_LEN: u64 = 22
+/// The largest body.
+pub const MAX_BODY: u64 = MAX_PACKET - HEADER_LEN
+
+priv const MAGIC: u16 = 0x4D52
+
+/// Who sent a packet. Each kind of message has a fixed direction, and the parser enforces it.
+@derive(Copy, Eq, Show)
+pub enum Side {
+    Viewer,
+    Host,
+}
+
+/// Why bytes are refused, or why a message can't be sent.
+@derive(Copy, Eq, Show)
+pub enum WireError {
+    /// Shorter than a header, or longer than `MAX_PACKET`.
+    PacketSize { len: u64 },
+    NotOurs,
+    Version { got: u8 },
+    Kind { got: u8 },
+    /// This kind never comes from that side.
+    Direction { kind: u8 },
+    /// The header's body length isn't the number of bytes that follow.
+    BodyLength { said: u64, got: u64 },
+    /// The body ends in the middle of a field.
+    Truncated,
+    /// Bytes are left after the last field.
+    Trailing { count: u64 },
+    /// A field has a value that is never right.
+    Value { field: Field },
+}
+
+/// The field a `WireError.Value` is about.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    Session,
+    Number,
+    Versions,
+    Nonce,
+    Codec,
+    Size,
+    Rate,
+    Color,
+    Config,
+    Frame,
+    Base,
+    FrameLength,
+    Index,
+    PartLength,
+    Times,
+    Count,
+    Ranges,
+    Age,
+    Stream,
+    Tag,
+    Flag,
+    Reason,
+    Key,
+    Text,
+    Scroll,
+    Shape,
+}
+
+/// Every message. The number is the kind in the header.
+///
+/// | Kind | Message | From |
+/// |---|---|---|
+/// | 1 | `Hello` | viewer |
+/// | 2 | `Welcome` | host |
+/// | 3 | `Refused` | host |
+/// | 4, 5 | `Ping`, `Pong` | both |
+/// | 16 | `Video` | host |
+/// | 17, 18 | `Resend`, `Refresh` | viewer |
+/// | 19 | `Report` | both |
+/// | 32, 34 | `Control`, `Confirm` | both |
+/// | 33 | `Input` | viewer |
+/// | 48 | `Motion` | viewer |
+/// | 49, 50 | `Pointer`, `Shape` | host |
+@derive(Eq)
+pub enum Message {
+    Hello(Hello),
+    Welcome(Welcome),
+    Refused(Refused),
+    Ping(Ping),
+    Pong(Pong),
+    Video(VideoPart),
+    Resend(Resend),
+    Refresh(Refresh),
+    Report(Report),
+    Control(ControlBatch),
+    Input(InputBatch),
+    Confirm(Confirm),
+    Motion(Motion),
+    Pointer(PointerPlace),
+    Shape(ShapePart),
+}
+
+/// A message with its header.
+@derive(Eq)
+pub struct Packet {
+    pub session: u64,
+    pub number: u64,
+    pub message: Message,
+}
+
+/// The kind number of `m`.
+pub fn Message.kind(m: Message) -> u8 {
+    match m {
+        .Hello(_) => 1
+        .Welcome(_) => 2
+        .Refused(_) => 3
+        .Ping(_) => 4
+        .Pong(_) => 5
+        .Video(_) => 16
+        .Resend(_) => 17
+        .Refresh(_) => 18
+        .Report(_) => 19
+        .Control(_) => 32
+        .Input(_) => 33
+        .Confirm(_) => 34
+        .Motion(_) => 48
+        .Pointer(_) => 49
+        .Shape(_) => 50
+    }
+}
+
+/// Whether `from` may send `kind`. `.None` when there is no such kind.
+priv fn may_send(from: Side, kind: u8) -> Option<bool> {
+    match kind {
+        1 | 17 | 18 | 33 | 48 => .Some(from == .Viewer)
+        2 | 3 | 16 | 49 | 50 => .Some(from == .Host)
+        4 | 5 | 19 | 32 | 34 => .Some(true)
+        _ => .None
+    }
+}
+
+/// `Hello` and `Refused` have no session yet, and every other message has one.
+priv fn check_header(session: u64, number: u64, kind: u8) fails { WireError } {
+    let early = kind == 1 || kind == 3
+    if early != (session == 0) { fail .Value { field: .Session } }
+    if number == 0 { fail .Value { field: .Number } }
+}
+
+/// Reads one packet that came from `from`. The parts of a picture stay in `packet` and aren't copied.
+pub fn parse(packet: [u8], from: Side) -> Packet fails { WireError } {
+    if packet.len() < HEADER_LEN || packet.len() > MAX_PACKET { fail .PacketSize { len: packet.len() } }
+    let r = std.bytes.Reader.new(packet)
+    if take_u16(mut r)? != MAGIC { fail .NotOurs }
+    let version = take_u8(mut r)?
+    if version != VERSION { fail .Version { got: version } }
+    let kind = take_u8(mut r)?
+    match may_send(from, kind) {
+        .None => fail .Kind { got: kind }
+        .Some(ok) => if !ok { fail .Direction { kind } }
+    }
+    let session = take_u64(mut r)?
+    let number = take_u64(mut r)?
+    let said = take_u16(mut r)?.to_u64()
+    if said != r.remaining() { fail .BodyLength { said, got: r.remaining() } }
+    check_header(session, number, kind)?
+    let message: Message = match kind {
+        1 => .Hello(take_hello(mut r)?)
+        2 => .Welcome(take_welcome(mut r)?)
+        3 => .Refused(take_refused(mut r)?)
+        4 => .Ping(take_ping(mut r)?)
+        5 => .Pong(take_pong(mut r)?)
+        16 => .Video(take_video_part(mut r, packet)?)
+        17 => .Resend(take_resend(mut r)?)
+        18 => .Refresh(take_refresh(mut r)?)
+        19 => .Report(take_report(mut r)?)
+        32 => .Control(take_control_batch(mut r, from)?)
+        33 => .Input(take_input_batch(mut r)?)
+        34 => .Confirm(take_confirm(mut r)?)
+        48 => .Motion(take_motion(mut r)?)
+        49 => .Pointer(take_pointer_place(mut r)?)
+        50 => .Shape(take_shape_part(mut r, packet)?)
+        _ => fail .Kind { got: kind }
+    }
+    if r.remaining() != 0 { fail .Trailing { count: r.remaining() } }
+    Packet { session, number, message }
+}
+
+/// Puts one packet from `from` into `out`, replacing what was there. After a failure `out` is empty.
+pub fn write(mut out: Vec<u8>, from: Side, packet: Packet) fails { WireError } {
+    out.clear()
+    errdefer out.clear()
+    let kind = packet.message.kind()
+    if may_send(from, kind) != .Some(true) { fail .Direction { kind } }
+    check_header(packet.session, packet.number, kind)?
+    out.push_u16_le(MAGIC)
+    out.push(VERSION)
+    out.push(kind)
+    out.push_u64_le(packet.session)
+    out.push_u64_le(packet.number)
+    out.push_u16_le(0)
+    match packet.message {
+        .Hello(m) => put_hello(m, mut out)?
+        .Welcome(m) => put_welcome(m, mut out)?
+        .Refused(m) => put_refused(m, mut out)?
+        .Ping(m) => put_ping(m, mut out)
+        .Pong(m) => put_pong(m, mut out)?
+        .Video(m) => put_video_part(m, mut out)?
+        .Resend(m) => put_resend(m, mut out)?
+        .Refresh(m) => put_refresh(m, mut out)?
+        .Report(m) => put_report(m, mut out)?
+        .Control(m) => put_control_batch(m, mut out, from)?
+        .Input(m) => put_input_batch(m, mut out)?
+        .Confirm(m) => put_confirm(m, mut out)?
+        .Motion(m) => put_motion(m, mut out)?
+        .Pointer(m) => put_pointer_place(m, mut out)?
+        .Shape(m) => put_shape_part(m, mut out)?
+    }
+    if out.len() > MAX_PACKET { fail .PacketSize { len: out.len() } }
+    out.put_u16_le(20, (out.len() - HEADER_LEN).to_u16())
+}
+
+priv fn take_u8(mut r: std.bytes.Reader) -> u8 fails { WireError } {
+    match r.u8() { .Some(v) => v, .None => fail .Truncated }
+}
+priv fn take_u16(mut r: std.bytes.Reader) -> u16 fails { WireError } {
+    match r.u16_le() { .Some(v) => v, .None => fail .Truncated }
+}
+priv fn take_u32(mut r: std.bytes.Reader) -> u32 fails { WireError } {
+    match r.u32_le() { .Some(v) => v, .None => fail .Truncated }
+}
+priv fn take_u64(mut r: std.bytes.Reader) -> u64 fails { WireError } {
+    match r.u64_le() { .Some(v) => v, .None => fail .Truncated }
+}
+priv fn take_i32(mut r: std.bytes.Reader) -> i32 fails { WireError } {
+    match r.i32_le() { .Some(v) => v, .None => fail .Truncated }
+}
+priv fn take_i64(mut r: std.bytes.Reader) -> i64 fails { WireError } {
+    match r.i64_le() { .Some(v) => v, .None => fail .Truncated }
+}
+priv fn take_flag(mut r: std.bytes.Reader) -> bool fails { WireError } {
+    match take_u8(mut r)? {
+        0 => false
+        1 => true
+        _ => fail .Value { field: .Flag }
+    }
+}
+priv fn put_flag(mut out: Vec<u8>, v: bool) { out.push(if v { 1u8 } else { 0u8 }) }
+
+/// Fails for `field` unless `ok`.
+priv fn need(ok: bool, field: Field) fails { WireError } {
+    if !ok { fail .Value { field } }
+}

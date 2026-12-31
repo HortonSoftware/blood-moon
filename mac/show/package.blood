@@ -1,0 +1,5 @@
+/// Mac: the window with the picture, as `ViewerSink`.
+Package {
+    name: "remote.mac.show"
+    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.mac.decode" }]
+}

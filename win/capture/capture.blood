@@ -1,0 +1,3 @@
+/// Windows: the desktop as pictures on the graphics card, and the pointer.
+/// Nothing is here yet.
+namespace remote.win.capture

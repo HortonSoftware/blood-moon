@@ -1,0 +1,3 @@
+/// Mac: keys, buttons and pointer from the window, as `ViewerInput`.
+/// Nothing is here yet.
+namespace remote.mac.input

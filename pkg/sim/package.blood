@@ -1,0 +1,6 @@
+/// Simulated clock, network, host source and viewer sink, for tests. No system calls.
+Package {
+    name: "remote.sim"
+    caps: []
+    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+}

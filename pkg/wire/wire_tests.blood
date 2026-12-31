@@ -1,0 +1,428 @@
+/// Every kind of message goes out and comes back the same, and every damaged one is refused without a trap.
+namespace remote.wire
+
+priv const S: u64 = 0x1122334455667788
+
+priv fn color() -> remote.picture.Color { remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } }
+priv fn size() -> remote.picture.Size { remote.picture.Size { width: 3840, height: 2160 } }
+
+priv fn hello() -> Hello {
+    Hello {
+        oldest_version: 1,
+        newest_version: 1,
+        nonce: 7,
+        resume: 0,
+        codecs: CodecSet.new().with(.H264).with(.Hevc420),
+        largest: size(),
+        view_only: false,
+    }
+}
+
+priv fn config() -> StreamConfig { StreamConfig { config: 1, codec: .Hevc420, size: size(), rate: 60, color: color() } }
+
+priv fn frame(len: u64) -> Frame {
+    let data: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len { data.push((i % 251).to_u8()) }
+    Frame { config: 1, frame: 9, base: 8, shown_us: 1000, encoded_us: 12000, data }
+}
+
+priv fn image() -> PointerImage {
+    PointerImage { shape: 4, blend: .Alpha, width: 32, height: 32, hot_x: 1, hot_y: 2, data: Vec.filled(4096, 0x5A) }
+}
+
+priv fn bytes(from: Side, session: u64, move message: Message) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write(mut out, from, Packet { session, number: 3, message })?
+    out
+}
+
+/// One good packet or more of every kind.
+priv fn samples() -> Vec<(Side, Vec<u8>)> fails { WireError } {
+    let f = frame(2000)
+    let p = image()
+    let all: Vec<(Side, Vec<u8>)> = []
+    all.push((.Viewer, bytes(.Viewer, 0, .Hello(hello()))?))
+    all.push((.Host, bytes(.Host, S, .Welcome(Welcome { nonce: 7, version: 1, resumed: true }))?))
+    all.push((.Host, bytes(.Host, 0, .Refused(Refused { nonce: 7, why: .Codec, oldest_version: 1, newest_version: 1 }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Ping(Ping { sent_us: 5 }))?))
+    all.push((.Host, bytes(.Host, S, .Pong(Pong { asked_us: 5, received_us: 100, answered_us: 101 }))?))
+    all.push((.Host, bytes(.Host, S, .Video(f.part(0)?))?))
+    all.push((.Host, bytes(.Host, S, .Video(f.part(1)?))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Resend(Resend { item: .Frame(9), ranges: [Parts { first: 0, count: 2 }, Parts { first: 5, count: 1 }] }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Resend(Resend { item: .Shape(4), ranges: [Parts { first: 0, count: 65535 }] }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Refresh(Refresh { lost: 9, last_good: 7 }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Report(Report { first: 40, at_us: 9000, ages: [12, MISSING, 0] }))?))
+    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Stream(config()), .Status(.Locked), .Bye(.TakenOver)] }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Control(ControlBatch { first: 2, items: [.ViewOnly(true), .Bye(.Closed)] }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Input(InputBatch { first: 1, items: [
+        .Key { usage: 0xE4, down: true },
+        .Pad { key: .Digit(7), down: true },
+        .Pad { key: .Decimal, down: false },
+        .Text("h\u{e9}llo"),
+        .Button { button: .Forward, down: true, at: Spot { x: 65535, y: 1 } },
+        .CapsLock(true),
+        .ReleaseAll,
+    ] }))?))
+    all.push((.Host, bytes(.Host, S, .Confirm(Confirm { stream: .Input, next: 8 }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Motion(Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240 }))?))
+    all.push((.Host, bytes(.Host, S, .Pointer(PointerPlace { shape: 4, x: -3, y: 2000 }))?))
+    all.push((.Host, bytes(.Host, S, .Shape(p.part(3)?))?))
+    all
+}
+
+priv fn refusal(packet: [u8], from: Side) -> Option<WireError> {
+    match try parse(packet, from) { .Ok(_) => .None, .Err(e) => .Some(e) }
+}
+
+/// `packet` with another body, and a header length that fits it.
+priv fn with_body(packet: [u8], body: [u8]) -> Vec<u8> {
+    let out = packet[..HEADER_LEN].to_vec()
+    out.push_bytes(body)
+    out.put_u16_le(20, body.len().to_u16())
+    out
+}
+
+/// A packet of `kind` with any body at all.
+priv fn raw(kind: u8, session: u64, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x52, 0x4D, 1, kind]
+    out.push_u64_le(session)
+    out.push_u64_le(3)
+    out.push_u16_le(body.len().to_u16())
+    out.push_bytes(body)
+    out
+}
+
+/// A batch of `kind` with this one item in it.
+priv fn item(kind: u8, bytes: [u8]) -> Vec<u8> {
+    let body: Vec<u8> = [1, 0, 0, 0, 1]
+    body.push_bytes(bytes)
+    raw(kind, S, body)
+}
+
+priv fn hello_of(oldest: u8, newest: u8) -> Hello { Hello { oldest_version: oldest, newest_version: newest, ..hello() } }
+
+priv fn value(field: Field) -> Option<WireError> { .Some(.Value { field }) }
+
+test "every kind comes back the same and has only one way to be written" {
+    let kinds: Vec<u8> = []
+    for s in samples()? {
+        let p = parse(s.1, s.0)?
+        assert p.number == 3
+        if !kinds.contains(p.message.kind()) { kinds.push(p.message.kind()) }
+        let again: Vec<u8> = []
+        write(mut again, s.0, p)?
+        assert again == s.1
+    }
+    assert kinds.len() == 15
+}
+
+test "the bytes of a packet are fixed" {
+    let got = bytes(.Viewer, S, .Input(InputBatch { first: 258, items: [.Key { usage: 0x59, down: true }] }))?
+    let want: Vec<u8> = [
+        0x52, 0x4D, 1, 33,
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+        3, 0, 0, 0, 0, 0, 0, 0,
+        8, 0,
+        2, 1, 0, 0, 1, 1, 0x59, 1,
+    ]
+    assert got == want
+}
+
+test "the bytes of a hello are fixed for every version" {
+    let got = bytes(.Viewer, 0, .Hello(hello()))?
+    let want: Vec<u8> = [
+        0x52, 0x4D, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 29, 0,
+        1, 1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 15, 0, 0, 112, 8, 0, 0, 0,
+    ]
+    assert got == want
+}
+
+test "values survive the trip" {
+    let all = samples()?
+    let .Hello(h) = parse(all[0].1, .Viewer)?.message else { fail WireError.NotOurs }
+    assert h == hello()
+    let p = parse(all[15].1, .Viewer)?
+    assert p.session == S
+    let .Motion(m) = p.message else { fail WireError.NotOurs }
+    assert m == Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240 }
+    let .Pointer(place) = parse(all[16].1, .Host)?.message else { fail WireError.NotOurs }
+    assert place == PointerPlace { shape: 4, x: -3, y: 2000 }
+    let .Report(r) = parse(all[10].1, .Viewer)?.message else { fail WireError.NotOurs }
+    assert r == Report { first: 40, at_us: 9000, ages: [12, MISSING, 0] }
+}
+
+test "a packet cut short anywhere is refused" {
+    for s in samples()? {
+        for n in 0..s.1.len() {
+            assert refusal(s.1[..n], s.0) is .Some(_)
+            // The same cut by a sender whose header agrees with it.
+            if n >= HEADER_LEN { assert refusal(with_body(s.1, s.1[HEADER_LEN..n]), s.0) is .Some(_) }
+        }
+    }
+}
+
+test "one byte too many is refused" {
+    for s in samples()? {
+        let long = s.1.clone()
+        long.push(0)
+        assert refusal(long, s.0) is .Some(_)
+        let honest = with_body(s.1, long[HEADER_LEN..])
+        assert refusal(honest, s.0) is .Some(_)
+    }
+    let motion = samples()?[15].1.clone()
+    motion.push(0)
+    assert refusal(motion, .Viewer) == .Some(.BodyLength { said: 20, got: 21 })
+    assert refusal(with_body(motion, motion[HEADER_LEN..]), .Viewer) == .Some(.Trailing { count: 1 })
+}
+
+test "every kind is refused from the wrong side" {
+    for s in samples()? {
+        let kind = parse(s.1, s.0)?.message.kind()
+        let other: Side = if s.0 == .Viewer { .Host } else { .Viewer }
+        if kind == 4 || kind == 5 || kind == 19 || kind == 34 { assert refusal(s.1, other) is .None }
+        else { assert refusal(s.1, other) is .Some(_) }
+        if kind != 32 && refusal(s.1, other) is .Some(e) { assert e == .Direction { kind } }
+    }
+}
+
+test "a wrong header is refused" {
+    let ok = bytes(.Viewer, S, .Ping(Ping { sent_us: 5 }))?
+    assert refusal([], .Viewer) == .Some(.PacketSize { len: 0 })
+    assert refusal(Vec.filled<u8>(1201, 0), .Viewer) == .Some(.PacketSize { len: 1201 })
+    let bad = ok.clone(); bad[0] = 0
+    assert refusal(bad, .Viewer) == .Some(.NotOurs)
+    bad = ok.clone(); bad[2] = 2
+    assert refusal(bad, .Viewer) == .Some(.Version { got: 2 })
+    bad = ok.clone(); bad[2] = 0
+    assert refusal(bad, .Viewer) == .Some(.Version { got: 0 })
+    bad = ok.clone(); bad[3] = 6
+    assert refusal(bad, .Viewer) == .Some(.Kind { got: 6 })
+    bad = ok.clone(); bad.put_u64_le(4, 0)
+    assert refusal(bad, .Viewer) == value(.Session)
+    bad = ok.clone(); bad.put_u64_le(12, 0)
+    assert refusal(bad, .Viewer) == value(.Number)
+    bad = ok.clone(); bad.put_u16_le(20, 65535)
+    assert refusal(bad, .Viewer) == .Some(.BodyLength { said: 65535, got: 8 })
+    let early = bytes(.Viewer, 0, .Hello(hello()))?
+    early.put_u64_le(4, S)
+    assert refusal(early, .Viewer) == value(.Session)
+}
+
+test "numbers at the edge of their type don't trap" {
+    // A report whose packet numbers would run over.
+    let body: Vec<u8> = []
+    body.push_u64_le(std.u64.MAX)
+    body.push_u64_le(0)
+    body.push_u16_le(2)
+    body.push_u16_le(0)
+    body.push_u16_le(0)
+    assert refusal(raw(19, S, body), .Host) == value(.Number)
+    // Input items whose numbers would run over.
+    let keys: Vec<u8> = []
+    keys.push_u32_le(std.u32.MAX)
+    keys.push(2)
+    keys.push_bytes([6u8, 6u8])
+    assert refusal(raw(33, S, keys), .Viewer) == value(.Number)
+    // A frame length far beyond the largest.
+    let v = samples()?[5].1.clone()
+    v.put_u32_le(HEADER_LEN + 12, std.u32.MAX)
+    assert refusal(v, .Host) == value(.FrameLength)
+    v.put_u32_le(HEADER_LEN + 12, 0)
+    assert refusal(v, .Host) == value(.FrameLength)
+    // Part 65535 of a small frame.
+    let w = samples()?[5].1.clone()
+    w.put_u16_le(HEADER_LEN + 10, 65535)
+    assert refusal(w, .Host) == value(.Index)
+    // Resend ranges at the very end, and one past it.
+    assert refusal(raw(17, S, [1, 9, 0, 0, 0, 1, 255, 255, 1, 0]), .Viewer) is .None
+    assert refusal(raw(17, S, [1, 9, 0, 0, 0, 1, 255, 255, 2, 0]), .Viewer) == value(.Ranges)
+}
+
+test "counts are checked before anything is read or kept" {
+    assert refusal(raw(33, S, [1, 0, 0, 0, 0]), .Viewer) == value(.Count)
+    assert refusal(raw(33, S, [1, 0, 0, 0, 65]), .Viewer) == value(.Count)
+    assert refusal(raw(33, S, [1, 0, 0, 0, 64, 6]), .Viewer) == .Some(.Truncated)
+    assert refusal(raw(17, S, [1, 9, 0, 0, 0, 0]), .Viewer) == value(.Count)
+    assert refusal(raw(17, S, [1, 9, 0, 0, 0, 65]), .Viewer) == value(.Count)
+    let body: Vec<u8> = []
+    body.push_u64_le(1)
+    body.push_u64_le(1)
+    body.push_u16_le(513)
+    assert refusal(raw(19, S, body), .Viewer) == value(.Count)
+}
+
+test "input that means nothing is refused" {
+    assert refusal(item(33, [1, 0x59, 1]), .Viewer) is .None
+    assert refusal(item(33, [1, 0x59, 2]), .Viewer) == value(.Flag)
+    assert refusal(item(33, [1, 0x03, 1]), .Viewer) == value(.Key)
+    assert refusal(item(33, [1, 0xE8, 1]), .Viewer) == value(.Key)
+    assert refusal(item(33, [2, 11, 1]), .Viewer) == value(.Key)
+    assert refusal(item(33, [4, 6, 1, 0, 0, 0, 0]), .Viewer) == value(.Key)
+    assert refusal(item(33, [7]), .Viewer) == value(.Tag)
+    assert refusal(item(33, [0]), .Viewer) == value(.Tag)
+    assert refusal(item(33, [3, 0, 0]), .Viewer) == value(.Text)
+    assert refusal(item(33, [3, 1, 1]), .Viewer) == value(.Text)
+    assert refusal(item(33, [3, 5, 0, 65]), .Viewer) == .Some(.Truncated)
+    assert refusal(item(33, [3, 1, 0, 10]), .Viewer) == value(.Text)
+    assert refusal(item(33, [3, 1, 0, 0]), .Viewer) == value(.Text)
+    assert refusal(item(33, [3, 2, 0, 0xC3, 0x28]), .Viewer) == value(.Text)
+    assert refusal(item(33, [3, 2, 0, 0xC3, 0xA9]), .Viewer) is .None
+}
+
+test "control items keep to their side and their values" {
+    assert refusal(item(32, [2, 1]), .Host) is .None
+    assert refusal(item(32, [2, 1]), .Viewer) == value(.Tag)
+    assert refusal(item(32, [2, 5]), .Host) == value(.Reason)
+    assert refusal(item(32, [3, 1]), .Host) == value(.Tag)
+    assert refusal(item(32, [4, 2]), .Host) is .None
+    assert refusal(item(32, [4, 2]), .Viewer) == value(.Reason)
+    assert refusal(item(32, [4, 0]), .Host) == value(.Reason)
+    // config 1, HEVC 4:2:0, 256 x 256, 60 a second, BT.709 limited sRGB: then one field wrong at a time.
+    let good: Vec<u8> = [1, 1, 0, 2, 0, 1, 0, 0, 0, 1, 0, 0, 60, 0, 1, 0, 13]
+    assert refusal(item(32, good), .Host) is .None
+    for change in [(1u64, 0u8, Field.Config), (3, 0, .Codec), (3, 4, .Codec), (5, 0, .Size), (6, 1, .Size), (12, 0, .Rate), (12, 241, .Rate), (14, 0, .Color), (15, 2, .Color), (16, 2, .Color)] {
+        let bad = good.clone()
+        bad[change.0] = change.1
+        assert refusal(item(32, bad), .Host) == value(change.2)
+    }
+}
+
+test "a frame splits into full parts and comes together again" {
+    for len in [1u64, PART_LEN - 1, PART_LEN, PART_LEN + 1, 3 * PART_LEN, 100_000] {
+        let f = frame(len)
+        let back: Vec<u8> = []
+        let count = frame_parts(len)
+        for i in 0..count {
+            let packet = bytes(.Host, S, .Video(f.part(i)?))?
+            assert packet.len() <= MAX_PACKET
+            if i + 1 < count { assert packet.len() == MAX_PACKET }
+            let .Video(part) = parse(packet, .Host)?.message else { fail WireError.NotOurs }
+            assert part.index.to_u64() * PART_LEN == back.len()
+            back.push_bytes(part.data)
+        }
+        assert back == f.data
+        assert (try f.part(count)) is .Err(_)
+    }
+    assert frame_parts(MAX_FRAME) <= 65_535
+    assert (try frame(0).part(0)) is .Err(_)
+}
+
+test "a pointer image splits and comes together again" {
+    let p = image()
+    let back: Vec<u8> = []
+    for i in 0..shape_parts(p.data.len()) {
+        let packet = bytes(.Host, S, .Shape(p.part(i)?))?
+        let .Shape(part) = parse(packet, .Host)?.message else { fail WireError.NotOurs }
+        back.push_bytes(part.data)
+    }
+    assert back == p.data
+    assert (try p.part(4)) is .Err(_)
+    assert (try PointerImage { hot_x: 32, ..image() }.part(0)) is .Err(_)
+    assert (try PointerImage { width: 33, ..image() }.part(0)) is .Err(_)
+}
+
+test "what can't be read can't be sent, and nothing half-written is left" {
+    let out: Vec<u8> = [1, 2, 3]
+    let bad: Vec<Message> = [
+        .Ping(Ping { sent_us: 1 }),
+        .Refresh(Refresh { lost: 0, last_good: 0 }),
+        .Refresh(Refresh { lost: 5, last_good: 5 }),
+        .Motion(Motion { at: Spot { x: 0, y: 0 }, scroll_x: std.i64.MIN, scroll_y: 0 }),
+        .Input(InputBatch { first: 1, items: [] }),
+        .Input(InputBatch { first: 1, items: [.Text("a\nb")] }),
+        .Input(InputBatch { first: 1, items: [.Pad { key: .Digit(10), down: true }] }),
+        .Resend(Resend { item: .Frame(1), ranges: [Parts { first: 0, count: 2 }, Parts { first: 2, count: 1 }] }),
+        .Report(Report { first: 1, at_us: 1, ages: [MISSING] }),
+        .Control(ControlBatch { first: 1, items: [.Status(.Locked)] }),
+        .Pointer(PointerPlace { shape: 1, x: 0, y: 0 }),
+    ]
+    for i in 0..bad.len() {
+        // The ping is fine by itself: only its session is missing.
+        let session: u64 = if i == 0 { 0 } else { S }
+        assert (try write(mut out, .Viewer, Packet { session, number: 1, message: bad[i].clone() })) is .Err(_)
+        assert out.len() == 0
+    }
+    // Sixty-four of the longest texts are too much for one packet.
+    let long: Vec<InputEvent> = []
+    let text = Vec.filled<u8>(256, 'a').to_str()?
+    for _ in 0..64u64 { long.push(.Text(text.clone())) }
+    assert (try write(mut out, .Viewer, Packet { session: S, number: 1, message: .Input(InputBatch { first: 1, items: long }) })) is .Err(_)
+    assert out.len() == 0
+}
+
+test "two computers agree on a version or find out that they can't" {
+    assert pick_version(hello_of(1, 1)) == .Some(1)
+    assert pick_version(hello_of(1, 9)) == .Some(1)
+    assert pick_version(hello_of(2, 9)) is .None
+    let newer = bytes(.Viewer, 0, .Hello(hello_of(2, 9)))?
+    assert refusal(newer, .Viewer) is .None
+    // A codec from the future is ignored, not refused.
+    newer.put_u16_le(HEADER_LEN + 18, 0x8004)
+    let .Hello(got) = parse(newer, .Viewer)?.message else { fail WireError.NotOurs }
+    assert got.codecs.contains(.Hevc420) && !got.codecs.contains(.H264)
+}
+
+test "ages of packets round down and stop at the longest" {
+    assert age_at(1000, 1000) == 0
+    assert age_at(1000, 2000) == 0
+    assert age_at(1000, 0) == 62
+    assert age_at(std.u64.MAX, 0) == MISSING - 1
+}
+
+/// A small random sequence, so that a failure can be repeated from its seed.
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    state >> 33
+}
+
+/// Reads `packet`. If it is accepted, writing it again must give the same bytes.
+priv fn only_canonical(packet: Vec<u8>, from: Side) -> bool {
+    match try parse(packet, from) {
+        .Err(_) => false
+        .Ok(p) => {
+            let again: Vec<u8> = []
+            let sent = try write(mut again, from, p)
+            assert sent is .Ok(_)
+            assert again == packet
+            true
+        }
+    }
+}
+
+test "random bodies never trap" (seed: u64) {
+    let state = seed + 1
+    let kinds: Vec<u8> = [1, 2, 3, 4, 5, 16, 17, 18, 19, 32, 33, 34, 48, 49, 50]
+    let accepted: u64 = 0
+    for _ in 0..5000u64 {
+        let kind = kinds[next(mut state) % 15]
+        let len = next(mut state) % 60
+        let body: Vec<u8> = []
+        // Mostly small bytes, because those are the ones that get past the first checks.
+        for _ in 0..len {
+            let b = next(mut state)
+            body.push(if b % 4 == 0 { (b >> 8).to_u8() } else { ((b >> 8) % 4).to_u8() })
+        }
+        let packet = raw(kind, if kind == 1 || kind == 3 { 0 } else { S }, body)
+        if only_canonical(packet, .Viewer) { accepted += 1 }
+        if only_canonical(packet, .Host) { accepted += 1 }
+    }
+    assert accepted > 0
+}
+
+test "good packets with a few wrong bytes never trap" (seed: u64) {
+    let state = seed + 101
+    let all = samples()?
+    let refused: u64 = 0
+    for _ in 0..5000u64 {
+        let s = all[next(mut state) % all.len()].clone()
+        let bad = s.1.clone()
+        let changes = 1 + next(mut state) % 3
+        for _ in 0..changes {
+            let at = next(mut state) % bad.len()
+            bad[at] = next(mut state).to_u8()
+        }
+        if !only_canonical(bad, s.0) { refused += 1 }
+    }
+    assert refused > 0
+}

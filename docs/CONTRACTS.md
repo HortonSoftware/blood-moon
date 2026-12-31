@@ -1,0 +1,104 @@
+# Contracts
+
+What the parts agree on. The source says it exactly; this page gives the picture and the reasons.
+
+    host:    HostSource ─ Frame ─ session ─ wire ─ PacketNet ══ UDP ══ PacketNet ─ wire ─ session ─ Frame ─ ViewerSink
+             HostInput  ◄──────── session ◄─────────────────────────────────────────────── session ◄─────── ViewerInput
+
+Inside `HostSource` a `Picture` goes from capture to the encoder. Inside `ViewerSink` one goes from the decoder to the window.
+
+## 1. Picture (`pkg/picture/picture.blood`)
+
+A graphics object with its size, layout, colour and times. **It never holds pixels, and no pixels go through main memory.**
+
+- `Picture.new(handle, about, stamps) -> Picture fails { BadPicture }` takes over **one reference**. If it fails, the caller
+  still owns the reference.
+- `Picture` is `linear`: the compiler refuses code that forgets one. Every picture ends in `Picture.into_handle(move p)`, and
+  whoever calls that releases the object (`Release`, `CVPixelBufferRelease`).
+- `handle`, `about` and `stamps` read it. An address from `handle` is good only while the picture lives.
+- To pass a picture through a callback of the system, pass the raw address and make the `Picture` on the other side.
+- On Windows all textures of a process belong to one Direct3D device.
+- `size` is what to show and `coded` is the whole texture. Decoders round up, so 1080 lines may lie in 1088.
+- The colour is always stated. There is no "unknown" and nobody guesses. A viewer obeys `StreamConfig.color`. If the video
+  stream says something else, that is a fault in the host.
+
+## 2. Wire (`pkg/wire`)
+
+- `parse(packet: [u8], from: Side) -> Packet fails { WireError }`. `from` is who sent it. Data parts are views into `packet`,
+  so use or copy them before the buffer is filled again.
+- `write(mut out: Vec<u8>, from: Side, packet: Packet) fails { WireError }` replaces `out`, and empties it when it fails.
+- One UDP packet holds one message, at most 1,200 bytes. The 22-byte header and the kinds are in `wire.blood`.
+
+**Strict:** every length, count, range and enum is checked before use. An unknown value, a missing byte or a byte too many
+refuses the packet, and so does the wrong direction. Drop a refused packet, count it, and never answer it. There is exactly one
+way to write each message, and a test holds the parser to that with random and damaged packets.
+
+**The parser doesn't know who is calling.** Ask `Door` before answering anything. A caller who isn't allowed gets no answer.
+
+### Starting
+1. The viewer sends `Hello` with a fresh `nonce`, and repeats it until an answer with that `nonce` comes.
+2. The host asks `Door`. If the answer is no, it stays silent.
+3. The host answers `Welcome`, with a random session number in the header, or `Refused` with the reason.
+4. The host sends `Control.Stream`, then a complete picture.
+
+After a lost connection the viewer sends `Hello` with `resume` set to the old session number. The host checks `Door` again,
+and also that it is the same device. If `Welcome.resumed` is false, everything starts from the beginning. If it is true,
+packet, item and frame numbers go on. The address may have changed.
+
+**Versions:** `Hello` and `Refused` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
+for every later packet. Before the first release, change version 1 freely. After it, any change is a new version.
+
+### The kinds of traffic
+
+| | Messages | Rule |
+|---|---|---|
+| Reliable | `Control`, `Input` | Items are numbered from 1 for each stream and direction. Repeat them until `Confirm.next` passes them. Apply each once, in order |
+| Newest wins | `Motion`, `Pointer` | The highest packet number counts. Never repeated. Scrolling is a running total, so a lost packet loses no movement |
+| Picture | `Video`, `Resend`, `Refresh` | See below |
+| Pointer image | `Shape` | In parts, like a frame. A viewer that sees an unknown number in `Pointer.shape` asks with `Resend` |
+| Timing | `Ping`, `Pong`, `Report` | Round trip, clock difference, arrival times. A resent part gets a new packet number, so a `Report` is never ambiguous |
+
+### Pictures
+- Frames count from 1. `base` is the frame that a frame builds on, and 0 means a complete picture. A viewer hands a frame to its
+  sink only after its base.
+- `Frame.part(i)` cuts, and `index * PART_LEN` says where a part belongs. Every part but the last is full. A viewer needs only one
+  part to know the size of the whole, at most 8 MiB. Don't reserve memory for more than a few frames at once.
+- All parts of a frame must agree in everything but `index` and `data`. The parser sees one packet at a time, so `session` checks
+  this.
+- Missing parts: `Resend` while there is time. After that `Refresh { lost, last_good }`, repeated until a frame arrives that
+  builds on `last_good`, on an older one the viewer has, or on nothing.
+
+### Input
+- `Key.usage` is the USB HID number of the key's place (page 7). It tells left from right and the number pad from the rest.
+- `Pad` is for number-pad keys that mean a digit or the decimal point on the viewer. The host types the meaning.
+- `Button` carries its own place. A `Motion` in a packet older than that button's packet is ignored.
+- `Spot` runs from 0 to 65535 across the picture. Pixel = value * width / 65536.
+- With `view_only`, or after `Control.ViewOnly(true)`, the host drops input itself. It doesn't rely on the viewer.
+- A lost connection, a takeover or an end: the host calls `HostInput.release_all`.
+
+## 3. Interfaces (`pkg/seams/seams.blood`)
+
+Blood services. The session code says `needs { ... }`, and each platform writes a `layer`.
+
+| Service | Made by | Used by | In a test |
+|---|---|---|---|
+| `PacketClock` | each platform | everything with time | `remote.sim.ManualClock` |
+| `PacketNet` | each platform | `host`, `view` | `remote.sim.MemoryNet` |
+| `HostSource` | `win.encode` with `win.capture` | `host` | `remote.sim.SimSource` |
+| `HostInput` | `win.input` | `host` | write one that notes the calls |
+| `ViewerSink` | `mac.show`, `win.show` | `view` | `remote.sim.SimSink` |
+| `ViewerInput` | `mac.input`, later Windows | `view` | write one that plays a list |
+| `Door` | `who` | `host` | write one that says yes or no |
+
+- `PacketClock` and `PacketNet` are `shareable`, so threads may use them. The others belong to one thread.
+- `session` is plain state: hand it the time and the packets. It needs none of these services, and `remote.sim.Link` is the bad
+  network for its tests: delay, unevenness, loss, copies and a narrow place, all repeatable from a seed.
+- `HostSource.next` and `PacketNet.receive` may wait. Nothing else may.
+- No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
+
+## Chosen here, not in the design
+
+- `Input` uses USB HID numbers, because a Mac viewer and a phone don't have Windows' scan codes.
+- The port is 24870, in `remote.product`. It isn't in this Mac's `/etc/services`. Nobody has tried it on the AI PC.
+- `HostInput`, `ViewerInput` and `Door` were added to the four interfaces asked for, so that those tracks have an end to build to.
+- The lock and Ctrl+Alt+Del requests, sound and clipboard have no messages yet. They come with their milestones.

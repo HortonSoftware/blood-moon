@@ -1,0 +1,6 @@
+/// Every message between two computers: its bytes, its limits, and the one strict parser for it. No system calls.
+Package {
+    name: "remote.wire"
+    caps: []
+    deps: [Dep { name: "remote.picture" }]
+}

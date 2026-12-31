@@ -1,0 +1,3 @@
+/// Asks Tailscale on this computer who is calling, and decides who may come in.
+/// Nothing is here yet.
+namespace remote.who

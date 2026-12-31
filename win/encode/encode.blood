@@ -1,0 +1,3 @@
+/// Windows: pictures into HEVC or H.264 with NVENC, and the whole `HostSource`.
+/// Nothing is here yet.
+namespace remote.win.encode

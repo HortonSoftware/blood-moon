@@ -1,0 +1,5 @@
+/// Windows: frames into pictures on the graphics card.
+Package {
+    name: "remote.win.decode"
+    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.stream" }]
+}

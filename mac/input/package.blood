@@ -1,0 +1,5 @@
+/// Mac: keys, buttons and pointer from the window, as `ViewerInput`.
+Package {
+    name: "remote.mac.input"
+    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.keys" }]
+}
