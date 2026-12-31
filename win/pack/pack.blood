@@ -1,5 +1,5 @@
 /// pack host PROGRAM                             the icon, the dark icon for "off", the version, and what it knows of Windows
-/// pack setup PROGRAM HOST LICENSE NOTICES       the same, and the three files inside
+/// pack setup PROGRAM HOST LICENSE NOTICES...    the same, and the files inside: all the notices become one
 /// pack picture FILE                             the icon in its small sizes as one PNG, to look at
 namespace bloodmoon.win.pack
 
@@ -181,18 +181,21 @@ pub fn main() -> u8 {
         try {
             if args.len() == 2 && args[0] == "picture" { std.sys.Fs.write(args[1], bloodmoon.app.png(sheet()))?; return 0 }
             let is_host = args.len() == 2 && args[0] == "host"
-            if !is_host && (args.len() != 5 || args[0] != "setup") { std.sys.Stdio.eprintln("usage: pack host PROGRAM | setup PROGRAM HOST LICENSE NOTICES | picture FILE"); return 2 }
+            if !is_host && (args.len() < 5 || args[0] != "setup") { std.sys.Stdio.eprintln("usage: pack host PROGRAM | setup PROGRAM HOST LICENSE NOTICES... | picture FILE"); return 2 }
             let parts = icon_parts(1, 1, false)
             if is_host { for p in icon_parts(2, 21, true) { parts.push(Part { kind: p.kind, name: p.name, data: p.data.clone() }) } }
             let name = if is_host { bloodmoon.win.door.host_file() } else { bloodmoon.win.door.setup_file() }
             parts.push(Part { kind: VERSION, name: 1, data: version(if is_host { bloodmoon.product.NAME } else { "${bloodmoon.product.NAME} Setup" }, name) })
             parts.push(Part { kind: MANIFEST, name: 1, data: std.bytes.of_str(ABOUT) })
             if !is_host {
-                let i: u64 = 2
-                for what in [bloodmoon.win.door.Piece.Host, .License, .Notices] {
-                    parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(what).to_u64(), data: std.sys.Fs.read(args[i])? })
-                    i += 1
+                let notices: Vec<u8> = []
+                for i in 4..args.len() {
+                    if i > 4 { notices.push_bytes(b"\n\n----------------------------------------\n\n") }
+                    notices.push_bytes(std.sys.Fs.read(args[i])?)
                 }
+                parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.Host).to_u64(), data: std.sys.Fs.read(args[2])? })
+                parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.License).to_u64(), data: std.sys.Fs.read(args[3])? })
+                parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.Notices).to_u64(), data: move notices })
             }
             // See scripts/build-setup.cmd. Such a program doesn't start on a computer without Visual C++'s runtime.
             if has(std.sys.Fs.read(args[1])?, b"VCRUNTIME140") { fail Bad { what: "get the runtime into ${args[1]}, which was linked without it", code: 0 } }

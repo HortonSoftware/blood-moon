@@ -30,7 +30,8 @@ Check 'install ends with 0' ($code -eq 0)
 $names = (Get-ChildItem $there -Recurse -File | Sort-Object Name | ForEach-Object Name) -join ' '
 Check 'the files are there and no others' ($names -eq 'bloodmoon-host.exe bloodmoon-setup.exe LICENSE.txt setup.log THIRD-PARTY-NOTICES.md')
 Check 'the host is the one that was built' ((Get-FileHash "$there\bloodmoon-host.exe").Hash -eq (Get-FileHash "$PSScriptRoot\bloodmoon-host.exe").Hash)
-Check 'the notices are whole' ((Get-FileHash "$there\THIRD-PARTY-NOTICES.md").Hash -eq (Get-FileHash "$PSScriptRoot\..\THIRD-PARTY-NOTICES.md").Hash)
+$notices = Get-Content -Raw "$there\THIRD-PARTY-NOTICES.md"
+Check 'the notices are whole, ours and the compiler''s' ($notices.Contains((Get-Content -Raw "$PSScriptRoot\..\THIRD-PARTY-NOTICES.md").Trim()) -and $notices -match 'UNICODE LICENSE')
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
 Check 'the Start menu line opens the host' ($s.TargetPath -eq "$there\bloodmoon-host.exe" -and $s.Arguments -eq 'open')
 Set-Content "$there\bloodmoon-host.exe" 'an older version'

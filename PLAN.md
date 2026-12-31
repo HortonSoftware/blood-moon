@@ -24,8 +24,9 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 | Lost packets sent again | **done** | Real losses, and losses made on purpose, up to 60 ms of each second without a missed second |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
-| Supervisor and worker as two processes | **done**, without input | `win/host`. A killed or frozen worker comes back; the real screen was streamed for 24 seconds this way. It can't press keys yet: only `win/share` can |
-| Installed under Program Files, own firewall rule | **unproven** | `win/setup`, tried in a scratch folder only. The rule and the task were never made |
+| Supervisor and worker as two processes | **done**, its real keys unproven | `win/host`. A killed or frozen worker comes back, and the supervisor lets go of the key that it held. A killed supervisor is back within a minute. It uses the same hands as `win/share`; as tests press nothing, it never pressed a real key |
+| Icon next to the clock | **done**, never clicked | Who is connected, on and off, quit. Its choices were sent as messages |
+| Installed under Program Files, own firewall rule | **unproven** | `win/setup`, one file. Files, shortcut, update and removal were tried in a scratch folder, the task under another name. The rule, the entry in Installed apps and Windows' question for an administrator were never made |
 | Block a device, also while it watches | **done** | Sent away 0.24 seconds after the command. A command, no button yet |
 | Waits for its Tailscale address and listens again | **unproven** on Windows | Works in simulation. Tailscale was never stopped |
 | Message when the PC is locked | **missing** | Comes with the lock screen |
@@ -44,7 +45,7 @@ The design's checks:
 ### Next
 
 1. See it: `mac/app/open.sh look`, at a time the person at that Mac agrees to. It opens the app, and only looks.
-2. Give `win/host` the hands of `win/share`: `WinHands`, with `HandsCare.settle` in each round and `release_all` at the start.
+2. Install `out\bloodmoon-setup.exe` for real once, sign out and in, and remove it.
 3. The 150 second run once more when the Mac is at load 200, and one with a cable.
 4. The number pad in Notepad, then `mac/app/open.sh control`, both at an agreed time.
 5. Checks 1 to 5.

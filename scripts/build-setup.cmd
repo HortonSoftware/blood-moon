@@ -10,5 +10,7 @@ if not exist out mkdir out
 blood build bloodmoon.win.pack.main -o out\pack.exe || exit /b 1
 blood build --release bloodmoon.win.host.main -o out\bloodmoon-host.exe || exit /b 1
 blood build --release bloodmoon.win.setup.main -o out\bloodmoon-setup.exe || exit /b 1
+rem The notices of the compiler go along, because its library is in the programs.
+set "blood=%BLOODMOON_TOOLS%\blood-0.0.28"
 out\pack.exe host out\bloodmoon-host.exe || exit /b 1
-out\pack.exe setup out\bloodmoon-setup.exe out\bloodmoon-host.exe LICENSE THIRD-PARTY-NOTICES.md || exit /b 1
+out\pack.exe setup out\bloodmoon-setup.exe out\bloodmoon-host.exe LICENSE THIRD-PARTY-NOTICES.md "%blood%\LICENSE" "%blood%\THIRD-PARTY-NOTICES.md" "%blood%\UNICODE-LICENSE.txt" || exit /b 1

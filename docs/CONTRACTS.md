@@ -141,7 +141,8 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - `ViewerSink.show` shouldn't wait for the decoder: while it waits, packets fill the socket and get lost. `mac.show.MetalThread`
   decodes and draws on a thread of its own. `mac.show.MetalSink` waits, and is for tests.
 - `HostSource.start` gets `Wanted.codec`, `rate` and `lines`. The picture's size is `screen.fit(lines, largest)`. A source that can't do one
-  of them announces what it does instead, and never claims more. **`WinSource` ignores these three so far.**
+  of them announces what it does instead, and never claims more. `WinSource` does all three:
+  the card makes the picture smaller, and `StreamConfig.screen` still says how large the screen is.
 - `HostSource.set_bitrate` is called while the stream runs, when the connection carries less or again more. `HostSource.hold(true)`
   says that too much is still on its way out: make no frames until `hold(false)`, then go on with the newest picture. A picture that
   was never encoded costs nothing, but one that is dropped later costs a repair. `start` ends a hold.
