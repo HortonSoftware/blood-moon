@@ -1,0 +1,33 @@
+namespace bloodmoon.hands
+
+test "every pixel of the host's screen is hit exactly" {
+    for width in [1u32, 640, 1920, 2560, 3840, 8192] {
+        for p in 0..width {
+            let s = spot((p.to_f64() + 0.5) / width.to_f64(), 0.0, bloodmoon.picture.Size { width, height: 1 })
+            assert s.x.to_u32() * width / 65_536 == p
+        }
+    }
+    let size = bloodmoon.picture.Size { width: 3840, height: 2160 }
+    assert spot(-0.5, -3.0, size) == bloodmoon.wire.Spot { x: 0, y: 0 }
+    let far = spot(1.0, 7.0, size)
+    assert far.x.to_u32() * 3840 / 65_536 == 3839 && far.y.to_u32() * 2160 / 65_536 == 2159
+}
+
+test "moves are merged, a press beside the picture stays here, and its end always counts" {
+    let inbox = new_inbox()
+    let p = Pointer.new(inbox)
+    p.set_size(bloodmoon.picture.Size { width: 8192, height: 8192 })
+    for i in 0..5u64 { p.motion(.Some(Point { x: i.to_f64() / 8.0, y: 0.0 })) }
+    let middle = bloodmoon.wire.Spot { x: 32_768, y: 0 }
+    assert take_act(inbox) == .Some(.Motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 0 })) && take_act(inbox) == .None
+    p.button(0, true, .Some(Point { x: 0.5, y: 1.5 }))
+    assert !p.holds() && take_act(inbox) == .None
+    p.button(0, true, .Some(Point { x: 0.5, y: 0.0 }))
+    assert p.holds() && take_act(inbox) == .Some(.Event(.Button { button: .Left, down: true, at: middle }))
+    p.settle(1)
+    assert take_act(inbox) == .None
+    p.settle(0)
+    assert !p.holds() && take_act(inbox) == .Some(.Event(.Button { button: .Left, down: false, at: middle }))
+    p.scroll(0.0, NOTCH, .None)
+    assert take_act(inbox) == .Some(.Motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 120 }))
+}

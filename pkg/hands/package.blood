@@ -1,0 +1,7 @@
+/// What a viewer's window does with the person's pointer and buttons, and the inbox through which keys and pointer reach the session's
+/// thread. The same on every system: `mac/input` and the Windows window give it what their own events say.
+Package {
+    name: "bloodmoon.hands"
+    caps: []
+    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }]
+}

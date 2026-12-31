@@ -1,0 +1,23 @@
+/// What the app remembers on this computer: three short lines. A line from a newer program counts as none.
+namespace bloodmoon.desk
+
+@derive(Copy, Eq, Show)
+pub enum Line { Picture, Removed, Update }
+
+/// Where they lie. `read` gives nothing for one that isn't there, and a `write` that fails changes nothing.
+pub service Keep {
+    fn read(line: Line) -> str
+    fn write(line: Line, text: str)
+}
+
+/// The choice as it was left, or the usual one.
+pub fn kept() -> bloodmoon.choice.Choice needs { Keep } { bloodmoon.choice.from_text(Keep.read(.Picture)) ?? bloodmoon.choice.Choice {} }
+pub fn keep(c: bloodmoon.choice.Choice) needs { Keep } { Keep.write(.Picture, c.text()) }
+
+/// The stable IDs of the computers that the person took out of the list.
+pub fn kept_removed() -> Vec<str> needs { Keep } { bloodmoon.app.removed_from(Keep.read(.Removed)) }
+pub fn keep_removed(ids: Vec<str>) needs { Keep } { Keep.write(.Removed, bloodmoon.app.removed_text(ids)) }
+
+/// When GitHub was asked for a newer version, and what it said.
+pub fn kept_last() -> bloodmoon.update.Last needs { Keep } { bloodmoon.update.last(Keep.read(.Update)) }
+pub fn keep_last(l: bloodmoon.update.Last) needs { Keep } { Keep.write(.Update, l.text()) }

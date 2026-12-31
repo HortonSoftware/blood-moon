@@ -1,0 +1,43 @@
+/// `check SECONDS [NAME [hevc420 | CHOICES]]`: the whole program without ever showing the window. See the two programs' own words on it.
+namespace bloodmoon.desk
+
+pub struct Check { pub seconds: u64, pub name: str, pub light: bool, pub choices: Vec<bloodmoon.choice.Choice> }
+
+/// Reads what stands after `check`. The error is the word that is no choice.
+pub fn read_check(words: [str]) -> Result<Check, str> {
+    let light = words.len() > 2 && words[2] == "hevc420"
+    let choices: Vec<bloodmoon.choice.Choice> = []
+    if words.len() > 2 && !light {
+        for word in words[2].split("+") {
+            let .Some(c) = bloodmoon.choice.from_word(word) else { return .Err(word.clone()) }
+            choices.push(c)
+        }
+    }
+    .Ok(Check { seconds: if words.is_empty() { 5 } else { std.num.parse_u64(words[0]) ?? 5 }, name: if words.len() > 1 { words[1].clone() } else { "" }, light, choices })
+}
+
+/// `Job.how` for it.
+pub fn Check.how(c: Check) -> u32 { if c.light { MEASURE_420 } else { MEASURE } }
+
+/// Which computer in the list it opens, once that one can be opened.
+pub fn Check.place(c: Check, s: bloodmoon.app.State) -> Option<u64> {
+    if c.name == "" { return .None }
+    s.computers.find_index({ x => x.can == .Open && std.text.ascii_lower_str(x.name) == std.text.ascii_lower_str(c.name) })
+}
+
+/// Presses what a person would press for this choice.
+pub fn pick(mut s: bloodmoon.app.State, c: bloodmoon.choice.Choice, mut acts: Vec<bloodmoon.app.Act>) {
+    let steps: Vec<bloodmoon.app.Msg> = if c.advanced { [.Rate(c.custom.rate), .Lines(c.custom.lines), .Codec(c.custom.codec)] } else { [.Pick(c.preset)] }
+    if c.advanced { for _ in bloodmoon.choice.MEGABITS { steps.push(.Bits { up: true }) } }
+    for m in steps {
+        // Up or down, until it is there.
+        let n = s.choice.numbers().megabits
+        let to: bloodmoon.app.Msg = if m is .Bits { .. } { if n == c.custom.megabits { continue }; .Bits { up: n < c.custom.megabits } } else { m }
+        if bloodmoon.app.step(mut s, to) is .Some(act) { acts.push(act) }
+    }
+}
+
+/// What the state is, in one line to print.
+pub fn state_text(s: bloodmoon.app.State) -> str {
+    "${s.stage}; ${s.computers.len()} computers, ${s.computers.filter({ x => x.can == .Open }).len()} can be opened, tailnet ${s.tailnet}; newer version ${s.newest}; used ${s.used}, else than chosen \"${s.differs()}\""
+}

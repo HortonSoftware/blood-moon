@@ -241,7 +241,7 @@ priv fn run(j: Job) needs {
             n += 1
             due += 16_667
         }
-        while bloodmoon.mac.input.take_act(j.inbox) is .Some(act) {
+        while bloodmoon.hands.take_act(j.inbox) is .Some(act) {
             match act {
                 .Motion(m) => s.point(bloodmoon.wire.PointerPlace {
                     shape: 1

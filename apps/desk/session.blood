@@ -1,0 +1,43 @@
+/// What a session's thread needs besides the system's own network, drawing and clock.
+namespace bloodmoon.desk
+
+/// The window's side of the session's picture.
+pub service Showing {
+    /// The window has let go of this session.
+    fn is_closed() -> bool
+}
+
+/// Passes the news on, and looks for the end.
+pub layer Reporter(j: Job): bloodmoon.view.Watcher needs { std.sys.Stdio, Showing, Bell } {
+    fn should_stop() -> bool { Showing.is_closed() }
+    fn wish() -> Option<bloodmoon.wire.PictureWish> {
+        in_mail<Option<bloodmoon.wire.PictureWish>>(j.mail, { mut m =>
+            match m.wish {
+                .Some((to, w)) => if to == j.session { m.wish = .None; .Some(w) } else { .None }
+                .None => .None
+            }
+        })
+    }
+    fn hear(news: bloodmoon.view.News) {
+        if news is .Connected { .. } | .Lost { bloodmoon.hands.tell_connection(j.news) }
+        if j.how >= MEASURE && news is .Stream(_) { std.sys.Stdio.eprintln("$news") }
+        post(j.mail, .News { session: j.session, news })
+    }
+}
+
+/// What this session asks for.
+pub fn settings(j: Job) -> bloodmoon.session.ViewerSettings {
+    let light = bloodmoon.wire.CodecSet.new().with(.Hevc420)
+    bloodmoon.session.ViewerSettings {
+        codecs: if j.how == MEASURE_420 { light } else { light.with(.Hevc444).with(.H264) }, largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
+        view_only: j.how != CONTROL,
+    }
+}
+
+pub fn host_of(j: Job) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(j.address), bloodmoon.product.PORT) }
+
+/// The last thing that a session's thread does: the window may bury it.
+pub fn say_over(j: Job) needs { Bell } {
+    let bell = in_mail<u64>(j.mail, { mut m => { m.over.push(j.session); m.bell } })
+    Bell.ring(bell)
+}

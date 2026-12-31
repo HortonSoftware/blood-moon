@@ -6,16 +6,16 @@ test "the choice is still there when the app opens again, and nonsense is the us
         // Preferences of their own, which go away again.
         let name = Defaults.string(Defaults.string_class(), c"com.hortonsoftware.bloodmoon.test")
         let .Some(d) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
-        assert kept(d) == bloodmoon.choice.Choice {}
+        assert provide { Kept(d) } { bloodmoon.desk.kept() } == bloodmoon.choice.Choice {}
         let c = bloodmoon.choice.Choice { preset: .Low }.open_advanced()
         c.custom.megabits = 15
-        keep(d, c)
+        provide { Kept(d) } { bloodmoon.desk.keep(c) }
         let .Some(again) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
-        assert kept(again) == c
+        assert provide { Kept(again) } { bloodmoon.desk.kept() } == c
         Defaults.write(d, string(c"9 something new"), string(c"picture"))
-        assert kept(d) == bloodmoon.choice.Choice {}
+        assert provide { Kept(d) } { bloodmoon.desk.kept() } == bloodmoon.choice.Choice {}
         Defaults.forget(d, name)
-        assert kept(d) == bloodmoon.choice.Choice {}
+        assert provide { Kept(d) } { bloodmoon.desk.kept() } == bloodmoon.choice.Choice {}
     }
 }
 
@@ -29,21 +29,21 @@ test "a removed computer stays away after a restart and under another name, and 
         let name = string(c"com.hortonsoftware.bloodmoon.test.removed")
         let .Some(d) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
         defer Defaults.forget(d, name)
-        let s = bloodmoon.app.State { removed: kept_removed(d) }
+        let s = bloodmoon.app.State { removed: provide { Kept(d) } { bloodmoon.desk.kept_removed() } }
         let _ = bloodmoon.app.hear(mut s, .Found([computer("nOne", "Studio"), computer("nTwo", "Attic")]))
         let _ = bloodmoon.app.step(mut s, .Menu { at: 0 })
         assert bloodmoon.app.step(mut s, .Remove) == .Some(.Removed)
-        keep_removed(d, s.removed)
+        provide { Kept(d) } { bloodmoon.desk.keep_removed(s.removed) }
 
         // The app opens again, and the computer has another name and address now.
         let .Some(later) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
-        let t = bloodmoon.app.State { removed: kept_removed(later) }
+        let t = bloodmoon.app.State { removed: provide { Kept(later) } { bloodmoon.desk.kept_removed() } }
         let _ = bloodmoon.app.hear(mut t, .Found([computer("nTwo", "Attic"), computer("nOne", "Atelier")]))
         assert t.computers.len() == 1 && t.computers[0].name == "Attic"
         assert t.hidden().len() == 1 && t.hidden()[0].name == "Atelier"
         assert bloodmoon.app.step(mut t, .Back { at: 0 }) == .Some(.Removed)
-        keep_removed(later, t.removed)
-        assert kept_removed(d) == [] && t.computers.len() == 2
+        provide { Kept(later) } { bloodmoon.desk.keep_removed(t.removed) }
+        assert provide { Kept(d) } { bloodmoon.desk.kept_removed() } == [] && t.computers.len() == 2
     }
 }
 
@@ -53,10 +53,10 @@ test "when GitHub was asked is remembered, and the address is copied whole" {
         let name = string(c"com.hortonsoftware.bloodmoon.test.update")
         let .Some(d) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
         defer Defaults.forget(d, name)
-        assert kept_last(d) == bloodmoon.update.Last {}
+        assert provide { Kept(d) } { bloodmoon.desk.kept_last() } == bloodmoon.update.Last {}
         let l = bloodmoon.update.Last { at: 1_800_000_000, newest: bloodmoon.update.version("0.3.0") }
-        keep_last(d, l)
-        assert kept_last(d) == l
+        provide { Kept(d) } { bloodmoon.desk.keep_last(l) }
+        assert provide { Kept(d) } { bloodmoon.desk.kept_last() } == l
         // A clipboard of its own, not the person's.
         let board = Defaults.board(Defaults.board_class(), name)
         copy_site(board)

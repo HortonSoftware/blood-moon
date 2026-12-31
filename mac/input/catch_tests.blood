@@ -104,7 +104,7 @@ test "events for the other computer never reach the window's own code, and all o
         // The picture is 800 by 600 points, under a strip of 40.
         assert around.board.pixels_high * 4 == around.board.pixels_wide * 3
 
-        provide { WindowInput(inbox) } {
+        provide { bloodmoon.hands.WindowInput(inbox) } {
             let _ = acts()
             post_key(app, number, 10, 0, 0)
             post_key(app, number, 11, 0, 0)
@@ -120,7 +120,7 @@ test "events for the other computer never reach the window's own code, and all o
         // down until it comes up.
         let real = Events.pressed(Events.event_class()) & 1 != 0
         let _ = catch_refresh(catcher, now)
-        provide { WindowInput(inbox) } {
+        provide { bloodmoon.hands.WindowInput(inbox) } {
             if real {
                 post_mouse(app, number, 2, 400.0, 300.0)
                 assert left_over(app) == []
@@ -139,9 +139,9 @@ test "events for the other computer never reach the window's own code, and all o
         // After a break the host has nothing down, so it hears of no button that goes up.
         post_mouse(app, number, 1, 400.0, 300.0)
         assert left_over(app) == []
-        tell_connection(connection)
+        bloodmoon.hands.tell_connection(connection)
         let _ = catch_refresh(catcher, now)
-        provide { WindowInput(inbox) } {
+        provide { bloodmoon.hands.WindowInput(inbox) } {
             let got = acts()
             assert got.any({ x => x is .Event(.Button { down: true, .. }) }) && !got.any({ x => x is .Event(.Button { down: false, .. }) })
         }

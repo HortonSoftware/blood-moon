@@ -1,0 +1,65 @@
+/// The mailbox through which the program's threads reach the window.
+namespace bloodmoon.desk
+
+/// What a thread gets. Only numbers, because Blood lets nothing else into a thread that the system makes.
+@derive(Copy) @repr(C)
+pub struct Job {
+    pub mail: u64,
+    /// Where the picture is drawn: the Mac's layer, or Windows' child window.
+    pub place: u64,
+    /// The system's board for this session, see `Showing`.
+    pub board: u64,
+    pub inbox: u64,
+    /// For `bloodmoon.hands.tell_connection`.
+    pub news: u64,
+    pub session: u64,
+    pub address: u32,
+    pub how: u32,
+}
+
+/// `Job.how`: what the session does with this computer's keys and pointer.
+pub const CONTROL: u32 = 0
+pub const LOOK: u32 = 1
+/// Looks, and prints its numbers at the end.
+pub const MEASURE: u32 = 2
+/// The same with HEVC 4:2:0 only, to compare with older numbers.
+pub const MEASURE_420: u32 = 3
+
+/// Wakes the window's thread. It has to look into its mailbox soon after, also when it was awake.
+pub service Bell { fn ring(bell: u64) }
+
+/// Everything that waits for the window's thread. It lies in a shared box.
+pub struct Mail {
+    pub notes: Vec<bloodmoon.app.Note>,
+    /// Sessions whose thread is about to return.
+    pub over: Vec<u64>,
+    /// For `Bell.ring`.
+    pub bell: u64,
+    /// How the person wants the picture now, for the session with this number.
+    pub wish: Option<(u64, bloodmoon.wire.PictureWish)>,
+    /// The list isn't to be seen, so nobody needs to look for computers.
+    pub busy: bool,
+    /// The person asked for a newer version.
+    pub check: bool,
+    /// The program ends.
+    pub closing: bool,
+}
+
+pub fn open_mail(bell: u64) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, wish: .None, busy: false, check: false, closing: false }) }
+
+/// Works on the mailbox. Another thread holds it for a moment at most, so this tries until it is free.
+pub fn in_mail<R>(mail: u64, f: (mut Mail) -> R) -> R {
+    loop { if std.hot.try_with_box_mut<Mail, R>(mail, f) is .Some(r) { return r } }
+}
+
+pub fn post(mail: u64, note: bloodmoon.app.Note) needs { Bell } {
+    let bell = in_mail<u64>(mail, { mut m => { m.notes.push(note.clone()); m.bell } })
+    Bell.ring(bell)
+}
+
+pub fn random() -> u64 needs { std.sys.Random } {
+    let b = std.sys.Random.bytes(8) ?? []
+    let n: u64 = 0
+    for x in b { n = (n << 8) | x.to_u64() }
+    n
+}

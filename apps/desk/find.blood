@@ -1,0 +1,82 @@
+/// The thread that keeps the list of computers up to date: it asks Tailscale on this computer who is there, and each of them whether
+/// it shares its screen.
+namespace bloodmoon.desk
+
+/// The person's computers, or why Tailscale can't say.
+pub service Tailnet { fn computers() -> bloodmoon.app.Told }
+
+/// How long a computer gets to answer, and how long it takes until the next round.
+priv const ANSWER_MS: u64 = 900
+priv const PAUSE_MS: u64 = 8000
+
+/// Returns when `Mail.closing` is set.
+pub fn find(mail: u64) needs { Tailnet, Bell, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let answers = bloodmoon.app.Answers.new()
+    let known = false
+    loop {
+        let (busy, closing) = in_mail<(bool, bool)>(mail, { mut m => (m.busy, m.closing) })
+        if closing { return }
+        if !busy {
+            match Tailnet.computers() {
+                .No(why) => { post(mail, .NoTailnet(why)); known = false }
+                .Computers(all) => {
+                    // The first list goes out at once. Whether they share is known a moment later.
+                    if !known { post(mail, .Found(all.clone())) }
+                    known = true
+                    let answered = ask(all, { some => post(mail, .Found(answers.so_far(all, some))) })
+                    answers.round(mut all, answered)
+                    post(mail, .Found(all))
+                    post(mail, .Asked)
+                }
+            }
+        }
+        // Without a list the person is about to do something about it.
+        for _ in 0..(if known { PAUSE_MS } else { 2000 }) / 100 {
+            std.sys.Clock.sleep(std.time.millis(100))
+            let (now, end) = in_mail<(bool, bool)>(mail, { mut m => (m.busy, m.closing) })
+            // Back on the list, so it should be right.
+            if end || (busy && !now) { break }
+        }
+    }
+}
+
+/// The addresses that answered. `on_answer` gets those so far each time there are more, so that nobody waits for the silent ones.
+pub fn ask(all: Vec<bloodmoon.app.Computer>, on_answer: (Vec<std.sys.Ipv4Addr>) -> ()) -> Vec<std.sys.Ipv4Addr> needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let out: Vec<std.sys.Ipv4Addr> = []
+    let on = all.filter({ c => c.can != .Offline })
+    if on.is_empty() { return out }
+    let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, 0))
+    let .Ok(socket) = move opened else { return out }
+    defer std.sys.Net.close_quiet(move socket)
+    let still: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(socket, true)
+    if still is .Err(_) { return out }
+    let nonces: Vec<u64> = []
+    let began = std.sys.Clock.now()
+    let asked: u64 = 0
+    // By the clock, because a Mac lets the naps of a program without a window in front take longer.
+    loop {
+        let waited = (std.sys.Clock.now() - began) / 1_000_000
+        if waited >= ANSWER_MS || out.len() >= on.len() { break }
+        // A second question for those that didn't hear the first.
+        if asked == 0 || (asked == 1 && waited >= 400) {
+            asked += 1
+            for c in on {
+                if out.contains(c.address) { continue }
+                let nonce = std.num.max<u64>(random(), 1)
+                nonces.push(nonce)
+                let _: Result<u64, std.sys.IoError> = try std.sys.Net.send_to(socket, std.sys.SocketAddr.v4(c.address, bloodmoon.product.PORT), bloodmoon.app.question(nonce))
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+        let before = out.len()
+        loop {
+            let got = std.bytes.Bytes.new()
+            let from: Result<std.sys.DatagramInfo, std.sys.IoError> = try std.sys.Net.recv_from(socket, mut got, bloodmoon.wire.MAX_PACKET + 1)
+            let .Ok(who) = from else { break }
+            let .V4(ip) = who.addr.ip() else { continue }
+            if who.addr.port() == bloodmoon.product.PORT && !out.contains(ip) && bloodmoon.app.is_answer(got.view_of(), nonces) { out.push(ip) }
+        }
+        if out.len() > before { on_answer(out) }
+    }
+    out
+}

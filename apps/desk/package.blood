@@ -1,0 +1,14 @@
+/// What the program around the app's window does the same way on the Mac and on Windows: the mailbox between its threads, the search for
+/// computers, the question for a newer version, what a session reports, what is remembered, and the window's own pictures. What the
+/// system does differently comes in as a service.
+Package {
+    name: "bloodmoon.desk"
+    caps: []
+    deps: [
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" },
+        Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.update" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.session" },
+        Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.hands" }, Dep { name: "moon" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+}

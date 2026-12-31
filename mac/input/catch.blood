@@ -161,7 +161,7 @@ priv fn Catcher.take(mut c: Catcher, event: u64) -> bool
     ours
 }
 
-priv fn Session.take(mut s: Session, event: u64) -> (Wish, Option<bool>, bool)
+priv fn Session.take(mut s: Session, event: u64) -> (bloodmoon.hands.Wish, Option<bool>, bool)
     needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
     s.settle()
     let seen = see(event)
@@ -175,7 +175,7 @@ priv fn Session.take(mut s: Session, event: u64) -> (Wish, Option<bool>, bool)
 }
 
 /// The pointer: on the strip and on the window's frame it is this Mac's, and else the other computer's.
-priv fn Session.point(mut s: Session, event: u64, seen: Seen) -> (Wish, Option<bool>, bool)
+priv fn Session.point(mut s: Session, event: u64, seen: Seen) -> (bloodmoon.hands.Wish, Option<bool>, bool)
     needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
     let (left, right, up, down) = s.pane.edges_of(event)
     let top: Option<bool> = if !s.full { .None } else if !s.top && up <= 1.0 && !s.hands.holds() { .Some(true) } else if s.top && up > s.strip + SLACK { .Some(false) } else { .None }

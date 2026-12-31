@@ -66,23 +66,9 @@ test "buttons, moves and scrolling are read from real events" {
 }
 
 @target(os: "macos")
-test "every pixel of the host's screen is hit exactly" {
-    for width in [1u32, 640, 1920, 2560, 3840, 8192] {
-        for p in 0..width {
-            let s = spot((p.to_f64() + 0.5) / width.to_f64(), 0.0, bloodmoon.picture.Size { width, height: 1 })
-            assert s.x.to_u32() * width / 65_536 == p
-        }
-    }
-    let size = bloodmoon.picture.Size { width: 3840, height: 2160 }
-    assert spot(-0.5, -3.0, size) == bloodmoon.wire.Spot { x: 0, y: 0 }
-    let far = spot(1.0, 7.0, size)
-    assert far.x.to_u32() * 3840 / 65_536 == 3839 && far.y.to_u32() * 2160 / 65_536 == 2159
-}
-
-@target(os: "macos")
 test "nothing is sent without the focus, and losing it lets go of everything" {
     let h = Hands.new()
-    provide { WindowInput(h.inbox()) } {
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
         h.set_size(bloodmoon.picture.Size { width: 65_536 / 8, height: 4096 })
         assert h.take(.Key { code: 0x59, down: true, flags: 0 }, .None) == .Nothing
         assert h.take(.Button { number: 0, down: true, flags: 0 }, at(0.5, 0.5)) == .Nothing
@@ -106,7 +92,7 @@ test "nothing is sent without the focus, and losing it lets go of everything" {
 @target(os: "macos")
 test "moves are merged, clicks keep their order, and scrolling adds up" {
     let h = Hands.new()
-    provide { WindowInput(h.inbox()) } {
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
         h.set_size(bloodmoon.picture.Size { width: 8192, height: 8192 })
         h.focus(true, 0)
         let _ = acts()
@@ -133,7 +119,7 @@ test "moves are merged, clicks keep their order, and scrolling adds up" {
 @target(os: "macos")
 test "a button that came up while AppKit had the mouse is let go" {
     let h = Hands.new()
-    provide { WindowInput(h.inbox()) } {
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
         h.focus(true, 0)
         let _ = h.take(.Button { number: 0, down: true, flags: 0 }, at(0.0, 0.0))
         let _ = acts()
@@ -147,7 +133,7 @@ test "a button that came up while AppKit had the mouse is let go" {
 @target(os: "macos")
 test "wishes for this program don't reach the host" {
     let h = Hands.new()
-    provide { WindowInput(h.inbox()) } {
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
         h.focus(true, 0)
         let _ = acts()
         let _ = h.take(.Modifier { code: 0x37, flags: 0x100008 }, .None)
@@ -164,13 +150,13 @@ test "wishes for this program don't reach the host" {
 @target(os: "macos")
 test "after a new connection the host hears of Caps Lock and of fingers that stayed on modifiers" {
     let h = Hands.new()
-    provide { WindowInput(h.inbox()) } {
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
         h.focus(true, 0)
         let _ = h.take(.Modifier { code: 0x38, flags: 0x20002 }, .None)
         let _ = h.take(.Button { number: 0, down: true, flags: 0x20002 }, at(0.0, 0.0))
         let _ = acts()
-        tell_connection(h.news())
-        tell_connection(h.news())
+        bloodmoon.hands.tell_connection(h.news())
+        bloodmoon.hands.tell_connection(h.news())
         // Shift is still down, and Caps Lock was switched on meanwhile. The button's end is for nobody.
         let _ = h.take(.Button { number: 0, down: false, flags: 0x30002 }, at(0.0, 0.0))
         assert acts() == [.Event(.CapsLock(true))]
@@ -185,7 +171,7 @@ test "after a new connection the host hears of Caps Lock and of fingers that sta
 @target(os: "macos")
 test "an inbox that nobody reads doesn't grow for ever" {
     let h = Hands.new()
-    provide { WindowInput(h.inbox()) } {
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
         h.focus(true, 0)
         for i in 0..5000u64 { let _ = h.take(.Key { code: 0x59, down: i % 2 == 0, flags: 0 }, .None) }
         let left = acts()

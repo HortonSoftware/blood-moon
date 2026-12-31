@@ -1,0 +1,101 @@
+/// The window's thread: what it does the same way whatever system the window is on.
+namespace bloodmoon.desk
+
+/// Reads what is remembered into a new `State`. A check doesn't call it.
+pub fn remember(mut s: bloodmoon.app.State) needs { Keep } {
+    s.choice = kept()
+    s.more = s.choice.advanced
+    s.removed = kept_removed()
+    let _ = bloodmoon.app.hear(mut s, .Newest { version: kept_last().newest, asked: false })
+}
+
+/// The timers that the window needs now. `unseen` is for a check.
+pub fn timers(s: bloodmoon.app.State, unseen: bool, mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
+    if s.stage is .Connecting | .Live { lost: true } { sh.every("beat", std.time.millis(bloodmoon.app.BEAT_MS.to_i64()), .Beat) }
+    // The new picture after a break sends no event either.
+    if s.has_screen() && s.old { sh.every("new", std.time.millis(30), .Mail) }
+    // Some changes of a window send no event.
+    if s.has_screen() || unseen { sh.every("look", std.time.millis(200), .Mail) }
+}
+
+/// Keeps what has to be done after this round, except for what only `ui` can do.
+pub fn take(act: Option<bloodmoon.app.Act>, mut acts: Vec<bloodmoon.app.Act>, mut cmds: ui.Cmds<bloodmoon.app.Msg>) {
+    let .Some(x) = act else { return }
+    if x == .FullScreen { cmds.fullscreen() } else { acts.push(x) }
+}
+
+/// Hears all that waits in the mailbox.
+pub fn read_mail(mail: u64, mut s: bloodmoon.app.State, mut acts: Vec<bloodmoon.app.Act>, mut cmds: ui.Cmds<bloodmoon.app.Msg>) {
+    let notes = in_mail<Vec<bloodmoon.app.Note>>(mail, { mut m => std.mem.replace(mut m.notes, []) })
+    for n in notes {
+        take(bloodmoon.app.hear(mut s, n), mut acts, mut cmds)
+        if n is .Newest { asked: true, .. } { cmds.after(std.time.millis(8000), .Hush { of: s.answers }) }
+    }
+}
+
+/// The newest session asks the other computer for the picture that the person chose.
+pub fn tell_wish(mail: u64, s: bloodmoon.app.State) {
+    let wish = (s.session, s.choice.wish())
+    in_mail<()>(mail, { mut m => m.wish = .Some(wish) })
+}
+
+/// Tells the state when there is a picture to show. `has_picture` and `is_old` come from the session's board. True when the window has to
+/// be drawn again.
+pub fn see_picture(mut s: bloodmoon.app.State, has_picture: bool, is_old: bool) -> bool {
+    let first = s.stage == .Connecting && has_picture
+    // After a break, only a picture that came later ends the darkness.
+    if !first && !(s.old && s.is_live() && s.has_flow() && !is_old) { return false }
+    let session = s.session
+    let _ = bloodmoon.app.hear(mut s, .Picture { session })
+    true
+}
+
+/// The window's own pictures: the Moon, its shadow and the small ones.
+pub struct Pictures {
+    priv ground: moon.Ground,
+    /// For which place in the window they were made.
+    priv drawn: Option<bloodmoon.app.Place>,
+    /// Where the shadow is on the picture of the Moon that the window has.
+    priv shadow: f32,
+}
+
+pub fn Pictures.new() -> Pictures { Pictures { ground: moon.ground(moon.SIZE), drawn: .None, shadow: -1.0 } }
+
+/// Brings them up to date, once for each round.
+pub fn Pictures.refresh(mut p: Pictures, mut s: bloodmoon.app.State, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs { ui.WindowHost } {
+    if r.window(ui.app.MAIN) is .Some(w) && !s.has_screen() { p.make(mut s, mut r, s.place(w.w, w.h)) }
+    if s.stage != .List && !s.has_screen() { p.moon_moves(mut s, mut r) }
+}
+
+priv fn upload(mut w: ui.Window, old: ui.ImageId, p: bloodmoon.app.Pixels) -> ui.ImageId needs { ui.WindowHost } { w.replace_image(old, p.rgba, p.wide, p.high) }
+
+/// Gives the window its pictures, and again when they have another size. While the window is being pulled the old ones are stretched.
+priv fn Pictures.make(mut a: Pictures, mut s: bloodmoon.app.State, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, p: bloodmoon.app.Place) needs { ui.WindowHost } {
+    if a.drawn is .Some(d) && d.dots == p.dots && d.dot == p.dot && d.small_dot() == p.small_dot() { return }
+    if a.ground.size != p.dots { a.ground = moon.ground(p.dots) }
+    let art = s.art
+    let _ = r.with_window(ui.app.MAIN, { mut w =>
+        art.sky = upload(mut w, art.sky, bloodmoon.app.sky(a.ground, p.dot))
+        art.open = upload(mut w, art.open, bloodmoon.app.small(.Open, p.small_dot()))
+        art.silent = upload(mut w, art.silent, bloodmoon.app.small(.Silent, p.small_dot()))
+        art.offline = upload(mut w, art.offline, bloodmoon.app.small(.Offline, p.small_dot()))
+        if art.fade.is_none() { art.fade = upload(mut w, art.fade, bloodmoon.app.fade()) }
+    })
+    s.art = art
+    a.drawn = .Some(p)
+    // The other one is drawn again too.
+    a.shadow = -1.0
+    r.invalidate_all()
+}
+
+/// Draws the Moon again when the shadow has moved.
+priv fn Pictures.moon_moves(mut a: Pictures, mut s: bloodmoon.app.State, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs { ui.WindowHost } {
+    let far = bloodmoon.app.shadow(s)
+    let .Some(p) = a.drawn else { return }
+    if far == a.shadow && !s.art.moon.is_none() { return }
+    a.shadow = far
+    let id = s.art.moon
+    let _ = r.with_window(ui.app.MAIN, { mut w => id = upload(mut w, id, bloodmoon.app.moon_at(a.ground, far, p.dot)) })
+    s.art.moon = id
+    r.invalidate_all()
+}

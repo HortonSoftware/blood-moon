@@ -2,7 +2,7 @@
 Package {
     name: "bloodmoon.mac.input"
     deps: [
-        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" }, Dep { name: "bloodmoon.hands" },
         Dep { name: "bloodmoon.mac.show", allow_ffi: true },
     ]
     ffi: Ffi {

@@ -1,0 +1,28 @@
+/// The thread that asks whether there is a newer version. It is one of its own, so that neither the list nor a session ever waits for it.
+namespace bloodmoon.desk
+
+/// Once at the start and once a day at most, and whenever the person asks. `curl` is the full path of the system's own, which checks GitHub's certificate as the rest of the
+/// system does. A check asks once, and neither reads nor changes what is kept.
+pub fn updates(mail: u64, unseen: bool, curl: str) needs { std.sys.Process, std.sys.Clock, Bell, Keep } {
+    let last = if unseen { bloodmoon.update.Last {} } else { kept_last() }
+    loop {
+        let (asked, busy, closing) = in_mail<(bool, bool, bool)>(mail, { mut m => (std.mem.replace(mut m.check, false), m.busy, m.closing) })
+        if closing { return }
+        let now = seconds()
+        if asked || (!busy && last.is_due(now)) {
+            // Before asking, so that one without an answer counts too.
+            last.at = now
+            if !unseen { keep_last(last) }
+            let version = bloodmoon.update.ask(curl)
+            if version is .Some(_) {
+                last.newest = version
+                if !unseen { keep_last(last) }
+            }
+            post(mail, .Newest { version, asked })
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+/// Since 1970.
+priv fn seconds() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64() }

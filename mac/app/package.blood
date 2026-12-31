@@ -3,8 +3,8 @@ Package {
     name: "bloodmoon.mac.app"
     entry: "bloodmoon.mac.app.main"
     deps: [
-        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.update" },
-        Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "moon" },
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.update" },
+        Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.hands" }, Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "moon" },
         Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.mac.show", allow_ffi: true },
         Dep { name: "bloodmoon.mac.input", allow_ffi: true }, Dep { name: "bloodmoon.mac.net", allow_ffi: true },
         Dep { name: "bloodmoon.mac.threads", allow_ffi: true }, Dep { name: "bloodmoon.meter" },

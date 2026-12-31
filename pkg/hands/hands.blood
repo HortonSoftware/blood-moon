@@ -1,0 +1,141 @@
+/// The window's thread leaves what the person does in an inbox. `WindowInput` empties it and may do so on another thread. Both sides know
+/// only its address, because Blood lets nothing else into a thread that the system makes.
+namespace bloodmoon.hands
+
+/// A place on the picture: 0 to 1 from its left and its top edge. Beside the picture it is less or more.
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f64, pub y: f64 }
+
+/// What the person wants from this program instead of the host.
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    Nothing,
+    Leave,
+    FullScreen,
+}
+
+/// One notch of a wheel on the wire.
+pub const NOTCH: f64 = 120.0
+
+/// More than this in the inbox means that nobody reads it.
+priv const MAX_WAITING: u64 = 4096
+
+/// An empty inbox.
+pub fn new_inbox() -> u64 {
+    let empty: std.VecDeque<bloodmoon.seams.ViewerAct> = std.VecDeque.new()
+    std.hot.box_new_shared<std.VecDeque<bloodmoon.seams.ViewerAct>>(move empty)
+}
+
+/// Leaves an act in the inbox. The other thread holds the inbox for a moment at most, so this tries until it is free.
+pub fn put(inbox: u64, act: bloodmoon.seams.ViewerAct) {
+    while std.hot.try_with_box_mut<std.VecDeque<bloodmoon.seams.ViewerAct>, ()>(inbox, { mut q => add(mut q, act.clone()) }) is .None {}
+}
+
+priv fn add(mut q: std.VecDeque<bloodmoon.seams.ViewerAct>, move act: bloodmoon.seams.ViewerAct) {
+    // Only the newest of several moves in a row matters.
+    let again = act is .Motion(_) && (match q.back() { .Some(last) => last is .Motion(_), .None => false })
+    if again { let _ = q.pop_back() }
+    if q.len() >= MAX_WAITING {
+        q.clear()
+        q.push_back(.Event(.ReleaseAll))
+    }
+    q.push_back(move act)
+}
+
+/// The acts in an inbox, for the session.
+pub layer WindowInput(inbox: u64): bloodmoon.seams.ViewerInput {
+    fn poll() -> Option<bloodmoon.seams.ViewerAct> { take_act(inbox) }
+}
+
+/// The oldest act in an inbox, for code that has no layer.
+pub fn take_act(inbox: u64) -> Option<bloodmoon.seams.ViewerAct> {
+    loop {
+        if std.hot.try_with_box_mut<std.VecDeque<bloodmoon.seams.ViewerAct>, Option<bloodmoon.seams.ViewerAct>>(inbox, { mut q => q.pop_front() }) is .Some(a) { return a }
+    }
+}
+
+/// Counts how often the connection came or went. The session's thread counts, and the window's looks.
+pub fn new_news() -> u64 { std.hot.box_new_shared<u64>(0u64) }
+/// The connection has come or gone.
+pub fn tell_connection(news: u64) { while std.hot.try_with_box_mut<u64, ()>(news, { mut n => n += 1 }) is .None {} }
+pub fn read_news(news: u64) -> u64 { loop { if std.hot.try_with_box_mut<u64, u64>(news, { mut n => n }) is .Some(n) { return n } } }
+
+/// The place on the wire for a part of the picture from 0 to 1. Pixels are counted first, so that the host gets back
+/// exactly the pixel under the pointer. Places beside the picture count as its edge.
+pub fn spot(x: f64, y: f64, size: bloodmoon.picture.Size) -> bloodmoon.wire.Spot {
+    bloodmoon.wire.Spot { x: along(x, size.width.to_u64()), y: along(y, size.height.to_u64()) }
+}
+
+priv fn along(part: f64, pixels: u64) -> u16 {
+    let most = std.num.max<u64>(pixels, 1) - 1
+    let pixel = std.num.min<u64>((part * pixels.to_f64()).to_u64(), most)
+    std.num.min<u64>((pixel * 65_536 + pixels - 1) / std.num.max<u64>(pixels, 1), 65_535).to_u16()
+}
+
+/// True when a place lies on the picture.
+pub fn is_on_picture(place: Option<Point>) -> bool {
+    match place { .Some(p) => p.x >= 0.0 && p.x < 1.0 && p.y >= 0.0 && p.y < 1.0, .None => false }
+}
+
+/// The person's pointer over the picture, with its buttons and wheel. Who has the focus is the caller's business.
+pub struct Pointer {
+    priv inbox: u64,
+    /// Buttons that are down on the host.
+    priv buttons: Vec<i64>,
+    /// The size of the host's picture, and the last place of the pointer on it.
+    priv size: bloodmoon.picture.Size,
+    priv at: bloodmoon.wire.Spot,
+    priv scroll_x: f64,
+    priv scroll_y: f64,
+}
+
+pub fn Pointer.new(inbox: u64) -> Pointer {
+    Pointer { inbox, buttons: [], size: bloodmoon.picture.Size { width: 1, height: 1 }, at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0.0, scroll_y: 0.0 }
+}
+
+/// The size of the host's picture has changed.
+pub fn Pointer.set_size(mut p: Pointer, size: bloodmoon.picture.Size) { if size.is_usable() { p.size = size } }
+
+/// The host has nothing down any more.
+pub fn Pointer.forget(mut p: Pointer) { p.buttons.clear() }
+
+/// A button is down on the host. Until it is up, the pointer belongs to the host even beside the picture.
+pub fn Pointer.holds(p: Pointer) -> bool { !p.buttons.is_empty() }
+
+/// 0 is the left button, 1 the right, 2 the middle one, then back and forward. A press beside the picture isn't meant for the host.
+pub fn Pointer.button(mut p: Pointer, number: i64, down: bool, place: Option<Point>) {
+    p.move_to(place)
+    if !down || is_on_picture(place) { p.press(number, down) }
+}
+
+pub fn Pointer.motion(mut p: Pointer, place: Option<Point>) {
+    p.move_to(place)
+    if place is .Some(_) { p.tell_motion() }
+}
+
+/// `x` and `y` count as on the wire: `NOTCH` for one notch, positive to the right and up.
+pub fn Pointer.scroll(mut p: Pointer, x: f64, y: f64, place: Option<Point>) {
+    p.scroll_x += x
+    p.scroll_y += y
+    p.move_to(place)
+    p.tell_motion()
+}
+
+/// Lets go of buttons that are up by now, where no event said so. Bit `n` of `pressed` is button `n`.
+pub fn Pointer.settle(mut p: Pointer, pressed: u64) {
+    for n in p.buttons.clone() { if (pressed >> n.to_u64()) & 1 == 0 { p.press(n, false) } }
+}
+
+priv fn Pointer.move_to(mut p: Pointer, place: Option<Point>) { if place is .Some(at) { p.at = spot(at.x, at.y, p.size) } }
+
+priv fn Pointer.tell_motion(p: Pointer) {
+    put(p.inbox, .Motion(bloodmoon.wire.Motion { at: p.at, scroll_x: p.scroll_x.to_i64(), scroll_y: p.scroll_y.to_i64() }))
+}
+
+priv fn Pointer.press(mut p: Pointer, number: i64, down: bool) {
+    let button: bloodmoon.wire.Button = match number { 0 => .Left, 1 => .Right, 2 => .Middle, 3 => .Back, 4 => .Forward, _ => return () }
+    let was = p.buttons.contains(number)
+    if down == was { return () }
+    if down { p.buttons.push(number) } else { p.buttons.retain({ b => b != number }) }
+    put(p.inbox, .Event(.Button { button, down, at: p.at }))
+}

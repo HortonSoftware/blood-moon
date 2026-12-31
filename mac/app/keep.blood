@@ -39,20 +39,12 @@ priv fn keep_line(d: Thing, key: std.ffi.CStr, text: str) needs { Defaults } {
     }
 }
 
-/// The choice as it was left, or the usual one. A line from a newer program counts as none.
-pub fn kept(d: Thing) -> bloodmoon.choice.Choice needs { Defaults } {
-    bloodmoon.choice.from_text(line_of(d, c"picture")) ?? bloodmoon.choice.Choice {}
+/// These preferences, as what is remembered.
+pub layer Kept(d: Thing): bloodmoon.desk.Keep needs { Defaults } {
+    fn read(line: bloodmoon.desk.Line) -> str { line_of(d, key_of(line)) }
+    fn write(line: bloodmoon.desk.Line, text: str) { keep_line(d, key_of(line), text) }
 }
-
-pub fn keep(d: Thing, c: bloodmoon.choice.Choice) needs { Defaults } { keep_line(d, c"picture", c.text()) }
-
-/// The stable IDs of the computers that the person took out of the list.
-pub fn kept_removed(d: Thing) -> Vec<str> needs { Defaults } { bloodmoon.app.removed_from(line_of(d, c"removed")) }
-pub fn keep_removed(d: Thing, ids: Vec<str>) needs { Defaults } { keep_line(d, c"removed", bloodmoon.app.removed_text(ids)) }
-
-/// When GitHub was asked for a newer version, and what it said.
-pub fn kept_last(d: Thing) -> bloodmoon.update.Last needs { Defaults } { bloodmoon.update.last(line_of(d, c"update")) }
-pub fn keep_last(d: Thing, l: bloodmoon.update.Last) needs { Defaults } { keep_line(d, c"update", l.text()) }
+priv fn key_of(line: bloodmoon.desk.Line) -> std.ffi.CStr { match line { .Picture => c"picture", .Removed => c"removed", .Update => c"update" } }
 
 /// Puts the website's address on this clipboard.
 pub fn copy_site(board: Thing) needs { Defaults } {
