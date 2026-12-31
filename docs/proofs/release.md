@@ -1,13 +1,17 @@
 # The release files of 0.1.0, tried as a person gets them
 
-December 31, 2026. `scripts/release.sh` built both from commit `94a3201`. Later commits change texts only.
+December 31, 2026. `scripts/release.sh` built both from commit `07737eb`. Later commits change texts only.
 
 | File | Bytes | SHA-256 |
 |---|---|---|
-| `Blood-Moon-Mac.dmg` | 1,462,945 | `e40ad92588e0d8a0c66a4ca1328a92b539799e5887023578f6a1d0109ab06793` |
-| `Blood-Moon-Windows-Setup.exe` | 2,255,872 | `2ad7fca82c4632503e2de7e151ae877bc7ec343986e3bc24dda16bd0792bd192` |
+| `Blood-Moon-Mac.dmg` | 1,462,959 | `b5ad1dfa17fe0093bcca8bf3da464e0ee2dbd542bffc01d55afe11879af99082` |
+| `Blood-Moon-Windows-Setup.exe` | 2,256,896 | `e9aa3d4ce2925880699a620f6dac40bf704aac5e6c6fb0af013a58c4244262fd` |
 
 Building again gives other sums, because signatures carry the time.
+
+The real installation, the sessions and the numbers below come from the files built before these, from `94a3201`. Since then one thing in the
+programs changed: administrators may tell the host to stop, whoever started it. These files went through the checks of `scripts/release.sh`:
+Gatekeeper, a start of the app from the disk, and setup's trial in a folder of its own.
 
 **The Mac's disk:** Gatekeeper says "Notarized Developer ID" for the disk and for the app on it, both tickets are stapled, the app has the hardened
 runtime. Below, the app always ran from the mounted disk, with `check`: its window is never shown, and it sends no key and no pointer.
@@ -18,7 +22,7 @@ runtime. Below, the app always ran from the mounted disk, with `check`: its wind
 
 | | |
 |---|---|
-| Files | Host, setup, licence, notices, log, in `Program Files\Blood Moon`. Only administrators may write there. The setup in it is the file above |
+| Files | Host, setup, licence, notices, log, in `Program Files\Blood Moon`. Only administrators may write there. The setup in it is the file that was run |
 | Task | At this person's sign-in and every minute, ordinary rights, no time limit |
 | Firewall | One rule: in, this program, UDP 24870, 100.64.0.0/10 on both sides, no edge traversal. No other rule names our programs |
 | Installed apps | Name, version, maker, icon, both ways to remove it |
@@ -65,6 +69,7 @@ The installed worker was ended while the app watched. The supervisor started ano
 
 ## Not tried with these files
 
+- A real installation, also over the older host or with another account's password.
 - Any key or pointer. The installed host has never pressed one.
 - The setup by double-click: its question, SmartScreen's warning, Windows' question for an administrator, and the last dialog.
 - A real sign-out and sign-in, and a restart of the PC.
