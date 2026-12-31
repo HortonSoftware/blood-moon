@@ -17,6 +17,12 @@ pub fn Samples.add(mut s: Samples, value: u64) {
 /// Adds `later - earlier`, or nothing when `later` is earlier.
 pub fn Samples.gap(mut s: Samples, later: u64, earlier: u64) { s.add(std.u64.saturating_sub(later, earlier)) }
 
+/// Adds the samples of another meter.
+pub fn Samples.append(mut s: Samples, other: Samples) {
+    s.all += other.all
+    for v in other.kept { if s.kept.len() < MOST { s.kept.push(v) } }
+}
+
 pub fn Samples.count(s: Samples) -> u64 { s.all }
 
 @derive(Copy, Eq, Show)

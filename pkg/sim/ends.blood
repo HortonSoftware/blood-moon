@@ -40,6 +40,7 @@ pub layer SimSource: bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketCl
     }
     fn build_on(last_good: u32) { std.sync.Shared.with_mutex<SourceState, ()>(state, { mut s => s.base = last_good }) }
     fn set_bitrate(_bits_per_second: u32) { () }
+    fn hold(_on: bool) { () }
     fn stop() { std.sync.Shared.with_mutex<SourceState, ()>(state, { mut s => s.running = false }) }
 }
 

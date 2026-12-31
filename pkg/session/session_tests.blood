@@ -374,10 +374,82 @@ test "a source that makes too much loses frames, not the picture" {
     run(mut w, 5_000_000)
     let s = w.seats[0]
     assert s.wrong == 0
-    assert w.host.numbers().skipped > 0
+    assert w.host.numbers().holds > 10 && w.host.numbers().skipped == 0
     assert w.screen.complete == 1
     assert s.decoded.len() > 150
-    assert share(s.delays, 95) < 400_000
+    assert share(s.delays, 95) < 200_000
+}
+
+test "the bitrate goes down to what the connection carries, and up again" {
+    let w = pair(GOOD, 14)
+    w.screen.fills = true
+    run(mut w, 3_000_000)
+    assert w.screen.bits == 40_000_000 && w.host.numbers().lowest_bits == 40_000_000
+    // Half of it, with room for a quarter of a second.
+    set_net(mut w, 0, bloodmoon.sim.LinkShape { delay_us: 6000, jitter_us: 1000, bits_per_second: 20_000_000, queue_bytes: 600_000 })
+    run(mut w, 8_000_000)
+    w.seats[0].delays = []
+    run(mut w, 10_000_000)
+    let s = w.seats[0]
+    assert s.wrong == 0
+    assert w.screen.bits < 20_000_000 && w.screen.bits > 9_000_000
+    assert share(s.delays, 50) < 60_000
+    assert share(s.delays, 95) < 200_000
+    set_net(mut w, 0, GOOD)
+    run(mut w, 20_000_000)
+    assert w.screen.bits == 40_000_000
+}
+
+test "a narrow place with little room lowers the bitrate too, and bursts of loss don't" {
+    let w = pair(GOOD, 16)
+    w.screen.fills = true
+    for _ in 0..10u64 {
+        run(mut w, 900_000)
+        w.seats[0].down.set_shape(DEAD)
+        run(mut w, 100_000)
+        w.seats[0].down.set_shape(GOOD)
+    }
+    assert w.host.numbers().lowest_bits == 40_000_000
+    set_net(mut w, 0, bloodmoon.sim.LinkShape { delay_us: 6000, bits_per_second: 20_000_000, queue_bytes: 60_000 })
+    run(mut w, 10_000_000)
+    assert w.screen.bits < 22_000_000 && w.screen.bits > 8_000_000
+    assert w.seats[0].wrong == 0
+}
+
+test "far too high a bitrate comes down within seconds" {
+    // With little room on the way, and with half a second of it.
+    for room in [100_000u64, 5_000_000] {
+        let w = pair(GOOD, 17)
+        w.screen.fills = true
+        w.host.rate = rate_new(200_000_000)
+        w.host.pace.bits_per_second = 300_000_000
+        w.screen.bits = 200_000_000
+        set_net(mut w, 0, bloodmoon.sim.LinkShape { delay_us: 6000, bits_per_second: 80_000_000, queue_bytes: room })
+        run(mut w, 8_000_000)
+        assert w.screen.bits < 85_000_000 && w.screen.bits > 20_000_000
+        let before = w.seats[0].decoded.len()
+        run(mut w, 5_000_000)
+        assert w.seats[0].decoded.len() - before > 270
+        assert w.seats[0].wrong == 0
+    }
+}
+
+test "short stops of the network neither lower the bitrate nor start questions" {
+    let w = pair(bloodmoon.sim.LinkShape {}, 15)
+    w.screen.fills = true
+    let asked = w.seats[0].viewer.numbers().asked
+    for _ in 0..20u64 {
+        run(mut w, 400_000)
+        // Nothing comes for 60 ms, then all of it at once.
+        for ms in 0..60u64 {
+            w.seats[0].down.set_shape(bloodmoon.sim.LinkShape { delay_us: 6000 + (60 - ms) * 1000 })
+            run(mut w, 1000)
+        }
+        w.seats[0].down.set_shape(bloodmoon.sim.LinkShape {})
+    }
+    assert w.host.numbers().lowest_bits == 40_000_000
+    assert w.seats[0].viewer.numbers().asked - asked <= 20
+    assert w.seats[0].wrong == 0
 }
 
 test "a complete picture of several megabytes gets through" {

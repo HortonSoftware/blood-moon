@@ -87,7 +87,7 @@ part; Command with C, V, X, A, Z, F or S is Ctrl; no order of random typing leav
 
 - What was typed in the last two seconds before a break may be dropped. It is never typed late.
 - After a break a modifier that is still held goes down again with the next key, not at once.
-- The bitrate is fixed. A network that can't carry it gets dropped frames, not a lower rate.
+- The bitrate was fixed then. It follows the connection now: see [net.md](net.md).
 - Seeds for `Viewer.new` and `Host.new` must come from the system's random source. Nothing here checks who is calling or
   encrypts: that is the job of `Door` and the network below.
 - Shortcuts go by the place on a US keyboard. Command-Shift-S becomes Ctrl-Shift-S.

@@ -107,6 +107,8 @@ pub fn serve(settings: bloodmoon.session.HostSettings, seed: u64, nap_us: u64) -
                     bloodmoon.seams.HostSource.stop()
                 }
                 .BuildOn(good) => if running { bloodmoon.seams.HostSource.build_on(good) }
+                .Bitrate(bits) => if running { bloodmoon.seams.HostSource.set_bitrate(bits) }
+                .Hold(on) => if running { bloodmoon.seams.HostSource.hold(on) }
                 .Input(e) => bloodmoon.seams.HostInput.apply(e)
                 .Motion(m) => bloodmoon.seams.HostInput.motion(m)
                 .ReleaseAll => bloodmoon.seams.HostInput.release_all()

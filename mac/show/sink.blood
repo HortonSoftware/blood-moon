@@ -58,6 +58,7 @@ pub linear struct Screen {
     priv room: (u32, u32),
     priv closed: bool,
     priv drawings: u64,
+    priv bell: u64,
 }
 
 priv const BGRA: u64 = 80 // MTLPixelFormatBGRA8Unorm
@@ -113,7 +114,7 @@ pub fn Screen.open(target: Target) -> Screen needs { std.Unsafe, Metal } fails {
         target, device: device.raw, queue: Metal.queue(device).raw, cache: need(cache, 4)?.raw, pipelines, block, texture,
         decoder: .None, held: .None, busy: [], under_way: [], shapes: [],
         pointer: bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }, events: std.VecDeque.new(),
-        dirty: false, room: (0, 0), closed: false, drawings: 0,
+        dirty: false, room: (0, 0), closed: false, drawings: 0, bell: 0,
     }
 }
 
@@ -167,6 +168,7 @@ priv fn let_go(b: Busy) needs { Metal } {
 /// Opens a decoder for a new stream. The old picture stays until the first new one.
 pub fn Screen.start(mut s: Screen, stream: bloodmoon.wire.StreamConfig) needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media } fails { bloodmoon.seams.SinkError } {
     let next = bloodmoon.mac.decode.Decoder.open(stream)?
+    next.set_bell(s.bell)
     s.set_decoder(move next)
     if s.target is .Layer { layer, board } {
         let space = Metal.color_space(if stream.color.transfer == .Srgb { Metal.srgb().read() } else { Metal.bt709().read() })
@@ -180,21 +182,65 @@ pub fn Screen.start(mut s: Screen, stream: bloodmoon.wire.StreamConfig) needs { 
 }
 
 /// Puts a decoder in its place, and ends the one that was there.
-priv fn Screen.set_decoder(mut s: Screen, move next: bloodmoon.mac.decode.Decoder) needs { bloodmoon.mac.decode.Media } {
+priv fn Screen.set_decoder(mut s: Screen, move next: bloodmoon.mac.decode.Decoder) needs { std.Unsafe, bloodmoon.mac.decode.Media } {
     let old = std.mem.replace(mut s.decoder, move .Some(move next))
     if move old is .Some(d) { bloodmoon.mac.decode.Decoder.close(move d) }
 }
 
-/// Decodes a frame, which takes a few milliseconds, and draws it unless the screen is behind.
+/// From now on every frame is told as broken, until `start` works.
+pub fn Screen.close_decoder(mut s: Screen) needs { std.Unsafe, bloodmoon.mac.decode.Media } {
+    let old = std.mem.replace(mut s.decoder, .None)
+    if move old is .Some(d) { bloodmoon.mac.decode.Decoder.close(move d) }
+}
+
+/// Decodes a frame, waits for the picture, and draws it unless the screen is behind. For tests and measuring: on a busy Mac the wait
+/// is long. Don't mix it with `submit`.
 pub fn Screen.show(mut s: Screen, frame: bloodmoon.wire.Frame)
     needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.seams.PacketClock } fails { bloodmoon.seams.SinkError } {
-    let number = frame.frame
     let decoder = std.mem.replace(mut s.decoder, .None)
     let .Some(d) = move decoder else { fail .NoDecoder }
-    let decoded: Result<Held, bloodmoon.mac.decode.NoPicture> = try { hold(d.decode(frame)?) } catch { e => .Err(e) }
+    let decoded: Result<bloodmoon.picture.Picture, bloodmoon.mac.decode.NoPicture> = try d.decode(frame)
     let last_good = d.last_good()
     s.set_decoder(move d)
-    match decoded {
+    s.settle_frame(frame.frame, move decoded, last_good)
+    s.draw()?
+}
+
+/// Hands a frame to the decoder and doesn't wait for the picture: `collect` takes that. Wait while `is_full`. False when it can't be
+/// decoded, which `poll` tells.
+pub fn Screen.submit(mut s: Screen, frame: bloodmoon.wire.Frame) -> bool needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media } fails { bloodmoon.seams.SinkError } {
+    let decoder = std.mem.replace(mut s.decoder, .None)
+    let .Some(d) = move decoder else { fail .NoDecoder }
+    let begun: Result<(), bloodmoon.mac.decode.NoPicture> = try d.start(frame)
+    let last_good = d.last_good()
+    s.set_decoder(move d)
+    if begun is .Err(e) { s.settle_frame(frame.frame, .Err(e), last_good); return false }
+    true
+}
+
+pub fn Screen.is_full(s: Screen) -> bool { match s.decoder { .Some(d) => d.is_full(), .None => false } }
+
+/// Takes what the decoder has finished, and draws the newest unless the screen is behind. Gives how many frames were done. When the
+/// drawing fails, the next `poll` tries again.
+pub fn Screen.collect(mut s: Screen) -> u64 needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.seams.PacketClock } {
+    let decoder = std.mem.replace(mut s.decoder, .None)
+    let .Some(d) = move decoder else { return 0 }
+    let n: u64 = 0
+    while d.take() is .Some(done) {
+        n += 1
+        let (frame, picture) = bloodmoon.mac.decode.Done.open(move done)
+        let last_good = d.last_good()
+        s.settle_frame(frame, move picture, last_good)
+    }
+    s.set_decoder(move d)
+    if n > 0 { s.draw() catch { bloodmoon.seams.SinkError.NoDecoder | bloodmoon.seams.SinkError.System { .. } => s.dirty = true } }
+    n
+}
+
+/// A picture replaces the one that is held. A failure becomes an event.
+priv fn Screen.settle_frame(mut s: Screen, frame: u32, move picture: Result<bloodmoon.picture.Picture, bloodmoon.mac.decode.NoPicture>, last_good: u32) needs { Metal } {
+    let held: Result<Held, bloodmoon.mac.decode.NoPicture> = match move picture { .Ok(p) => hold(move p), .Err(e) => .Err(e) }
+    match held {
         .Ok(h) => {
             if s.held is .Some(old) {
                 if !old.told { s.events.push_back(.Skipped { frame: old.stamps.frame }) }
@@ -202,12 +248,14 @@ pub fn Screen.show(mut s: Screen, frame: bloodmoon.wire.Frame)
             }
             s.held = .Some(h)
             s.dirty = true
-            s.draw()?
         }
-        .Err(.Late) => s.events.push_back(.Skipped { frame: number })
-        .Err(_) => s.events.push_back(.Broken { frame: number, last_good })
+        .Err(.Late) => s.events.push_back(.Skipped { frame })
+        .Err(_) => s.events.push_back(.Broken { frame, last_good })
     }
 }
+
+/// Rings `bell` whenever a frame is decoded, from the next `start` on.
+pub fn Screen.set_bell(mut s: Screen, bell: u64) { s.bell = bell }
 
 /// Takes the picture out of its `Picture`, with its reference.
 priv fn hold(move p: bloodmoon.picture.Picture) -> Result<Held, bloodmoon.mac.decode.NoPicture> {

@@ -1,4 +1,4 @@
-/// view HOW ADDRESS SECONDS CODEC
+/// view HOW ADDRESS SECONDS CODEC [LOSE]
 ///
 /// Shows the screen of the computer at ADDRESS (IPv4) and prints numbers at the end. HOW:
 ///   window     in a window, which takes the focus. It only looks: no key, button or movement is sent. It ends after
@@ -7,7 +7,7 @@
 ///              the first picture count as not drawn.
 ///   offscreen  decodes and draws into memory, shows nothing, and sends a few test keys that this program makes up.
 ///   count      takes the frames without decoding them, for `share`'s `pattern`.
-/// CODEC is hevc420, hevc444 or h264.
+/// CODEC is hevc420, hevc444 or h264. LOSE, for trying out repairs: throws away all that comes in the first so many milliseconds of each second.
 namespace bloodmoon.mac.view
 
 /// What the session's thread gets from the window's: only addresses, because Blood lets nothing else into a thread that the
@@ -19,22 +19,21 @@ pub extern service Threads {
     @c_symbol("bloodmoon_mac_watch") fn watch() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
     fn start(mut thread: u64, options: u64, call: std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>, job: std.ffi.MutPtr<Job>) -> i32 = "pthread_create"
     fn join(thread: u64, result: u64) -> i32 = "pthread_join"
-    /// 0x21 is the class for what a person is waiting for right now.
-    fn hurry(class: u32, less: i32) -> i32 = "pthread_set_qos_class_self_np"
 }
 
 @derive(Copy)
 priv enum Bad { Usage, NoRandom, Sink(bloodmoon.seams.SinkError), Net(bloodmoon.seams.NetError), Thread }
 
-priv struct Order { how: str, host: std.sys.SocketAddr, seconds: u64, codec: bloodmoon.wire.Codec }
+priv struct Order { how: str, host: std.sys.SocketAddr, seconds: u64, codec: bloodmoon.wire.Codec, lose: u64 }
 
 priv fn order() -> Order needs { std.sys.Env } fails { Bad } {
     let args = std.os.args()
-    if args.len() != 4 { fail .Usage }
+    if args.len() < 4 || args.len() > 5 { fail .Usage }
     let ip = std.sys.Ipv4Addr.parse(args[1]) catch { _ => fail .Usage }
     let seconds = std.num.parse_u64(args[2]) catch { _ => fail .Usage }
     let codec: bloodmoon.wire.Codec = match args[3] { "hevc420" => .Hevc420, "hevc444" => .Hevc444, "h264" => .H264, _ => fail .Usage }
-    Order { how: args[0].clone(), host: std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT), seconds: std.num.clamp(seconds, 1, 7200), codec }
+    let lose = if args.len() == 5 { std.num.parse_u64(args[4]) catch { _ => fail .Usage } } else { 0 }
+    Order { how: args[0].clone(), host: std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT), seconds: std.num.clamp(seconds, 1, 7200), codec, lose }
 }
 
 /// Prints the news as it comes, and says when it is time to stop.
@@ -73,6 +72,16 @@ priv fn test_act(n: u64) -> Option<bloodmoon.seams.ViewerAct> {
     .Some(.Motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: (n * 100).to_u16(), y: 30_000 }, scroll_x: 0, scroll_y: n.to_i64() }))
 }
 
+/// The network, but all that comes in the first `lost_ms` of each second is lost.
+layer Holes(lost_ms: u64): bloodmoon.seams.PacketNet needs { bloodmoon.seams.PacketNet, bloodmoon.seams.PacketClock } {
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } { bloodmoon.seams.PacketNet.send(to, packet)? }
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
+        let got = bloodmoon.seams.PacketNet.receive(mut into, wait_us)?
+        if got is .Some(_) && bloodmoon.seams.PacketClock.now_us() / 1000 % 1000 < lost_ms { into.clear(); into.push(0) }
+        got
+    }
+}
+
 layer NoActs: bloodmoon.seams.ViewerInput { fn poll() -> Option<bloodmoon.seams.ViewerAct> { .None } }
 
 priv fn random() -> u64 needs { std.sys.Random } fails { Bad } {
@@ -83,23 +92,37 @@ priv fn random() -> u64 needs { std.sys.Random } fails { Bad } {
 }
 
 priv fn run(o: Order, only_look: bool, nap_us: u64) needs {
-    Threads,
+    bloodmoon.mac.threads.Threads,
     std.sys.Random, std.sys.Stdio, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
     bloodmoon.view.Watcher
 } fails { Bad } {
     let settings = bloodmoon.session.ViewerSettings {
         codecs: bloodmoon.wire.CodecSet.new().with(o.codec), largest: bloodmoon.picture.Size { width: 7680, height: 4320 }, view_only: only_look,
     }
-    // A hint: without it a busy Mac lets the picture wait.
-    let _ = Threads.hurry(0x21, 0)
+    // Without it a busy Mac lets packets wait here for up to half a second. A round is short, because the sink has its own thread.
+    if !bloodmoon.mac.threads.promise_time(4000, 1500) { std.sys.Stdio.eprintln("  macOS promised no time to the network's thread") }
     let seed = random()?
     let r = bloodmoon.view.watch(settings, o.host, seed, nap_us) catch { e => fail .Net(e) }
     std.sys.Stdio.eprintln(r.text())
 }
 
+/// `run`, and what the sink's thread measured.
+priv fn with_sink(o: Order, only_look: bool) needs {
+    bloodmoon.mac.threads.Threads, bloodmoon.mac.show.SinkMeter,
+    std.sys.Random, std.sys.Stdio, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
+    bloodmoon.view.Watcher
+} fails { Bad } {
+    provide { Holes(o.lose) } { run(o, only_look, 1000)? }
+    let t = bloodmoon.mac.show.SinkMeter.sink_times()
+    let text = t.wait.line("whole -> decoder has it (our clock)")
+    text.push(t.decode.line("decoder has it -> picture taken (our clock)"))
+    text.push("decoder too far behind, so the host started anew: ${t.behind} times (counted as decode errors above); lately ${bloodmoon.meter.ms(t.pace_us)} ms for one more frame while others wait")
+    std.sys.Stdio.eprintln(text)
+}
+
 priv fn explain(e: Bad) -> str {
     match e {
-        .Usage => "usage: view window|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264"
+        .Usage => "usage: view window|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264 [LOSE]"
         .NoRandom => "view: no random numbers"
         .Sink(why) => "view: $why"
         .Net(why) => "view: $why"
@@ -109,7 +132,7 @@ priv fn explain(e: Bad) -> str {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.Unsafe, Threads, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
+        std.sys.Host, std.Unsafe, Threads, bloodmoon.mac.threads.Threads, bloodmoon.mac.show.Workers, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
         bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.input.Events, bloodmoon.mac.net.Sock
     } {
         let o = order() catch { e => { std.sys.Stdio.eprintln(explain(e)); return 2 } }
@@ -119,9 +142,9 @@ pub fn main() -> u8 {
                 "window" => window(o, .InFront)?
                 "hidden" => window(o, .Hidden)?
                 "offscreen" => provide {
-                    bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalSink(.Texture { width: 3456, height: 2168 }), TestActs(now + 3_000_000)
+                    bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalThread(.Texture { width: 3456, height: 2168 }), TestActs(now + 3_000_000)
                     Printer(now + o.seconds * 1_000_000)
-                } { run(o, false, 1000)? }
+                } { with_sink(o, false)? }
                 "count" => provide {
                     bloodmoon.mac.net.MacNet(o.host), bloodmoon.sim.SimSink, TestActs(now + 3_000_000), Printer(now + o.seconds * 1_000_000)
                 } { run(o, false, 1000)? }
@@ -171,14 +194,14 @@ pub fn watch_entry(job: std.ffi.MutPtr<Job>) -> u64 {
         defer job.write(Job { layer: j.layer, board: j.board, inbox: j.inbox, over: 1 })
         provide {
             std.Unsafe, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime
-            bloodmoon.mac.decode.MacClock, bloodmoon.mac.show.Metal, bloodmoon.mac.net.Sock, Threads
+            bloodmoon.mac.decode.MacClock, bloodmoon.mac.show.Metal, bloodmoon.mac.net.Sock, bloodmoon.mac.threads.Threads, bloodmoon.mac.show.Workers
         } {
             let o = order() catch { e => { std.sys.Stdio.eprintln(explain(e)); return 1 } }
             try {
                 provide {
-                    bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalSink(.Layer { layer: j.layer, board: j.board })
+                    bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalThread(.Layer { layer: j.layer, board: j.board })
                     bloodmoon.mac.input.WindowInput(j.inbox), Printer(std.u64.MAX)
-                } { run(o, true, 1000)? }
+                } { with_sink(o, true)? }
                 0
             } catch {
                 bloodmoon.mac.net.NoSocket { code } => { std.sys.Stdio.eprintln("view: no socket, error ${code}"); 1 }

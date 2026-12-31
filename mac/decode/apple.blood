@@ -9,9 +9,16 @@ pub struct Ref { priv raw: u64 }
 @derive(Copy) @repr(C)
 pub struct MediaTime { value: i64, timescale: i32, flags: u32, epoch: i64 }
 
-/// What the decoder's callback leaves for `Decoder.decode`, which waits for it.
+/// How many pictures may have landed and wait to be taken.
+pub const LANDINGS: u32 = 64
+
+/// One picture, or the reason why there is none, for frame `frame`.
 @derive(Copy) @repr(C)
-pub struct Landing { picture: u64, status: i32, calls: u32 }
+pub struct Landed { picture: u64, at_us: u64, status: i32, frame: u32 }
+
+/// Where the decoder's callback puts what it has. It lies outside Blood's memory, with `LANDINGS` places behind it.
+@derive(Copy) @repr(C)
+pub struct Landing { lock: u32, first: u32, count: u32, unused: u32, bell: u64 }
 
 @derive(Copy) @repr(C)
 pub struct Callback { call: std.ffi.CFn<fn(std.ffi.MutPtr<Landing>, Option<Ref>, i32, u32, Option<Ref>, move MediaTime, move MediaTime) -> ()>, context: std.ffi.MutPtr<Landing> }
@@ -53,6 +60,10 @@ pub extern service Media {
     fn decode(session: Ref, sample: Ref, flags: u32, frame: Option<Ref>, info: Option<Ref>) -> i32 = "VTDecompressionSessionDecodeFrame"
     fn get_property(session: Ref, key: Ref, allocator: Option<Ref>, mut out: Option<Ref>) -> i32 = "VTSessionCopyProperty"
     fn set_property(session: Ref, key: Ref, value: Ref) -> i32 = "VTSessionSetProperty"
+    fn wait(session: Ref) -> i32 = "VTDecompressionSessionWaitForAsynchronousFrames"
+    fn lock(address: u64) = "os_unfair_lock_lock"
+    fn unlock(address: u64) = "os_unfair_lock_unlock"
+    fn ring(bell: u64) -> i64 = "dispatch_semaphore_signal"
     fn invalidate(session: Ref) = "VTDecompressionSessionInvalidate"
 
     fn pixel_format(picture: Ref) -> u32 = "CVPixelBufferGetPixelFormatType"
@@ -61,15 +72,45 @@ pub extern service Media {
     fn surface(picture: Ref) -> Option<Ref> = "CVPixelBufferGetIOSurface"
 }
 
-/// VideoToolbox calls this on a thread of its own, before `VTDecompressionSessionDecodeFrame` returns. The picture is only
-/// lent, so it is retained. That copies no pixels.
+/// VideoToolbox calls this on a thread of its own, in the order in which the frames went in. The picture is only lent, so it
+/// is retained. That copies no pixels.
 @c_fn("bloodmoon_mac_decoded")
-pub fn on_picture(context: std.ffi.MutPtr<Landing>, _frame: Option<Ref>, status: i32, _info: u32, picture: Option<Ref>, move _at: MediaTime, move _length: MediaTime) {
-    provide { std.Unsafe, Media } {
-        let calls = context.read().calls
+pub fn on_picture(context: std.ffi.MutPtr<Landing>, frame: Option<Ref>, status: i32, _info: u32, picture: Option<Ref>, move _at: MediaTime, move _length: MediaTime) {
+    provide { std.Unsafe, Media, HostTime } {
         let kept: u64 = match picture { .Some(p) => Media.retain(p).raw, .None => 0 }
-        context.write(Landing { picture: kept, status, calls: if calls == std.u32.MAX { calls } else { calls + 1 } })
+        let number: u32 = match frame { .Some(f) => (f.raw & 0xffff_ffff).to_u32(), .None => 0 }
+        let at_us = HostTime.nanoseconds(4) / 1000
+        Media.lock(context.raw())
+        let l = context.read()
+        // There is always a place: `Decoder` never has more frames under way than that.
+        let fits = l.count < LANDINGS
+        if fits {
+            place(context, l.first + l.count).write(Landed { picture: kept, at_us, status, frame: number })
+            // Only `count`: the lock's own word must not be written.
+            std.ffi.MutPtr.from_raw<u32>(context.raw() + 8).write(l.count + 1)
+        }
+        Media.unlock(context.raw())
+        if !fits && kept != 0 { Media.release(Ref { raw: kept }) }
+        if l.bell != 0 { let _ = Media.ring(l.bell) }
     }
+}
+
+priv fn place(l: std.ffi.MutPtr<Landing>, n: u32) -> std.ffi.MutPtr<Landed> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<Landed>(l.raw() + 24 + (n % LANDINGS).to_u64() * 24)
+}
+
+/// The oldest one that nobody took yet.
+priv fn take_landed(l: std.ffi.MutPtr<Landing>) -> Option<Landed> needs { std.Unsafe, Media } {
+    Media.lock(l.raw())
+    let now = l.read()
+    let out: Option<Landed> = .None
+    if now.count > 0 {
+        out = .Some(place(l, now.first).read())
+        std.ffi.MutPtr.from_raw<u32>(l.raw() + 4).write((now.first + 1) % LANDINGS)
+        std.ffi.MutPtr.from_raw<u32>(l.raw() + 8).write(now.count - 1)
+    }
+    Media.unlock(l.raw())
+    out
 }
 
 pub shareable extern service HostTime {

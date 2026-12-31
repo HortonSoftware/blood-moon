@@ -1,0 +1,90 @@
+/// How much the connection carries, from what the viewer reports. A queue that stands somewhere on the way shows as packets that
+/// all take longer than the quickest did; a full one shows as loss that goes on. Short stops of a wireless network and single
+/// bursts of loss show as neither, so they change nothing.
+namespace bloodmoon.session
+
+/// Judged this often, and only by this many packets or more.
+priv const JUDGE_US: u64 = 200_000
+priv const JUDGE_PACKETS: u64 = 10
+/// The quickest packet of a period may take this much longer than the quickest of the last `BASES` seconds.
+priv const QUEUE_US: i64 = 50_000
+/// With loss, this much is enough to call it a queue.
+priv const FULL_US: i64 = 10_000
+/// Below this the rate may grow.
+priv const CLEAR_US: i64 = 20_000
+priv const BASES: u64 = 10
+/// After a cut, the queue needs a while to empty.
+priv const HOLD_US: u64 = 600_000
+/// The picture stays usable down to about here.
+priv const LEAST_BITS: u64 = 3_000_000
+
+priv struct Rate {
+    most: u64,
+    now: u64,
+    /// Of this period.
+    from_us: u64 = 0,
+    quickest: i64 = std.i64.MAX,
+    came: u64 = 0,
+    lost: u64 = 0,
+    /// Periods in a row with a queue. Then the same for much loss, where a queue counts three times.
+    queued: u64 = 0,
+    holey: u64 = 0,
+    hold_until_us: u64 = 0,
+    /// The quickest of each of the last seconds. The two clocks differ, so only differences mean something.
+    bases: Vec<i64>,
+    base_us: u64 = 0,
+}
+
+priv fn rate_new(most: u64) -> Rate { Rate { most, now: most, bases: [] } }
+
+/// Starts over: another connection.
+priv fn rate_restart(mut r: Rate) { r = rate_new(r.most) }
+
+/// A packet that arrived, by both clocks.
+@overflow(wrap)
+priv fn rate_came(mut r: Rate, sent_us: u64, arrived_us: u64) {
+    r.came += 1
+    r.quickest = std.num.min(r.quickest, (arrived_us - sent_us).to_i64())
+}
+priv fn rate_lost(mut r: Rate) { r.lost += 1 }
+
+/// Call it after each report. Gives the new rate when it changed.
+priv fn rate_judge(mut r: Rate, now_us: u64) -> Option<u64> {
+    if r.from_us == 0 {
+        r.from_us = now_us
+        // The first packets may overtake the `Welcome`, and then they look lost.
+        r.hold_until_us = now_us + HOLD_US
+    }
+    let all = r.came + r.lost
+    if since(now_us, r.from_us) < JUDGE_US || all < JUDGE_PACKETS { return .None }
+    if r.bases.is_empty() || since(now_us, r.base_us) >= 1_000_000 {
+        if r.bases.len() >= BASES { r.bases.drop_front(1) }
+        r.bases.push(std.i64.MAX)
+        r.base_us = now_us
+    }
+    let last = r.bases.len() - 1
+    r.bases[last] = std.num.min(r.bases[last], r.quickest)
+    let base = std.i64.MAX
+    for b in r.bases { base = std.num.min(base, b) }
+    // A viewer that makes up its times must not make this run over.
+    let queue = std.i64.saturating_sub(r.quickest, base)
+    // Lost without a queue: a disturbed radio, where a lower rate loses just as much. Only when it goes on it may be a limit.
+    r.holey = if r.lost * 100 <= all * 15 { 0 } else if queue > FULL_US { r.holey + 3 } else { r.holey + 1 }
+    r.queued = if r.came > 0 && queue > QUEUE_US { r.queued + 1 } else { 0 }
+    let before = r.now
+    if now_us >= r.hold_until_us {
+        if r.queued >= 2 || r.holey >= 6 {
+            r.now = std.num.max(r.now * 4 / 5, std.num.min(LEAST_BITS, r.most))
+            r.hold_until_us = now_us + HOLD_US
+            r.queued = 0
+            r.holey = 0
+        } else if queue < CLEAR_US && r.lost * 100 <= all * 2 {
+            r.now = std.num.min(r.now + std.num.max(r.now / 50, 200_000), r.most)
+        }
+    }
+    r.from_us = now_us
+    r.quickest = std.i64.MAX
+    r.came = 0
+    r.lost = 0
+    if r.now == before { .None } else { .Some(r.now) }
+}

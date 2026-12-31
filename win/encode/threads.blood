@@ -95,7 +95,7 @@ priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe }
         d.over = 0
         d.waiting = 0
         d.used = [0, 0, 0, 0]
-        d.renew = 1
+        d.wish(0)
         d.counts.opened += 1
         Content.from_desk(d)
     }
@@ -313,6 +313,8 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
 
     let rate_now = bits
     let kept: Option<u64> = .None
+    let kept_shown_us: u64 = 0
+    let history = History { first: 0, gone: [] }
     let timer = bloodmoon.win.capture.new_timer()
     defer close_handle(timer)
     // How often the last picture may still be encoded again to make it sharper, and when. Then, until when the card must
@@ -325,7 +327,10 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
     loop {
         let now = bloodmoon.win.capture.now_us()
         let has = kept.is_some()
-        let (job, wanted) = r.with<(Job, u32)>() { mut d => (next_job(mut d, has, polish > 0 && now >= again_us), d.bits_per_second) }
+        let (job, wanted, good) = r.with<(Job, u32, u32)>() { mut d =>
+            let next = next_job(mut d, has, polish > 0 && now >= again_us)
+            (next, d.bits_per_second, d.good)
+        }
         if job == .End { break }
         if job == .Rest {
             // Whatever comes first: work, the next repeat, or the next nudge.
@@ -348,6 +353,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
             if kept is .Some(old) { r.with<()>() { mut d => d.used[old] = 0 } }
             let _ = bloodmoon.win.capture.Win.set_event(r.free)
             kept = .Some(texture)
+            kept_shown_us = shown_us
             polish = MOST_POLISH
             rest_us = taken_us + AWAKE_US
         } else if polish > 0 { polish -= 1 }
@@ -356,13 +362,20 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
             d.next_frame
         }
         let stamps = bloodmoon.picture.Stamps { frame, shown_us, ready_us: captured_us }
+        // Small and quick: build on the last frame that the viewer has. A complete picture is several times as large.
+        if complete && history.can_use(good, base, e.refs) && e.leave_out(good, base) {
+            history.forget(good, base)
+            base = good
+            complete = false
+        }
         let coded = encode_picture(e, inputs[texture], about, stamps, complete || base == 0)?
+        if coded.complete { history.restart(frame) }
         if coded.qp <= FINEST_QP { polish = 0 }
         // At first it waits longer, so that it never gets in the way while the screen keeps moving.
         again_us = taken_us + (if repeated { gap_us } else { gap_us * 5 / 2 })
         let out = Out {
             is_frame: 1, config, codec, width: size.width, height: size.height, rate: round.rate, frame,
-            base: if complete { 0u32 } else { base }, shown_us, data: coded.data, len: coded.len,
+            base: if coded.complete { 0u32 } else { base }, shown_us: kept_shown_us, data: coded.data, len: coded.len,
             step: FrameTimes {
                 shown_us, captured_us, taken_us, submitted_us: coded.submitted_us, encoded_us: coded.encoded_us, qp: coded.qp,
                 repeated: if repeated { 1u32 } else { 0u32 },

@@ -69,6 +69,8 @@ for every later packet. Before the first release, change version 1 freely. After
   the sender paces every frame. Don't reserve memory for more than a few frames at once.
 - All parts of a frame must agree in everything but `index` and `data`. The parser sees one packet at a time, so `session` checks
   this.
+- `shown_us` belongs to the picture, not to the frame. A frame that repeats an unchanged picture, to sharpen it or to repair it,
+  carries the time of the first one. So two frames with the same `shown_us` show the same picture, and a meter counts it once.
 - Missing parts: `Resend` while there is time. After that `Refresh { lost, last_good }`, repeated until a frame arrives that
   builds on `last_good`, on an older one the viewer has, or on nothing.
 
@@ -99,6 +101,13 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - `session` is plain state: hand it the time and the packets. It needs none of these services, and `bloodmoon.sim.Link` is the bad
   network for its tests: delay, unevenness, loss, copies and a narrow place, all repeatable from a seed.
 - `HostSource.next` and `PacketNet.receive` may wait. Nothing else may.
+- `ViewerSink.show` shouldn't wait for the decoder: while it waits, packets fill the socket and get lost. `mac.show.MetalThread`
+  decodes and draws on a thread of its own. `mac.show.MetalSink` waits, and is for tests.
+- `HostSource.set_bitrate` is called while the stream runs, when the connection carries less or again more. `HostSource.hold(true)`
+  says that too much is still on its way out: make no frames until `hold(false)`, then go on with the newest picture. A picture that
+  was never encoded costs nothing, but one that is dropped later costs a repair. `start` ends a hold.
+- `HostSource.build_on(n)`: NVENC keeps 15 frames of HEVC, a quarter of a second at 60 a second. For an older `n`, and always with
+  H.264, a complete picture comes instead.
 - `Door.admit` can take about two seconds, so the session asks through `Doorman`.
 - A worker under `bloodmoon.who.supervise` must write nothing to its standard output: that is the pipe to the supervisor.
 - `SinkEvent.Broken.last_good` says what the decoder can still build on. VideoToolbox refuses everything after damage until a

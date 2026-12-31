@@ -16,6 +16,8 @@ pub struct Encoder {
     map: u64,
     pic: u64,
     lock: u64,
+    /// How many of the last pictures it keeps to build on, when it can be told to leave some of them out. Else 0.
+    refs: u32,
 }
 
 /// One texture that NVENC knows.
@@ -25,7 +27,11 @@ priv const NO_INPUT: Input = Input { slot: bloodmoon.win.capture.NO_SLOT, regist
 
 /// One compressed picture, in a block of `len` bytes for `give_back`.
 @derive(Copy)
-pub struct Coded { data: u64, len: u64, submitted_us: u64, encoded_us: u64, qp: u32 }
+pub struct Coded { data: u64, len: u64, submitted_us: u64, encoded_us: u64, qp: u32, complete: bool }
+
+/// Pictures that the encoder keeps so that after a loss it can build on one from before it: a quarter of a second at 60 a second.
+/// HEVC allows 16 with the new one, for 4K from level 6 on.
+priv const KEPT_PICTURES: u32 = 15
 
 /// What NVENC makes of red, green and blue, and what the stream says about it. `docs/proofs/host.md` has the measurement.
 pub const STREAM_COLOR: bloodmoon.picture.Color = bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
@@ -63,6 +69,7 @@ pub fn Encoder.open(device: u64, size: bloodmoon.picture.Size, rate: u16, codec:
     bloodmoon.win.capture.put_guid(ids, if hevc { CODEC_HEVC } else { CODEC_H264 })
     bloodmoon.win.capture.put_guid(ids + 16, PRESET_P1)
     if codec == .Hevc444 && cap(api, session, ids, CAP_444)? == 0 { fail bloodmoon.win.capture.Fault { step: .NvencStart, code: 0 } }
+    let refs = if hevc && cap(api, session, ids, CAP_INVALIDATE)? != 0 { KEPT_PICTURES } else { 0u32 }
     let preset = memory(PRESET_SIZE)?
     errdefer bloodmoon.win.capture.give_back(preset)
     bloodmoon.win.capture.put32(preset, PRESET_VER)
@@ -82,6 +89,10 @@ pub fn Encoder.open(device: u64, size: bloodmoon.picture.Size, rate: u16, codec:
     let vui = config + (if hevc { HEVC_VUI } else { H264_VUI })
     if hevc {
         bloodmoon.win.capture.put32(config + HEVC_IDR, INFINITE)
+        if refs != 0 {
+            bloodmoon.win.capture.put32(config + HEVC_REFS, refs)
+            bloodmoon.win.capture.put32(config + HEVC_LEVEL, HEVC_LEVEL_62)
+        }
         let flags = bloodmoon.win.capture.get32(config + HEVC_REPEAT_AT) & (std.u32.MAX ^ HEVC_CHROMA_444)
         bloodmoon.win.capture.put32(config + HEVC_REPEAT_AT, flags | HEVC_REPEAT | (if codec == .Hevc444 { HEVC_CHROMA_444 } else { HEVC_CHROMA_420 }))
     } else {
@@ -125,7 +136,7 @@ pub fn Encoder.open(device: u64, size: bloodmoon.picture.Size, rate: u16, codec:
     bloodmoon.win.capture.need(bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.get64(api + FN_CREATE_BITS), session, work), .NvencBuffer)?
     let map = work + BITS_SIZE
     let pic = map + MAP_SIZE
-    Encoder { api, session, size, codec, rate, config: preset, init, reconfig, bits: work, map, pic, lock: pic + PIC_SIZE }
+    Encoder { api, session, size, codec, rate, config: preset, init, reconfig, bits: work, map, pic, lock: pic + PIC_SIZE, refs }
 }
 
 priv fn memory(size: u64) -> u64 needs { bloodmoon.win.capture.Win } fails { bloodmoon.win.capture.Fault } {
@@ -180,7 +191,35 @@ pub fn Encoder.unregister(e: Encoder, input: Input) needs { bloodmoon.win.captur
     if input.registered != 0 { let _ = bloodmoon.win.capture.Call.c2(nv(e, FN_UNREGISTER), e.session, input.registered) }
 }
 
-/// Encodes one picture and waits for the bytes. `complete` makes it build on nothing.
+/// From now on nothing builds on the frames after `good` up to `newest`. False when NVENC refuses one of them.
+pub fn Encoder.leave_out(e: Encoder, good: u32, newest: u32) -> bool needs { bloodmoon.win.capture.Call, std.Unsafe } {
+    for frame in good + 1..=newest {
+        if bloodmoon.win.capture.Call.c2(nv(e, FN_INVALIDATE), e.session, frame.to_u64()) != 0 { return false }
+    }
+    true
+}
+
+/// Which frames the encoder can still build on.
+pub struct History {
+    /// The last complete picture.
+    first: u32,
+    /// Frames that were left out, as ranges after the first number up to the second.
+    gone: Vec<(u32, u32)>,
+}
+pub fn History.can_use(h: History, good: u32, newest: u32, refs: u32) -> bool {
+    good != 0 && good >= h.first && good < newest && newest - good < refs && !h.gone.any({ g => good > g.0 && good <= g.1 })
+}
+pub fn History.forget(mut h: History, good: u32, newest: u32) {
+    if h.gone.len() >= 16 { h.gone.drop_front(1) }
+    h.gone.push((good, newest))
+}
+pub fn History.restart(mut h: History, first: u32) {
+    h.first = first
+    h.gone = []
+}
+
+/// Encodes one picture and waits for the bytes. `complete` makes it build on nothing. NVENC may also decide that by itself, when
+/// nothing is left to build on: `Coded.complete` says what came out.
 pub fn Encoder.encode(e: Encoder, input: Input, stamps: bloodmoon.picture.Stamps, complete: bool) -> Coded
     needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     bloodmoon.win.capture.put32(e.map, MAP_VER)
@@ -212,12 +251,11 @@ pub fn Encoder.encode(e: Encoder, input: Input, stamps: bloodmoon.picture.Stamps
     if data != 0 { let _ = bloodmoon.win.capture.Win.copy(data, bloodmoon.win.capture.get64(e.lock + LOCK_DATA), len) }
     let encoded_us = bloodmoon.win.capture.now_us()
     let _ = bloodmoon.win.capture.Call.c2(nv(e, FN_UNLOCK), e.session, output)
-    // `base` says what a picture builds on, so NVENC must do exactly what it was told.
-    if data == 0 || is_idr != complete {
+    if data == 0 || (complete && !is_idr) {
         bloodmoon.win.capture.give_back(data)
         fail bloodmoon.win.capture.Fault { step: .FrameSize, code: len.to_i64() }
     }
-    Coded { data, len, submitted_us, encoded_us, qp }
+    Coded { data, len, submitted_us, encoded_us, qp, complete: is_idr }
 }
 priv fn unmap(e: Encoder, mapped: u64) needs { bloodmoon.win.capture.Call, std.Unsafe } {
     let _ = bloodmoon.win.capture.Call.c2(nv(e, FN_UNMAP), e.session, mapped)

@@ -65,7 +65,7 @@ priv fn sum(move p: bloodmoon.picture.Picture) -> u32 needs { std.Unsafe, Media,
 
 /// Decodes a clip in which each frame builds on the one before, and compares every picture.
 priv fn matches(name: str, s: bloodmoon.wire.StreamConfig, layout: bloodmoon.picture.Layout) -> u64
-    needs { std.sys.Fs, std.Unsafe, Media, Peek, bloodmoon.seams.PacketClock }
+    needs { std.sys.Fs, std.Unsafe, Media, Peek }
     fails { std.sys.IoError, std.Malformed, BadFrame, NoPicture, bloodmoon.seams.SinkError } {
     let c = clip(name, s.codec == .H264)?
     let d = Decoder.open(s)?
@@ -122,7 +122,7 @@ test "H.264 pictures are the same bytes as a software decode" {
 
 /// The outcome of one frame: its checksum, or why there is none.
 priv fn outcome(mut d: Decoder, f: bloodmoon.wire.Frame) -> Result<u32, NoPicture>
-    needs { std.Unsafe, Media, Peek, bloodmoon.seams.PacketClock } {
+    needs { std.Unsafe, Media, Peek } {
     try { let p = d.decode(f)?; .Ok(sum(move p)) } catch { e => .Err(e) }
 }
 

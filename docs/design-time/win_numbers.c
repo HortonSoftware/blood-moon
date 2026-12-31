@@ -71,6 +71,7 @@ static void encode(void) {
     FN("FN_LOCK", nvEncLockBitstream); FN("FN_UNLOCK", nvEncUnlockBitstream); FN("FN_MAP", nvEncMapInputResource); FN("FN_UNMAP", nvEncUnmapInputResource);
     FN("FN_DESTROY", nvEncDestroyEncoder); FN("FN_OPEN", nvEncOpenEncodeSessionEx); FN("FN_REGISTER", nvEncRegisterResource);
     FN("FN_UNREGISTER", nvEncUnregisterResource); FN("FN_RECONFIGURE", nvEncReconfigureEncoder);
+    FN("FN_INVALIDATE", nvEncInvalidateRefFrames);
     guid("CODEC_H264", &NV_ENC_CODEC_H264_GUID); guid("CODEC_HEVC", &NV_ENC_CODEC_HEVC_GUID); guid("PRESET_P1", &NV_ENC_PRESET_P1_GUID);
     guid("PROFILE_H264_HIGH", &NV_ENC_H264_PROFILE_HIGH_GUID); guid("PROFILE_HEVC_MAIN", &NV_ENC_HEVC_PROFILE_MAIN_GUID);
     guid("PROFILE_HEVC_444", &NV_ENC_HEVC_PROFILE_FREXT_GUID);
@@ -79,7 +80,7 @@ static void encode(void) {
 #undef T
 #define T NV_ENC_CAPS_PARAM
     SIZE("CAPS", T); NUM("CAPS_VER", NV_ENC_CAPS_PARAM_VER); OFF("CAPS_QUERY", T, capsToQuery);
-    NUM("CAP_444", NV_ENC_CAPS_SUPPORT_YUV444_ENCODE);
+    NUM("CAP_444", NV_ENC_CAPS_SUPPORT_YUV444_ENCODE); NUM("CAP_INVALIDATE", NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION);
 #undef T
     SIZE("PRESET", NV_ENC_PRESET_CONFIG); NUM("PRESET_VER", NV_ENC_PRESET_CONFIG_VER); OFF("PRESET_CONFIG", NV_ENC_PRESET_CONFIG, presetCfg);
 #define T NV_ENC_CONFIG
@@ -92,6 +93,8 @@ static void encode(void) {
     OFF("HEVC_IDR", T, encodeCodecConfig.hevcConfig.idrPeriod); BIT("HEVC_REPEAT", T, encodeCodecConfig.hevcConfig.repeatSPSPPS, 1);
     BIT("HEVC_CHROMA_420", T, encodeCodecConfig.hevcConfig.chromaFormatIDC, 1); BIT("HEVC_CHROMA_444", T, encodeCodecConfig.hevcConfig.chromaFormatIDC, 3);
     OFF("HEVC_VUI", T, encodeCodecConfig.hevcConfig.hevcVUIParameters);
+    OFF("HEVC_LEVEL", T, encodeCodecConfig.hevcConfig.level); NUM("HEVC_LEVEL_62", NV_ENC_LEVEL_HEVC_62);
+    OFF("HEVC_REFS", T, encodeCodecConfig.hevcConfig.maxNumRefFramesInDPB); OFF("H264_REFS", T, encodeCodecConfig.h264Config.maxNumRefFrames);
 #undef T
 #define T NV_ENC_CONFIG_H264_VUI_PARAMETERS
     OFF("VUI_SIGNAL", T, videoSignalTypePresentFlag); OFF("VUI_FORMAT", T, videoFormat); OFF("VUI_FULL_RANGE", T, videoFullRangeFlag);

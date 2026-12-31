@@ -17,7 +17,7 @@ pub struct Frame {
     pub frame: u32,
     /// The frame it builds on, or 0 for a complete picture. The viewer can decode it only if it has decoded that one.
     pub base: u32,
-    /// When the host's screen showed it, on the host's clock. When the same picture is encoded again: when that began.
+    /// When the host's screen showed it, on the host's clock. When the same picture is encoded again it stays the same.
     pub shown_us: u64,
     /// When the encoder had finished it, on the same clock.
     pub encoded_us: u64,

@@ -59,10 +59,15 @@ pub layer WinSource(content: Content): bloodmoon.seams.HostSource, SourceMeter, 
     fn build_on(last_good: u32) {
         let r = read_room(room)
         // The newest frame itself is what the next one builds on anyway.
-        r.with<()>() { mut d => if last_good != d.next_frame { d.renew = 1 } }
+        r.with<()>() { mut d => if last_good != d.next_frame { d.wish(last_good) } }
         let _ = bloodmoon.win.capture.Win.set_event(r.work)
     }
     fn set_bitrate(bits_per_second: u32) { read_room(room).with<()>() { mut d => d.bits_per_second = usable_rate(bits_per_second) } }
+    fn hold(on: bool) {
+        let r = read_room(room)
+        r.with<()>() { mut d => d.held = if on { 1 } else { 0 } }
+        if !on { let _ = bloodmoon.win.capture.Win.set_event(r.work) }
+    }
     fn stop() { end(room, caller) }
     fn bell() -> u64 { read_room(room).ready }
     fn times() -> FrameTimes { std.sync.Shared.with_mutex<Caller, FrameTimes>(caller, { mut c => c.times }) }
@@ -108,6 +113,7 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
         d.content = kind
         d.test_rate = rate
         d.stop = 0
+        d.held = 0
         d.state = 0
         d.step = .None
         d.code = 0

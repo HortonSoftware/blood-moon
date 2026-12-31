@@ -103,6 +103,7 @@ layer NoScreen: bloodmoon.seams.HostSource {
     fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } { .None }
     fn build_on(_last_good: u32) { () }
     fn set_bitrate(_bits_per_second: u32) { () }
+    fn hold(_on: bool) { () }
     fn stop() { () }
 }
 

@@ -56,6 +56,7 @@ pub struct ViewerNumbers {
 priv const MAX_WAITING: u64 = 1024
 /// Which packets came, for `Report`.
 priv const REPORT_GAP_US: u64 = 40_000
+priv const REPORT_STEP: u64 = bloodmoon.wire.MAX_REPORTED / 2
 
 priv struct Arrivals {
     /// Packets up to this one don't count.
@@ -67,6 +68,8 @@ priv struct Arrivals {
     times: Vec<u64>,
     due_us: u64 = std.u64.MAX,
     sent_us: u64 = 0,
+    /// The newest packet in the last report.
+    told: u64 = 0,
     /// Until when reports go out sooner, because something was missing.
     hurry_us: u64 = 0,
 }
@@ -89,11 +92,14 @@ priv fn arrived(mut a: Arrivals, number: u64, now_us: u64) {
     a.times[at] = now_us
     let soon = now_us + if now_us < a.hurry_us { 10_000u64 } else { REPORT_GAP_US }
     a.due_us = std.num.min(a.due_us, std.num.max(soon, a.sent_us + REPORT_GAP_US / 2))
+    // At a high rate sooner, so that every packet is in two reports.
+    if a.newest >= std.num.max(a.told, a.floor) + REPORT_STEP { a.due_us = now_us }
 }
 priv fn arrivals_report(mut a: Arrivals, now_us: u64) -> Option<bloodmoon.wire.Report> {
     if now_us < a.due_us { return .None }
     a.due_us = std.u64.MAX
     a.sent_us = now_us
+    a.told = a.newest
     let first = std.num.max(a.floor + 1, std.u64.saturating_sub(a.newest + 1, bloodmoon.wire.MAX_REPORTED))
     if first > a.newest { return .None }
     let ages: Vec<u16> = []
@@ -297,6 +303,7 @@ pub fn Viewer.receive(mut v: Viewer, packet: [u8], now_us: u64) {
     if p.message is .Control(b) { control(mut v, b) }
     if !(v.stage is .Connected | .Closing) { return }
     v.heard_us = now_us
+    v.picture.heard_us = now_us
     arrived(mut v.arrivals, p.number, now_us)
     match p.message {
         .Ping(m) => time_asked(mut v.timing, m, now_us)

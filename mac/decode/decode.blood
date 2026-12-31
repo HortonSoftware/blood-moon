@@ -33,7 +33,20 @@ pub linear struct Decoder {
     /// The newest frames that gave a picture, oldest first.
     priv good: Vec<u32>,
     priv newest: u32,
+    /// Frames that VideoToolbox has and that haven't been taken: number, and when they were shown.
+    priv under_way: Vec<(u32, u64)>,
 }
+
+/// What became of one frame.
+pub linear struct Done { frame: u32, picture: Result<bloodmoon.picture.Picture, NoPicture> }
+pub fn Done.open(move d: Done) -> (u32, Result<bloodmoon.picture.Picture, NoPicture>) {
+    let Done { frame, picture } = move d
+    (frame, move picture)
+}
+
+/// The most frames that VideoToolbox may have at once. On a busy Mac a frame passes several threads that each have to wait, so a
+/// few have to be under way or the decoder stands idle in between.
+pub const MOST_UNDER_WAY: u64 = 8
 
 /// Whether this Mac decodes `codec` in hardware. For 4:4:4 this answers for HEVC in general, because Apple has no
 /// question for it alone.
@@ -45,18 +58,23 @@ pub fn can_decode(codec: bloodmoon.wire.Codec) -> bool needs { Media } {
 /// A decoder for `stream`. VideoToolbox itself starts at the first complete picture, which brings the parameter sets.
 pub fn Decoder.open(stream: bloodmoon.wire.StreamConfig) -> Decoder needs { Media } fails { bloodmoon.seams.SinkError } {
     if !can_decode(stream.codec) { fail .NoDecoder }
-    Decoder { stream, session: 0, format: 0, landing: Media.new_landing(1, 16), sets: [], good: [], newest: 0 }
+    Decoder { stream, session: 0, format: 0, landing: Media.new_landing(1, 24 + 24 * LANDINGS.to_u64()), sets: [], good: [], newest: 0, under_way: [] }
 }
 
+/// Rings `bell` whenever a frame is done. It must outlive the decoder.
+pub fn Decoder.set_bell(d: Decoder, bell: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(d.landing.raw() + 16).write(bell) }
+
 /// Ends the decoder. Pictures that it gave stay valid.
-pub fn Decoder.close(move d: Decoder) needs { Media } {
+pub fn Decoder.close(move d: Decoder) needs { std.Unsafe, Media } {
     let Decoder { session, format, landing, .. } = move d
     end_session(session, format)
+    while take_landed(landing) is .Some(l) { if l.picture != 0 { Media.release(Ref { raw: l.picture }) } }
     Media.free(landing)
 }
 
 priv fn end_session(session: u64, format: u64) needs { Media } {
     if session != 0 {
+        let _ = Media.wait(Ref { raw: session })
         Media.invalidate(Ref { raw: session })
         Media.release(Ref { raw: session })
     }
@@ -77,10 +95,23 @@ pub fn Decoder.in_hardware(d: Decoder) -> bool needs { std.Unsafe, Media } {
 /// The newest frame that another can build on, or 0 when it needs a complete picture: what `Refresh.last_good` wants.
 pub fn Decoder.last_good(d: Decoder) -> u32 { if d.good.is_empty() { 0 } else { d.good[d.good.len() - 1] } }
 
-/// Decodes one frame and waits for the picture. A frame whose base is missing isn't tried, because VideoToolbox would
-/// refuse everything after it as well.
+/// Decodes one frame and waits for the picture. Don't mix it with `start` and `take`.
 pub fn Decoder.decode(mut d: Decoder, frame: bloodmoon.wire.Frame) -> bloodmoon.picture.Picture
-    needs { std.Unsafe, Media, bloodmoon.seams.PacketClock } fails { NoPicture } {
+    needs { std.Unsafe, Media } fails { NoPicture } {
+    d.begin(frame, 0)?
+    let .Some(done) = d.take() else { fail .Refused { code: 0 } }
+    let (_, picture) = done.open()
+    match move picture { .Ok(p) => move p, .Err(e) => fail e }
+}
+
+/// Hands one frame to VideoToolbox, which goes on by itself. Its picture, or its failure, comes out of `take`, in order. Wait
+/// while `is_full`.
+pub fn Decoder.start(mut d: Decoder, frame: bloodmoon.wire.Frame) needs { std.Unsafe, Media } fails { NoPicture } { d.begin(frame, 1)? }
+
+pub fn Decoder.is_full(d: Decoder) -> bool { d.under_way.len() >= MOST_UNDER_WAY }
+
+/// A frame whose base is missing isn't tried, because VideoToolbox would refuse everything after it as well.
+priv fn Decoder.begin(mut d: Decoder, frame: bloodmoon.wire.Frame, flags: u32) needs { std.Unsafe, Media } fails { NoPicture } {
     if frame.config != d.stream.config { fail .OtherStream }
     if frame.frame <= d.newest { fail .Late }
     if frame.base != 0 && !d.good.contains(frame.base) { fail .BaseMissing }
@@ -92,16 +123,52 @@ pub fn Decoder.decode(mut d: Decoder, frame: bloodmoon.wire.Frame) -> bloodmoon.
     }
     if d.session == 0 { fail .BaseMissing }
     if frame.base == 0 { d.good.clear() }
-    let buffer = d.submit(frame.data, units.slices)?
-    let about = d.about(buffer) catch { e => { Media.release(Ref { raw: buffer }); fail e } }
-    let stamps = bloodmoon.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: bloodmoon.seams.PacketClock.now_us() }
-    let picture = bloodmoon.picture.Picture.new(.CoreVideo { buffer }, about, stamps) catch {
-        _ => { Media.release(Ref { raw: buffer }); fail .Malformed }
-    }
+    d.under_way.push((frame.frame, frame.shown_us))
+    d.submit(frame.data, units.slices, frame.frame, flags) catch { e => {
+        // It never went in. If something lands for it all the same, `take` doesn't know the number.
+        let _ = d.under_way.try_pop()
+        d.good.clear()
+        fail e
+    } }
     d.newest = frame.frame
     if d.good.len() == REMEMBERED { let _ = d.good.remove(0) ?? 0 }
+    // It counts as good until the opposite lands. All that builds on it is behind it.
     d.good.push(frame.frame)
-    picture
+}
+
+/// The oldest frame that is done, or `.None`.
+pub fn Decoder.take(mut d: Decoder) -> Option<Done> needs { std.Unsafe, Media } {
+    while take_landed(d.landing) is .Some(l) {
+        if d.under_way.find_index({ u => u.0 == l.frame }) is .Some(i) {
+            let shown_us = d.under_way[i].1
+            d.under_way.drop_front(i + 1)
+            return .Some(Done { frame: l.frame, picture: d.finish(l, shown_us) })
+        }
+        if l.picture != 0 { Media.release(Ref { raw: l.picture }) }
+    }
+    .None
+}
+
+priv fn Decoder.finish(mut d: Decoder, l: Landed, shown_us: u64) -> Result<bloodmoon.picture.Picture, NoPicture> needs { std.Unsafe, Media } {
+    if l.status != 0 || l.picture == 0 {
+        if l.picture != 0 { Media.release(Ref { raw: l.picture }) }
+        d.fall(l.frame, l.status)
+        return .Err(.Refused { code: l.status.to_i64() })
+    }
+    let about = d.about(l.picture) catch { e => { Media.release(Ref { raw: l.picture }); return .Err(e) } }
+    let stamps = bloodmoon.picture.Stamps { frame: l.frame, shown_us, ready_us: l.at_us }
+    let made = try bloodmoon.picture.Picture.new(.CoreVideo { buffer: l.picture }, about, stamps)
+    match move made {
+        .Ok(p) => .Ok(move p)
+        .Err(_) => { Media.release(Ref { raw: l.picture }); .Err(.Malformed) }
+    }
+}
+
+/// `frame` failed, so nothing can build on it or on what follows it, up to the next complete picture.
+priv fn Decoder.fall(mut d: Decoder, frame: u32, status: i32) needs { Media } {
+    if d.good.any({ n => n == frame }) || status == -12903 || status == -12911 { d.good.clear() }
+    // The session is gone, as after sleep, or the decoder failed as a whole.
+    if status == -12903 || status == -12911 { d.drop_session() }
 }
 
 /// Makes the session fit the parameter sets of a complete picture. The same sets again cost nothing.
@@ -180,8 +247,8 @@ priv fn dictionary(keys: Vec<u64>, values: Vec<u64>) -> Ref needs { Media } {
     Media.dictionary(.None, keys, values, keys.len().to_i64(), Media.dictionary_keys(), Media.dictionary_values())
 }
 
-/// Hands the slices over, each with its length in front, and gives back the picture with one reference.
-priv fn Decoder.submit(mut d: Decoder, b: [u8], slices: Vec<Nal>) -> u64 needs { std.Unsafe, Media } fails { NoPicture } {
+/// Hands the slices over, each with its length in front.
+priv fn Decoder.submit(mut d: Decoder, b: [u8], slices: Vec<Nal>, frame: u32, flags: u32) needs { std.Unsafe, Media } fails { NoPicture } {
     let size: u64 = 0
     for u in slices { size += u.len + 4 }
     let packet = Media.malloc(size)
@@ -202,17 +269,11 @@ priv fn Decoder.submit(mut d: Decoder, b: [u8], slices: Vec<Nal>) -> u64 needs {
     let sample_code = Media.sample(.None, block, Ref { raw: d.format }, 1, 0, .None, 1, [size], mut sample_out)
     Media.release(block)
     let .Some(sample) = sample_out else { fail .Refused { code: sample_code.to_i64() } }
-    d.landing.write(Landing { picture: 0, status: 0, calls: 0 })
-    let code = Media.decode(Ref { raw: d.session }, sample, 0, .None, .None)
+    let code = Media.decode(Ref { raw: d.session }, sample, flags, .Some(Ref { raw: frame.to_u64() }), .None)
     Media.release(sample)
-    let landed = d.landing.read()
-    let bad = if code != 0 { code } else { landed.status }
-    if bad == 0 && landed.picture != 0 { return landed.picture }
-    if landed.picture != 0 { Media.release(Ref { raw: landed.picture }) }
-    d.good.clear()
-    // -12903 and -12911: the session is gone, as after sleep, or the decoder failed as a whole.
-    if bad == -12903 || bad == -12911 { d.drop_session() }
-    fail .Refused { code: bad.to_i64() }
+    if code == 0 { return () }
+    d.fall(frame, code)
+    fail .Refused { code: code.to_i64() }
 }
 
 /// Describes a decoded picture. What it looks like comes from `StreamConfig`, and its layout from the decoder.

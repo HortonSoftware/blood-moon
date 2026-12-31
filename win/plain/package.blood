@@ -1,0 +1,13 @@
+/// Windows: sends plain numbered UDP packets to `bloodmoon.mac.plain` at a steady rate. For measuring.
+Package {
+    name: "bloodmoon.win.plain"
+    entry: "bloodmoon.win.plain.main"
+    deps: [
+        Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.meter" },
+    ]
+    ffi: Ffi {
+        symbols: ["timeBeginPeriod"]
+        windows: Link { libs: ["winmm"] }
+    }
+}

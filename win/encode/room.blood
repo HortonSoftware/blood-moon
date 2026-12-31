@@ -30,7 +30,7 @@ pub struct Out {
 /// When each step of one frame was done, on the host's clock. For measuring only.
 @derive(Copy) @repr(C)
 pub struct FrameTimes {
-    /// When Windows showed the picture. For a repeat, when the repeat began.
+    /// When Windows showed the picture. For a repeat, when the repeat began. `Frame.shown_us` has the picture's own time for both.
     pub shown_us: u64,
     /// Copied into a texture of our own.
     pub captured_us: u64,
@@ -69,8 +69,11 @@ pub struct Desk {
     content: u32,
     test_rate: u32,
     stop: u32,
-    /// The next frame must be complete.
+    /// The next frame must not build on the newest one, but on `good`, or on nothing when that is 0.
     renew: u32,
+    good: u32,
+    /// The caller wants no more frames for now.
+    held: u32,
     /// 0 while it starts, 1 when it has once worked, 2 when it has given up with `step` and `code`.
     state: u32,
     step: bloodmoon.win.capture.Step,
@@ -212,6 +215,7 @@ pub enum Job {
     End,
     /// Nothing yet.
     Rest,
+    /// `complete` stands for every wish: whether an older frame will do is decided with the encoder.
     New { texture: u64, shown_us: u64, captured_us: u64, complete: bool },
     /// The kept picture once more, because the viewer needs a complete one, or because it isn't sharp yet.
     Again { complete: bool },
@@ -220,7 +224,7 @@ pub enum Job {
 /// Chooses it. `kept` says that an encoded picture is still there, and `again` that it is time to encode it again.
 priv fn next_job(mut d: Desk, kept: bool, again: bool) -> Job {
     if d.over != 0 || d.stop != 0 { return .End }
-    if d.frames >= MOST_FRAMES || d.count >= PLACES { return .Rest }
+    if d.held != 0 || d.frames >= MOST_FRAMES || d.count >= PLACES { return .Rest }
     let complete = d.renew != 0
     if d.waiting != 0 {
         let texture = (d.waiting - 1).to_u64()
@@ -233,6 +237,12 @@ priv fn next_job(mut d: Desk, kept: bool, again: bool) -> Job {
         return .Again { complete }
     }
     .Rest
+}
+
+/// The viewer lost frames and can build on `good`. Of two wishes the older frame counts.
+pub fn Desk.wish(mut d: Desk, good: u32) {
+    d.good = if d.renew != 0 { std.num.min(d.good, good) } else { good }
+    d.renew = 1
 }
 
 /// Notes a change of the host's state for the caller.
