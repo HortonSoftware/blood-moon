@@ -615,8 +615,13 @@ priv fn from_guest(mut h: Host, p: bloodmoon.wire.Packet, now_us: u64) {
             h.guest.moved = p.number
             if h.guest.motion == .Some(m) { return }
             h.guest.motion = .Some(m)
+            let before = h.guest.scrolled
             h.guest.scrolled = (m.scroll_x, m.scroll_y)
-            let .Some(on) = screen_of(h, m.on) else { return }
+            let .Some(on) = screen_of(h, m.on) else {
+                // What was scrolled on a screen that is gone must not come out on the next one.
+                h.guest.scroll_base = (h.guest.scroll_base.0 + m.scroll_x - before.0, h.guest.scroll_base.1 + m.scroll_y - before.1)
+                return
+            }
             h.events.push_back(.Motion(bloodmoon.wire.Motion {
                 at: m.at,
                 on,

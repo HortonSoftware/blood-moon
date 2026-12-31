@@ -83,10 +83,15 @@ priv fn try_card(r: Room, s: bloodmoon.win.capture.ScreenAt) needs { Native, std
     let cards = r.with<[Card; 4]>() { mut d => d.cards }
     for c in cards { if c.can != 0 && c.number == s.card { return } }
     let tried: Result<(), bloodmoon.win.capture.Fault> = try open_on(s)
-    let can: u32 = if tried is .Ok(_) { 2 } else { 1 }
+    let .Some(can) = verdict(tried) else { return }
     r.with<()>() { mut d =>
         for i in 0..d.cards.len() { if d.cards[i].can == 0 { d.cards[i] = Card { number: s.card, can }; return } }
     }
+}
+/// 2 for a card with an encoder and 1 for one without. `.None` for a failure that says nothing about the card, for example because the screens
+/// changed just then: a "no" is never asked again, and would hide its screens for good.
+priv fn verdict(tried: Result<(), bloodmoon.win.capture.Fault>) -> Option<u32> {
+    match tried { .Ok(_) => .Some(2), .Err(f) => if source_error(f) == .NoEncoder { .Some(1) } else { .None } }
 }
 priv fn open_on(s: bloodmoon.win.capture.ScreenAt) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     let device = bloodmoon.win.capture.open_card(s)?

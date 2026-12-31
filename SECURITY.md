@@ -1,6 +1,6 @@
 # Security
 
-**Blood Moon is a pre-release, and nobody has audited it.** Whoever gets in sees the screen and uses the keyboard and mouse. Don't use it where that
+**Blood Moon is a pre-release, and nobody has audited it.** Whoever gets in can see every screen and use the keyboard and mouse. Don't use it where that
 would be a disaster.
 
 ## What it relies on

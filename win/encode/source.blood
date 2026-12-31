@@ -76,7 +76,11 @@ pub layer WinSource(content: Content, guard: u64): bloodmoon.seams.HostSource, S
         r.with<()>() { mut d => d.held = if on { 1 } else { 0 } }
         if !on { let _ = bloodmoon.win.capture.Win.set_event(r.work) }
     }
-    fn stop() { end(room, caller) }
+    fn stop() {
+        end(room, caller)
+        // Who comes next, or comes back later, hasn't answered the question that may be there then.
+        if room != 0 { read_room(room).with<()>() { mut d => d.pick = bloodmoon.seams.ScreenPick.new() } }
+    }
     fn bell() -> u64 { read_room(room).ready }
     fn times() -> FrameTimes { std.sync.Shared.with_mutex<Caller, FrameTimes>(caller, { mut c => c.times }) }
     fn counts() -> Counts { read_room(room).with<Counts>() { mut d => d.counts } }

@@ -78,7 +78,7 @@ pub struct Desk {
     /// The screen to show, and how often the person has asked for one: see `Wanted`.
     screen: u32,
     asks: u32,
-    /// It outlives a start, or a new wish for the picture during a question would count as an answer to it.
+    /// It outlives a start, or a new wish for the picture during a question would count as an answer to it. `stop` ends it.
     pick: bloodmoon.seams.ScreenPick,
     content: u32,
     test_rate: u32,

@@ -114,7 +114,7 @@ One screen is shown at a time, and the viewer can switch. Several at once, and c
 - **Switching** keeps the session. The host waits at least 0.25 seconds between two changes of the stream, lets go of everything that is held, and starts
   the source with the new screen, so it begins with a complete picture. `StreamConfig.on` says whose it is. A viewer goes on showing the old screen until then, and its clicks go to that one.
 - **Places:** `Button` and `Motion` name the screen that the person saw when they pressed. So a click made just before a switch still lands on the
-  old screen. The pointer's image is hidden from the switch until the host says where it is on the new screen.
+  old screen. When the new picture comes, the viewer sends `ReleaseAll`, so nothing pressed on the old one stays down. The pointer's image is hidden from the switch until the host says where it is on the new screen.
 - **The screen is gone:** the source goes to the main one, the wish for the other is forgotten, and `ScreensNow.gone` says which it was. Plugged in again, it is
   in the list again, but isn't shown by itself.
 - **Older programs:** with version 1 to 3 on either side every byte is as before. An older viewer sees the main screen, and its input, which names none, goes to
@@ -133,7 +133,7 @@ is back. `chosen` differs from `shown` for a moment after a wish, and while Wind
 host resumes the session; a new one begins on the main screen.
 
 **The lock screen, the sign-in and an administrator's question** are shown where they are, and then the chosen screen comes back (`seams.ScreenPick`). Whoever
-switches meanwhile gets that screen until the question is over. This also goes for older viewers. Microsoft documents no screen for them, so the host asks: the monitor of
+switches meanwhile gets that screen until the question is over or the source is stopped, so a new or returning viewer sees the question first. This also goes for older viewers. Microsoft documents no screen for them, so the host asks: the monitor of
 `GetForegroundWindow` on the desktop that has the input, and the main one when there is no such window. **Not tried on a computer with two screens.**
 
 **In `WinSource`:**

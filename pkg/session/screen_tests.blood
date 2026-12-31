@@ -110,6 +110,49 @@ test "what is held is let go of at a switch, and its release then does nothing" 
     assert w.wheel == 240
 }
 
+test "a button pressed on the old picture while the host changes over isn't dragged to the new screen" {
+    let w = desk(BAD, 0, 12)
+    assert ask(mut w, LEFT)
+    for _ in 0..2000u64 { if w.host.guest.on == LEFT { break }; run(mut w, 1000) }
+    assert w.host.guest.on == LEFT && now_of(w).shown == MAIN
+    assert click(mut w, true, 5) && press(mut w, 0, 4, true)
+    run(mut w, 1_500_000)
+    assert now_of(w).shown == LEFT && w.held.is_empty()
+    let pressed = false
+    for e in w.applied { if e is .Button { down: true, on, .. } { pressed = on == MAIN } }
+    assert pressed
+}
+
+test "what is scrolled on a screen that is gone doesn't come out on the next one" {
+    let w = desk(GOOD, 0, 13)
+    // The list is new, and the picture isn't yet.
+    assert w.host.screens(without(three(), MAIN))
+    for i in 1..=5i64 {
+        let now = w.now
+        assert w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0, scroll_y: i * 120 }, now)
+        run(mut w, 50_000)
+    }
+    assert w.motions.is_empty()
+    w.seats[0].viewer.screens.shown = LEFT
+    let now = w.now
+    assert w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0, scroll_y: 720 }, now)
+    run(mut w, 100_000)
+    assert w.wheel == 120
+}
+
+test "a new session sees the question, whatever the one before chose during it" {
+    let w = desk(GOOD, 0, 14)
+    assert ask(mut w, ABOVE)
+    run(mut w, 500_000)
+    w.question = .Some(LEFT)
+    source_looks(mut w)
+    run(mut w, 500_000)
+    assert now_of(w).shown == LEFT
+    let _ = sit(mut w, "phone", GOOD, 15)
+    run(mut w, 2_000_000)
+    assert w.seats[1].viewer.stage() == .Connected && w.seats[1].viewer.screens().shown == LEFT
+}
+
 test "a screen that is pulled out gives way to the main one, and the viewer hears which one it was" (seed: u64) {
     for shape in [GOOD, BAD] {
         let w = desk(shape, 0, seed)

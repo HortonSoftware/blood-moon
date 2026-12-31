@@ -134,6 +134,7 @@ pub service HostSource {
     /// While `on`, make no more frames: what was made is still on its way out. Afterwards go on with the newest picture. Up to
     /// about two frames may still come. `start` ends it.
     fn hold(on: bool);
+    /// Nobody watches any more. A choice of screens made while Windows asked something is over with it: see `ScreenPick`.
     fn stop();
 }
 

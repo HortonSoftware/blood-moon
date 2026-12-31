@@ -82,6 +82,7 @@ priv fn capture_thread(r: Room, at: u64) needs { Native, std.Unsafe } {
         if chooser.moves {
             let stopped = r.with<bool>() { mut d => d.stop != 0 }
             if stopped { break }
+            lost_us = bloodmoon.win.capture.now_us()
             continue
         }
         let no_screen = f.is_no_screen()

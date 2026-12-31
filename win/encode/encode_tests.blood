@@ -229,6 +229,12 @@ test "on another screen the pointer is hidden until Windows says where it is" {
     assert d.show_on(9) && d.place_new == 1 && d.place_shape == 0 && d.place_on == 9
 }
 
+test "only a missing encoder counts against a card" {
+    assert verdict(.Ok(())) == .Some(2)
+    for step in [bloodmoon.win.capture.Step.Library, .NvencVersion, .NvencSession] { assert verdict(.Err(bloodmoon.win.capture.Fault { step, code: 1 })) == .Some(1) }
+    for step in [bloodmoon.win.capture.Step.Adapter, .Device, .Memory, .NvencStart] { assert verdict(.Err(bloodmoon.win.capture.Fault { step, code: 1 })) == .None }
+}
+
 test "a card that wasn't tried is taken to work" {
     let cards = [Card { number: 7, can: 1 }, Card { number: 8, can: 2 }, Card { number: 0, can: 0 }, Card { number: 0, can: 0 }]
     assert !can_encode(cards, 7) && can_encode(cards, 8) && can_encode(cards, 0) && can_encode(cards, 9)

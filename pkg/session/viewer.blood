@@ -437,6 +437,9 @@ priv fn hand_over(mut v: Viewer) {
         if stream is .Some(s) {
             v.events.push_back(.Stream(s))
             if sin_show(mut v.shapes, s.on) is .Some(at) { v.events.push_back(.Pointer(at)) }
+            // The host let go of everything when it changed over. What was pressed since then, on the old picture, would come up on the new
+            // screen: a click would drag something across.
+            if v.screens.shown != 0 && v.screens.shown != s.on { out_push(mut v.input, .ReleaseAll) }
             let next = ScreensNow { shown: s.on, ..v.screens.clone() }
             set_screens(mut v, move next)
         }

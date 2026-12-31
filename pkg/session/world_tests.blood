@@ -217,7 +217,11 @@ priv fn host_event(mut w: World, e: HostEvent) {
             w.wanted = .Some(wanted)
             capture(mut w, wanted)
         }
-        .Stop => w.screen.on = false
+        .Stop => {
+            w.screen.on = false
+            // As `WinSource.stop` does.
+            w.pick = bloodmoon.seams.ScreenPick.new()
+        }
         .BuildOn(n) => {
             w.screen.orders += 1
             w.screen.base = n
