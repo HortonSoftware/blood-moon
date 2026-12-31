@@ -155,7 +155,7 @@ priv fn point(mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, kind: u32, x
 
 priv fn upload(mut w: ui.Window, p: bloodmoon.app.Pixels) -> ui.ImageId needs { ui.WindowHost } { w.upload_image(p.rgba, p.wide, p.high) }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.len() < 2 { std.sys.Stdio.eprintln("usage: shots FOLDER FONTS [NAME [WIDE HIGH]]"); return 2 }
     let only = if args.len() > 2 { args[2].clone() } else { "" }
@@ -176,11 +176,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     if failed == 0 { 0 } else { 1 }
 }
 
-priv fn shot(name: str, path: str, fonts: str, wide: f32, high: f32) -> bool needs { ui.WindowHost } {
+priv fn shot(name: str, path: str, fonts: str, wide: f32, high: f32) -> bool needs { ui.WindowHost, std.sys.Fs } {
     let s = state(name)
     let r = ui.app.Runner.open_headless<ui.app.Main, bloodmoon.app.Msg>()
-    r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.woff2")
-    r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.woff2")
+    // Windows can't draw with a packed font, so `win/apptrial fonts` unpacks them there.
+    let kind = if std.sys.Fs.exists("$fonts/openmono-kinky-400.ttf") ?? false { "ttf" } else { "woff2" }
+    r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.${kind}")
+    r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.${kind}")
     let turns: u64 = 0
     let place = s.place(wide, high)
     while turns < 10 && r.next(mut s, { _, mut sh => shell(mut sh, wide, high) }, { _, s, mut v => bloodmoon.app.draw(s, mut v) }, { mut s, move m, _ => { let _ = bloodmoon.app.step(mut s, m) } }) {
