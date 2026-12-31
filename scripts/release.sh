@@ -77,7 +77,9 @@ mac_check() {
     [ "$(lipo -archs "$app/Contents/MacOS/Blood Moon")" = arm64 ] && [ -f "$app/Contents/Resources/notices/LICENSE" ] &&
     # It starts from the disk with all its limits on. `check` never shows the window.
     "$app/Contents/MacOS/Blood Moon" check 3 2> "$work/said" && grep -q "fonts: the app's own" "$work/said"; } || fine=1
-  hdiutil detach -quiet "$at"
+  # Gatekeeper may still be reading there for a moment.
+  local tries=0
+  until hdiutil detach -quiet "$at"; do tries=$((tries + 1)); [ $tries -lt 15 ] || { echo "the disk can't be taken out: $at" >&2; return 1; }; sleep 1; done
   [ $fine = 0 ] || { echo "the app on the disk is not right" >&2; cat "$work/said" >&2 2>/dev/null || true; return 1; }
 }
 
