@@ -1,0 +1,57 @@
+# The app's window on Windows
+
+Tried on December 31, 2026 on the AI PC (Windows 11, one screen of 3840 by 2160 at 200 %, NVIDIA), with Blood 0.0.28 and the real drawing of `apps/app`.
+Nothing was visible there: the pictures of all states come from a window that never opens, and the trial's window lay 20,000 pixels left of the screen, without a button in
+the taskbar and without the focus.
+
+**Result: Blood's `ui` carries this window. Nothing has to be replaced, and it looks the same as on the Mac.**
+
+## How to run it
+
+```sh
+scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.win.apptrial.main -o out\apptrial.exe && blood build bloodmoon.shots.main -o out\shots.exe'
+```
+
+Then on the PC, in the branch's folder:
+
+```bat
+mkdir out\fonts out\shots
+start /wait out\apptrial.exe fonts website\site\files\fonts\openmono-kinky-400.woff2 out\fonts\openmono-kinky-400.ttf website\site\files\fonts\openmono-brand-700.woff2 out\fonts\openmono-brand-700.ttf
+out\shots.exe out\shots out\fonts
+powershell -NoProfile -ExecutionPolicy Bypass -File win\apptrial\desk.ps1 out\fonts out\apptrial-window
+```
+
+The last line needs somebody signed in, because over ssh Windows has no desktop. It writes `report.txt` and eight pictures.
+
+## What came out
+
+| Question | Answer | How it was seen |
+|---|---|---|
+| Text, images, layout | Same as on the Mac | All 52 states in 3 sizes, 156 of 156 drawn on Windows. Three were compared side by side by eye. Letters differ slightly at their edges |
+| The changed packages' tests | `win.show`, `win.door`, `win.tray`, `who`, `desk`, `hands` and `app` pass on Windows. The whole suite wasn't run there | `blood test` |
+| Clicks in the drawing | Work | The pictures that click fail when the click does nothing. None failed |
+| The website's fonts | `ui` can't read WOFF2 on Windows. Windows' own DirectWrite unpacks both into plain fonts, 291 and 300 KB | `apptrial fonts`, `IDWriteFactory5::UnpackFontFile` |
+| Right click | Opens "Remove from list" of the right computer | A right click posted to the trial's own window |
+| Scrolling | Works, and the edges fade as on the Mac | The same with the wheel |
+| High DPI | Sharp at 200 % | 960 by 640 points are 1920 by 1280 pixels |
+| A second screen with another scale | Drawn again at the new size, in the right places | Windows' message for 150 % (`WM_DPICHANGED`), sent by the trial. **There is only one screen, so a real move wasn't tried** |
+| The other computer's picture | A child window with our Direct3D 11 swap chain lies below what `ui` draws. The strip, settings and the dimmed picture are over it | Pictures `live`, `live-settings`, `live-dim`. Microsoft describes this order for [`CreateTargetForHwnd`](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositiondevice-createtargetforhwnd) with `topmost` |
+| Who gets the mouse over the picture | `ui`'s window, because the child is disabled | `WindowFromPoint` |
+| Pictures per second | 120 plain ones in 1.1 seconds, 119 taken and 1 busy. With settings open 1.2 seconds | Processor time 0.11 and 0.41 seconds. **The PC was busy with others' work, so these are no measurements of speed** |
+| A thread wakes the window | At 504, 1018, 1529, 2044 and 2558 ms, when woken about every 500 ms | `blood_win_wake_ui` |
+| Focus | The window in front stayed the same | `GetForegroundWindow` before and after |
+
+## What `ui` lacks there
+
+- **WOFF2.** The build unpacks the fonts, and they are installed beside the program.
+- **`watch_fd`.** `WindowBell` rings `ui`'s own event, and the loop looks into the mail after each turn.
+- **A box with a question.** Windows' own `MessageBoxW` does it, as in `win/tray`.
+- **The Mac's three lights in our strip.** The window has Windows' ordinary title bar, and the strip is below it. `State.lights` is false.
+- **After a changed scale `Window.scale` still gave 2.0** while everything was drawn at 1.5. In the trial only the message was made up, so this may be right on a real second
+  screen. Until that is seen, take the scale as pixels inside divided by points.
+
+## Not tried
+
+A visible window, real clicks and keys, coming to the front, full screen, two real screens, a real stream in the child window, and an update while the window is open. `win/app` was
+built on Windows but never started: its list knocks at every computer of the person, and one of them is off limits. Start it only in the test machine, with the stand-in
+for Tailscale.

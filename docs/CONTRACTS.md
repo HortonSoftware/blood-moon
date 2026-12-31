@@ -200,6 +200,8 @@ that to their system. A rule about the list, a setting or a word on the screen b
 - **`bloodmoon.exe` is a program of its own** (`win/app`), beside `bloodmoon-host.exe`. It runs with the person's ordinary rights and asks for no more.
   The service, its worker and the icon load nothing of `ui`. The name comes from `win.door.window_file()`, its two fonts from
   `PLAIN_FONT` and `BOLD_FONT`. They lie beside it.
+- **The fonts** are the website's, unpacked while setup is built. `r7/list` moves `unpack` from `win/apptrial` to `win/pack` (`pack fonts`), gives `win.door.Piece` one entry for
+  the program and one for each font, and adds them to `programs()` in `win/setup/plan.blood`. OpenMono's license goes into the notices.
 - **Never start it with an administrator's rights.** Setup's part that runs as an administrator doesn't start it. The person's part does, after the last page.
   When that part is an administrator's too (`Windows.is_admin()`), it starts nothing and the page has only "Close".
 - **One for each signed-in person's session.** The first one holds `Local\bloodmoon-window` and has a message-only window of the class `BloodMoonWindow`. A second start
@@ -223,6 +225,7 @@ that to their system. A rule about the list, a setting or a word on the screen b
 ### The other computer's picture
 - `ui` draws through DirectComposition, on top of everything in its window. The picture is a **child window of `ui`'s window**, `win.show.Window.inside`, with the
   usual Direct3D 11 swap chain, below the strip. `ui` leaves those places clear, as on the Mac, and draws settings and messages over it.
+- Its place comes from the pixels inside the window: the strip is `STRIP` points high, and one point is pixels divided by points. Don't use `Window.scale` for it.
 - The child is disabled, so all of the mouse goes to `ui`'s window. `win/view` takes it there.
 - `win.view.Viewer` is all that `win/app` knows of it, always on the window's thread: `new`, `set_window`, `begin(session, address)`, `end`, `round(mut state) -> bool`,
   `next_wish() -> Option<Msg>`, `close`. A session's thread gets a `desk.Job` and reports through `desk.Reporter`.
