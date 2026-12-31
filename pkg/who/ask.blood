@@ -1,10 +1,12 @@
-/// What goes between the supervisor and its worker: one address there, one yes or no back, over the worker's standard
-/// input and output. Both messages have one fixed length and one way to be written.
+/// What goes between the supervisor and its worker, over the worker's standard input and output: who may come in, and where
+/// to listen. Questions and answers have one fixed length each and one way to be written.
 namespace bloodmoon.who
 
-/// A family byte (4 or 6) and 16 address bytes. IPv4 uses the first four, and the others are 0.
+/// A family byte (4 or 6) and 16 address bytes. IPv4 uses the first four, and the others are 0. All 0 asks for this
+/// computer's own address.
 pub const QUESTION_LEN: u64 = 17
-/// A verdict byte, the length of the device's ID, and 64 bytes for it, filled up with 0.
+/// A verdict byte, the length of the device's ID, and 64 bytes for it, filled up with 0. Or 7 and this computer's own IPv4
+/// address, or 8 when nobody can say.
 pub const ANSWER_LEN: u64 = 66
 
 /// The other side sent something that isn't one of these messages.
@@ -37,6 +39,25 @@ pub fn read_question(m: [u8]) -> std.sys.IpAddr fails { BadMessage } {
     let octets: [u8; 16] = [0; 16]
     for i in 0..16u64 { octets[i] = m[i + 1] }
     .V6(std.sys.Ipv6Addr.from_octets(octets))
+}
+
+pub fn home_question() -> Vec<u8> { Vec.filled<u8>(QUESTION_LEN, 0) }
+
+pub fn home_answer(a: Option<std.sys.Ipv4Addr>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if a is .Some(ip) {
+        out.push(7)
+        out.push_bytes(ip.octets())
+    } else { out.push(8) }
+    out.resize_u8(ANSWER_LEN, 0)
+    out
+}
+
+pub fn read_home_answer(m: [u8]) -> Option<std.sys.Ipv4Addr> fails { BadMessage } {
+    if m.len() != ANSWER_LEN || !all_zero(m[5..]) { fail BadMessage {} }
+    if m[0] == 7 { return .Some(std.sys.Ipv4Addr.from_octets([m[1], m[2], m[3], m[4]])) }
+    if m[0] != 8 || !all_zero(m[1..]) { fail BadMessage {} }
+    .None
 }
 
 pub fn answer(a: bloodmoon.seams.Admission) -> Vec<u8> {
@@ -86,28 +107,44 @@ priv fn all_zero(bytes: [u8]) -> bool {
     true
 }
 
-/// The worker's `Door`: it asks the supervisor. The worker must write nothing else to its standard output. `admit` waits
-/// for the answer, which takes up to two times `ANSWER_MS`. After any fault it refuses everybody, because question and
-/// answer may no longer belong together.
-pub layer SupervisorDoor: bloodmoon.seams.Door needs { std.sys.Stdio } {
+/// The way to the supervisor.
+pub service Line {
+    /// True after any fault: the supervisor is gone, or stops this worker. The worker should end.
+    fn is_broken() -> bool;
+}
+
+/// The worker's `Door` and `Home`: it asks the supervisor. The worker must write nothing else to its standard output. A
+/// question waits for its answer, which takes up to two times `ANSWER_MS`. After any fault it refuses everybody, because
+/// question and answer may no longer belong together. Only one may be there in a process, and one thread uses it.
+pub layer SupervisorDoor: bloodmoon.seams.Door, Home, Line needs { std.sys.Stdio } {
     let broken: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
     fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
         if std.sync.Shared.with_mutex<bool, bool>(broken, { mut b => b }) { return .Refused(.Unknown) }
-        try { ask_supervisor(caller)? } catch {
+        try { read_answer(ask_supervisor(question(caller))?)? } catch {
             std.sys.IoError { .. } | BadMessage { .. } => {
                 std.sync.Shared.with_mutex<bool, ()>(broken, { mut b => b = true })
                 .Refused(.Unknown)
             }
         }
     }
+    fn address() -> Option<std.sys.Ipv4Addr> {
+        if std.sync.Shared.with_mutex<bool, bool>(broken, { mut b => b }) { return .None }
+        try { read_home_answer(ask_supervisor(home_question())?)? } catch {
+            std.sys.IoError { .. } | BadMessage { .. } => {
+                std.sync.Shared.with_mutex<bool, ()>(broken, { mut b => b = true })
+                Option<std.sys.Ipv4Addr>.None
+            }
+        }
+    }
+    fn is_broken() -> bool { std.sync.Shared.with_mutex<bool, bool>(broken, { mut b => b }) }
 }
 
-priv fn ask_supervisor(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission needs { std.sys.Stdio } fails { std.sys.IoError, BadMessage } {
-    std.sys.Stdio.write_out(question(caller))?
+priv fn ask_supervisor(asked: [u8]) -> Vec<u8> needs { std.sys.Stdio } fails { std.sys.IoError, BadMessage } {
+    std.sys.Stdio.write_out(asked)?
     let got = std.bytes.Bytes.new()
     while got.len() < ANSWER_LEN {
         let missing = ANSWER_LEN - got.len()
         if std.sys.Stdio.read_in_max(mut got, missing)? == 0 { fail BadMessage {} }
     }
-    read_answer(got)?
+    std.bytes.Bytes.into_vec(move got)
 }

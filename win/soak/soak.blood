@@ -1,0 +1,55 @@
+/// soak SECONDS VISIT_SECONDS [RATE]
+///
+/// The host's loop with the real encoder against a viewer in the same process, which stays VISIT_SECONDS and then comes again
+/// as a new one. So capture's textures and the encoder are opened once for each visit.
+/// RATE is the test pictures a second, 60 if it is left out, so that growth for each picture and growth over time can be told
+/// apart.
+namespace bloodmoon.win.soak
+
+layer Slow(now_us: u64, end_us: u64, visit_us: u64, bell: u64): bloodmoon.host.Keeper
+    needs { bloodmoon.sim.NetControl, bloodmoon.seams.PacketClock, bloodmoon.win.capture.Win, std.sys.Stdio } {
+    let far: std.sync.Shared<std.sync.Mutex<bloodmoon.far.Far>> = bloodmoon.far.new_far(now_us, end_us, visit_us, false)
+    fn should_stop() -> bool {
+        // The network in memory never waits, so this does.
+        let _ = bloodmoon.win.capture.Win.wait(bell, 1)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let arrived = bloodmoon.sim.NetControl.take_sent()
+        let out = std.sync.Shared.with_mutex<bloodmoon.far.Far, Vec<Vec<u8>>>(far, { mut f => bloodmoon.far.play(mut f, arrived, now, visit_us, 5) })
+        for p in out { bloodmoon.sim.NetControl.deliver(std.sys.SocketAddr.localhost(5000), p) }
+        if now >= end_us {
+            let line = std.sync.Shared.with_mutex<bloodmoon.far.Far, str>(far, { mut f => "visits ${f.visits}, frames ${f.frames}" })
+            std.sys.Stdio.eprintln(line)
+        }
+        now >= end_us
+    }
+    fn hear(news: bloodmoon.host.News) { if news is .SourceFailed(_) { std.sys.Stdio.eprintln("${news}") } }
+}
+
+priv fn rate(args: Vec<str>) -> u16 {
+    if args.len() < 3 { return 60 }
+    let read: Result<u64, std.Malformed> = try { std.num.parse_u64(args[2]) catch { std.Overflow { .. } => 60, _ => ? } }
+    if read is .Ok(n) { std.num.clamp(n, 1, 500).to_u16() } else { 60 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let fast = rate(std.os.args())
+        provide {
+            std.Unsafe, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries,
+            bloodmoon.win.encode.WinSource(.Alone { picture: .Scroll, rate: fast }), bloodmoon.sim.MemoryNet, bloodmoon.far.NoHands, bloodmoon.far.AnyoneMayEnter,
+            bloodmoon.host.DoorHere
+        } {
+            let args = std.os.args()
+            if args.len() != 2 && args.len() != 3 { return 2 }
+            let seconds = std.num.parse_u64(args[0]) catch { std.Malformed { .. } | std.Overflow { .. } => { return 2 } }
+            let visit = std.num.parse_u64(args[1]) catch { std.Malformed { .. } | std.Overflow { .. } => { return 2 } }
+            let now = bloodmoon.win.capture.now_us()
+            let end_us = now + std.num.clamp(seconds, 1, 7200) * 1_000_000
+            provide { Slow(now, end_us, std.num.max(visit, 1) * 1_000_000, bloodmoon.win.encode.SourceBell.bell()) } {
+                let n = bloodmoon.host.serve(bloodmoon.far.host_settings(), 3, 1000) catch { e => { std.sys.Stdio.eprintln("${e}"); return 1 } }
+                std.sys.Stdio.eprintln("${n} source: ${bloodmoon.win.encode.SourceMeter.counts()} ${bloodmoon.win.encode.SourceMeter.fault()}")
+            }
+            0
+        }
+    }
+}

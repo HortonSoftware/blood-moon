@@ -19,7 +19,7 @@ priv fn at(text: str) -> std.sys.IpAddr fails { std.Malformed } { std.sys.IpAddr
 
 priv fn ask(status: str, whois: str, caller: str) -> bloodmoon.seams.Admission fails { std.Malformed } {
     let ip = at(caller)?
-    provide { Pretend(status.clone(), whois.clone()), TailscaleDoor(["nLostCNTRL"]) } { bloodmoon.seams.Door.admit(ip) }
+    provide { Pretend(status.clone(), whois.clone()), FixedBlocks(["nLostCNTRL"]), TailscaleDoor } { bloodmoon.seams.Door.admit(ip) }
 }
 
 /// The laptop asks, with one change to what Tailscale says about it.
@@ -107,4 +107,39 @@ test "the head of a reply is checked" {
     assert ask(ok(ME), good.replace("Length: ", "Length: x"), "100.64.0.2")? == .Refused(.Unknown)
     assert ask(ok(ME), good.replace("Content-Length: ${LAPTOP.len()}", "transfer-encoding: chunked"), "100.64.0.2")? == .Refused(.Unknown)
     assert ask(ok(ME), good.replace("HTTP/1.1 200", "HTTP/2 200"), "100.64.0.2")? == .Refused(.Unknown)
+}
+
+test "the file of blocked devices counts from the next question on" {
+    let ip = at("100.64.0.2")?
+    let yes: bloodmoon.seams.Admission = .Allowed { device: "nLaptopCNTRL" }
+    provide { std.sys.MemFs, Pretend(ok(ME), ok(LAPTOP)), BlockFile("/blocked.txt"), TailscaleDoor } {
+        assert bloodmoon.seams.Door.admit(ip) == yes
+        assert set_blocked("/blocked.txt", "nLaptopCNTRL", true)?
+        assert bloodmoon.seams.Door.admit(ip) == .Refused(.Blocked)
+        assert !set_blocked("/blocked.txt", "nLaptopCNTRL", true)?
+        assert set_blocked("/blocked.txt", "nOtherCNTRL", true)?
+        assert set_blocked("/blocked.txt", "nLaptopCNTRL", false)?
+        assert bloodmoon.seams.Door.admit(ip) == yes
+        assert read_blocks("/blocked.txt") == .Some(["nOtherCNTRL"])
+        assert (try set_blocked("/blocked.txt", "two words", true)) == .Err(.NotAnId)
+    }
+}
+
+test "a list that can't be understood lets nobody in, and isn't overwritten" {
+    assert parse_blocks(std.bytes.of_str("nLostCNTRL\r\n\r\nnOtherCNTRL")) == .Some(["nLostCNTRL", "nOtherCNTRL"])
+    for bad in ["n Lost", "a".repeat(65), "a\n".repeat(1001)] { assert parse_blocks(std.bytes.of_str(bad)) is .None }
+    let ip = at("100.64.0.2")?
+    provide { std.sys.MemFs, Pretend(ok(ME), ok(LAPTOP)), BlockFile("/blocked.txt"), TailscaleDoor } {
+        std.sys.Fs.write("/blocked.txt", [255u8, 254])?
+        assert bloodmoon.seams.Door.admit(ip) == .Refused(.Unknown)
+        assert (try set_blocked("/blocked.txt", "nLaptopCNTRL", true)) == .Err(.BadList)
+        assert std.sys.Fs.read("/blocked.txt")? == [255u8, 254]
+    }
+}
+
+test "the first IPv4 address is home" {
+    provide { Pretend(ok(ME.replace("[\"100.64.0.1\",", "[\"fd7a:115c:a1e0::9\",\"100.64.0.1\",")), ""), TailscaleHome } {
+        assert Home.address() == .Some(std.sys.Ipv4Addr.from_octets([100, 64, 0, 1]))
+    }
+    provide { Pretend("", ""), TailscaleHome } { assert Home.address() is .None }
 }

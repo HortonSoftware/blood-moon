@@ -7,11 +7,11 @@ Package {
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
         Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.keys" }, Dep { name: "bloodmoon.meter" }, Dep { name: "bloodmoon.host" },
         Dep { name: "bloodmoon.sim" },
-        Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
+        Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true }, Dep { name: "bloodmoon.win.door", allow_ffi: true },
         Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.encode", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["bloodmoon_win_door_thread", "timeBeginPeriod"]
+        symbols: ["timeBeginPeriod"]
         // No console window.
         windows: Link { libs: ["winmm"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }

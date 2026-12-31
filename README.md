@@ -5,6 +5,7 @@ One app that shows and controls your own computers from each other, written in [
 - The design: `DESIGN.md` in the folder of the study, `STUDY` in `local.env`. It is not in this repo
 - Where it stands: [PLAN.md](PLAN.md). Measurements: [docs/proofs](docs/proofs)
 - What the parts agree on: [docs/CONTRACTS.md](docs/CONTRACTS.md)
+- Install, block a device, run for long: [docs/RUNNING.md](docs/RUNNING.md)
 - Compiler and tools: [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md)
 - The website: [website](website), a workspace of its own
 
@@ -71,6 +72,10 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows | missing |
 | `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
 | `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
+| `win/host` | `bloodmoon.win.host` | The host as it is installed: supervisor and worker | done, without input |
+| `win/door` | `bloodmoon.win.door` | The thread that asks who is calling | done |
+| `win/setup` | `bloodmoon.win.setup` | Install, remove, block a device | never run for real |
+| `apps/soak`, `win/soak`, `apps/far` | `bloodmoon.*soak`, `bloodmoon.far` | Loops that look for growing memory | done |
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
 | `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |

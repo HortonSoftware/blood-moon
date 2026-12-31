@@ -47,6 +47,13 @@ priv struct PictureIn {
     /// Something was given up and nothing came after it yet.
     need: bool = false,
     refresh_us: u64 = 0,
+    /// When it was asked for last.
+    refreshed_us: u64 = 0,
+    /// The last complete picture that the sink got, and whether it couldn't decode it.
+    complete: u32 = 0,
+    dud: bool = false,
+    /// How many of them in a row it couldn't decode.
+    duds: u64 = 0,
     /// Announced streams that no frame has used yet.
     streams: Vec<bloodmoon.wire.StreamConfig>,
     config: u16 = 0,
@@ -64,6 +71,8 @@ priv fn pin_restart(mut p: PictureIn) {
     p.handed = []
     p.need = false
     p.lost = std.num.max(p.lost, p.newest)
+    p.dud = false
+    p.duds = 0
 }
 
 priv fn is_whole(o: Open) -> bool { o.known && o.left == 0 }
@@ -239,6 +248,10 @@ priv fn expires(o: Open, t: Timing) -> u64 {
 /// The sink couldn't decode a frame it got, and can only go on from `last_good` or an older one.
 priv fn pin_broken(mut p: PictureIn, frame: u32, last_good: u32) {
     if !p.handed.contains(frame) { return }
+    if frame == p.complete && !p.dud {
+        p.dud = true
+        p.duds += 1
+    }
     p.handed.retain { n => n < frame && n <= last_good }
     p.lost = std.num.max(p.lost, p.newest)
     p.need = true
@@ -270,7 +283,12 @@ priv fn pin_ready(mut p: PictureIn) -> Option<(Option<bloodmoon.wire.StreamConfi
     }
     p.newest = frame.frame
     p.need = false
-    if frame.base == 0 { p.handed = [] }
+    if frame.base == 0 {
+        p.handed = []
+        if !p.dud { p.duds = 0 }
+        p.dud = false
+        p.complete = frame.frame
+    }
     if p.handed.len() >= HANDED { p.handed.drop_front(1) }
     p.handed.push(frame.frame)
     let newest = p.newest
@@ -339,8 +357,15 @@ priv fn gaps(have: Vec<bool>, end: u64) -> Vec<bloodmoon.wire.Parts> {
 /// Whether to ask the host for a frame that builds on something we have.
 priv fn wants_refresh(p: PictureIn) -> bool { p.need && p.open.is_empty() }
 
+/// When to ask for it. A complete picture is large, so one that can't be decoded isn't asked for again and again.
+priv fn refresh_at(p: PictureIn) -> u64 {
+    if !p.dud || p.duds < 2 { return p.refresh_us }
+    std.num.max(p.refresh_us, p.refreshed_us + std.num.min(500_000u64 << std.num.min(p.duds - 2, 5), 10_000_000))
+}
+
 priv fn pin_refresh(mut p: PictureIn, t: Timing, now_us: u64) -> Option<bloodmoon.wire.Refresh> {
-    if !wants_refresh(p) || now_us < p.refresh_us { return .None }
+    if !wants_refresh(p) || now_us < refresh_at(p) { return .None }
+    p.refreshed_us = now_us
     p.refresh_us = now_us + std.num.clamp(time_rtt(t) + 4 * t.var_us + 20_000, 50_000, 500_000)
     let last_good = if p.handed.is_empty() { 0u32 } else { p.handed[p.handed.len() - 1] }
     .Some(bloodmoon.wire.Refresh { lost: std.num.max(p.lost, last_good + 1), last_good })
@@ -353,5 +378,5 @@ priv fn pin_wake(p: PictureIn, t: Timing) -> u64 {
         if is_whole(o) { continue }
         at = std.num.min(at, std.num.min(o.ask_us, expires(o, t)))
     }
-    if wants_refresh(p) { std.num.min(at, p.refresh_us) } else { at }
+    if wants_refresh(p) { std.num.min(at, refresh_at(p)) } else { at }
 }

@@ -83,7 +83,8 @@ priv fn capture_thread(r: Room, at: u64) needs { Native, std.Unsafe } {
 
 /// One round. It returns when told to stop, and fails when the screen or the encoder is gone.
 priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
-    let desktop = bloodmoon.win.capture.Desktop.open()?
+    let content = r.with<Content>() { mut d => Content.from_desk(d) }
+    let desktop = if content is .Alone { .. } { bloodmoon.win.capture.Desktop.without_screen()? } else { bloodmoon.win.capture.Desktop.open()? }
     defer desktop.close()
     let plan = memory(std.mem.size_of<Round>())?
     defer bloodmoon.win.capture.give_back(plan)
@@ -91,15 +92,14 @@ priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe }
         room: at, device: desktop.encoder_device, width: desktop.size.width, height: desktop.size.height, rate: desktop.rate.to_u32(),
         unused: 0, slots: [bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT],
     }
-    let content = r.with<Content>() { mut d =>
+    r.with<()>() { mut d =>
         d.over = 0
         d.waiting = 0
         d.used = [0, 0, 0, 0]
         d.renew = 1
         d.counts.opened += 1
-        Content.from_desk(d)
     }
-    if content is .Test { rate, .. } && rate != 0 { round.rate = rate.to_u32() }
+    if content is .Test { rate, .. } | .Alone { rate, .. } && rate != 0 { round.rate = rate.to_u32() }
     let write = std.ffi.MutPtr.from_raw<Round>(plan)
     write.write(round)
     defer release_all(plan)
@@ -109,14 +109,14 @@ priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe }
     }
     let painter = match content {
         .Desktop => Option<bloodmoon.win.capture.Painter>.None
-        .Test { picture, .. } | .Over { picture } => Option.Some(bloodmoon.win.capture.Painter.open(desktop, picture)?)
+        .Test { picture, .. } | .Alone { picture, .. } | .Over { picture } => Option.Some(bloodmoon.win.capture.Painter.open(desktop, picture)?)
     }
     defer close_painter(painter)
 
     let encoder = start_thread(Entries.encode(), plan)
     if encoder == 0 { fail bloodmoon.win.capture.Fault { step: .Thread, code: 0 } }
     defer end_encoder(r, encoder)
-    if content is .Test { rate, .. } { paint(r, desktop, painter, round, rate)? } else { watch(r, desktop, painter, round, mut images)? }
+    if content is .Test { rate, .. } | .Alone { rate, .. } { paint(r, desktop, painter, round, rate)? } else { watch(r, desktop, painter, round, mut images)? }
     let (step, code) = r.with<(bloodmoon.win.capture.Step, i64)>() { mut d => (d.step, d.code) }
     let stopped = r.with<bool>() { mut d => d.stop != 0 }
     if !stopped { fail bloodmoon.win.capture.Fault { step, code } }

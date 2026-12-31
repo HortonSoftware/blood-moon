@@ -1,0 +1,56 @@
+/// Notices when Windows takes an address away, for example while Tailscale restarts. A socket at that address doesn't say so:
+/// it only hears nothing any more.
+namespace bloodmoon.win.net
+
+pub service Addresses {
+    /// True once after any IPv4 address of this computer came or went. A socket may be deaf then even if its address is there
+    /// again, so open a new one.
+    fn changed() -> bool;
+    /// Whether a socket could be opened at `ip` now.
+    fn is_ours(ip: std.sys.Ipv4Addr) -> bool;
+}
+
+pub layer AddressWatch: Addresses needs { Sock, bloodmoon.win.capture.Win } fails { NoSocket } {
+    let event: u64 = new_event()
+    defer close_handle(event)
+    let socket: u64 = watcher(event)?
+    defer shut(socket)
+    fn changed() -> bool {
+        if bloodmoon.win.capture.Win.wait(event, 0) != 0 { return false }
+        let _ = listen_for_changes(socket)
+        true
+    }
+    fn is_ours(ip: std.sys.Ipv4Addr) -> bool { can_bind(ip) }
+}
+
+/// WSAEWOULDBLOCK, which here means "you will be told".
+priv const TOLD_LATER: i32 = 10035
+
+/// Asks for one message about the next change (SIO_ADDRESS_LIST_CHANGE).
+priv fn listen_for_changes(s: u64) -> i32 needs { Sock } {
+    let done: u32 = 0
+    if Sock.ioctl(s, 0x2800_0017, [0u8, 0, 0, 0], 0, 0, 0, mut done, 0, 0) == 0 { 0 } else { Sock.last_error() }
+}
+
+priv fn watcher(event: u64) -> u64 needs { Sock } fails { NoSocket } {
+    let data = Vec.filled<u8>(512, 0)
+    let started = Sock.startup(0x0202, mut data)
+    if started != 0 { fail NoSocket { code: started } }
+    let s = Sock.socket(2, 2, 17, 0, 0, 0x81)
+    if s == NO_SOCKET { fail NoSocket { code: Sock.last_error() } }
+    errdefer shut(s)
+    // FD_ADDRESS_LIST_CHANGE. This also makes the socket one that never waits.
+    if Sock.select(s, event, 512) != 0 { fail NoSocket { code: Sock.last_error() } }
+    let code = listen_for_changes(s)
+    if code != TOLD_LATER { fail NoSocket { code } }
+    s
+}
+
+/// Tries it with a socket at any free port, which is closed at once.
+priv fn can_bind(ip: std.sys.Ipv4Addr) -> bool needs { Sock } {
+    let .Some(address) = address_bytes(std.sys.SocketAddr.v4(ip, 0)) else { return false }
+    let s = Sock.socket(2, 2, 17, 0, 0, 0x81)
+    if s == NO_SOCKET { return false }
+    defer shut(s)
+    Sock.bind(s, address, ADDRESS_LEN) == 0
+}

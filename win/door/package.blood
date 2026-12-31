@@ -1,0 +1,10 @@
+/// Windows: the thread that asks who is calling and where to listen, and what the host and its setup program
+/// share: the folder with what the host remembers, and the way to tell it to stop.
+Package {
+    name: "bloodmoon.win.door"
+    deps: [
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["CreateEventA", "GetLastError", "bloodmoon_win_door_thread"] }
+}

@@ -1,0 +1,115 @@
+/// What installing and removing do, as lists that can be read and tested before anything happens. This file changes nothing.
+namespace bloodmoon.win.setup
+
+/// One thing to do.
+@derive(Eq, Show)
+pub enum Step {
+    MakeFolder(str),
+    Copy { from: str, to: str },
+    Write { path: str, text: str },
+    /// Deletes one file. One that isn't there is fine.
+    Remove(str),
+    /// Deletes a folder if nothing is left in it.
+    RemoveFolder(str),
+    /// Runs a program of Windows' own. With `may_fail` its answer doesn't count, because there may be nothing to remove.
+    Run { program: str, args: Vec<str>, may_fail: bool },
+    /// Tells a running host to stop, and waits until it has.
+    StopHost,
+}
+
+pub struct Places {
+    /// Where the setup program and the files beside it are now.
+    pub from: str,
+    /// Our folder under Program Files.
+    pub to: str,
+    /// Windows' own folder of programs.
+    pub system: str,
+    /// Whose screen it is, as COMPUTER\NAME.
+    pub person: str,
+}
+
+pub fn host_file() -> str { "${bloodmoon.product.SLUG}-host.exe" }
+pub fn setup_file() -> str { "${bloodmoon.product.SLUG}-setup.exe" }
+/// The name of the firewall rule and of the task.
+pub fn rule_name() -> str { "${bloodmoon.product.NAME} host" }
+
+/// What is copied. The notices of others' code have to go along.
+priv fn files() -> Vec<str> { [host_file(), setup_file(), "THIRD-PARTY-NOTICES.md"] }
+
+/// Tailscale's IPv4 addresses. The host listens at one of them only; the rule says it once more.
+pub const TAILSCALE_RANGE: str = "100.64.0.0/10"
+
+/// In this order, so that the port is never open for a program that isn't ours, and nothing starts before it is all there.
+pub fn install_steps(p: Places) -> Vec<Step> {
+    let steps: Vec<Step> = [.StopHost, .MakeFolder(p.to.clone())]
+    for f in files() { steps.push(.Copy { from: "${p.from}\\${f}", to: "${p.to}\\${f}" }) }
+    steps.push(remove_rule(p))
+    steps.push(.Run { program: "${p.system}\\netsh.exe", may_fail: false, args: [
+        "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${p.to}\\${host_file()}",
+        "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
+        "edge=no", "enable=yes",
+    ] })
+    let task = "${p.to}\\task.xml"
+    steps.push(.Write { path: task.clone(), text: task_text(p) })
+    steps.push(.Run { program: "${p.system}\\schtasks.exe", args: ["/create", "/tn", rule_name(), "/xml", task.clone(), "/f"], may_fail: false })
+    steps.push(.Remove(task.clone()))
+    steps.push(.Run { program: "${p.system}\\schtasks.exe", args: ["/run", "/tn", rule_name()], may_fail: false })
+    steps
+}
+
+/// The list of blocked devices and the log stay, so that installing again doesn't let a lost phone in.
+pub fn remove_steps(p: Places) -> Vec<Step> {
+    let steps: Vec<Step> = [
+        // First the task, or it would start the host again.
+        .Run { program: "${p.system}\\schtasks.exe", args: ["/delete", "/tn", rule_name(), "/f"], may_fail: true },
+        .StopHost,
+        remove_rule(p),
+    ]
+    for f in files() { steps.push(.Remove("${p.to}\\${f}")) }
+    steps.push(.Remove("${p.to}\\task.xml"))
+    steps.push(.RemoveFolder(p.to.clone()))
+    steps
+}
+
+priv fn remove_rule(p: Places) -> Step {
+    .Run { program: "${p.system}\\netsh.exe", args: ["advfirewall", "firewall", "delete", "rule", "name=${rule_name()}"], may_fail: true }
+}
+
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// The task: it starts the host when the person signs in, with the person's ordinary rights and in their session, because
+/// only there is a screen. Without a time limit, which would otherwise be three days.
+pub fn task_text(p: Places) -> str {
+    let who = escaped(p.person)
+    let program = escaped("${p.to}\\${host_file()}")
+    let folder = escaped(p.to)
+    r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>@WHO@</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Person"><UserId>@WHO@</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Person"><Exec><Command>@PROGRAM@</Command><WorkingDirectory>@FOLDER@</WorkingDirectory></Exec></Actions>
+</Task>
+"#.replace("@WHO@", who).replace("@PROGRAM@", program).replace("@FOLDER@", folder)
+}
+
+/// The step as a line to read.
+pub fn describe(s: Step) -> str {
+    match s {
+        .MakeFolder(p) => "make the folder ${p}"
+        .Copy { from, to } => "copy ${from} to ${to}"
+        .Write { path, .. } => "write ${path}"
+        .Remove(p) => "delete ${p}"
+        .RemoveFolder(p) => "delete the folder ${p} if it is empty"
+        .Run { program, args, .. } => "run ${program} ${std.text.join(args, " ")}"
+        .StopHost => "tell a running host to stop"
+    }
+}

@@ -57,3 +57,13 @@ test "a packet that can't be addressed is lost, and the socket goes on" {
         }
     }
 }
+
+@target(os: "windows")
+test "an address that isn't this computer's is noticed, and nothing is reported without a change" {
+    provide { std.sys.Host, Sock, bloodmoon.win.capture.Win, AddressWatch } {
+        assert Addresses.is_ours(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))
+        // From the range for examples, which nobody has.
+        assert !Addresses.is_ours(std.sys.Ipv4Addr.from_octets([192, 0, 2, 1]))
+        assert !Addresses.changed()
+    }
+}

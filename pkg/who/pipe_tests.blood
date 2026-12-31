@@ -53,7 +53,7 @@ test "no pipe means no answer, at once" {
         assert (try ask_pipe("\\\\.\\pipe\\bloodmoon-who-test-nobody", "/x")) == .Err(.Missing)
         assert Win.ticks() - began < 200
     }
-    provide { Win, PipeApi("\\\\.\\pipe\\bloodmoon-who-test-nobody"), TailscaleDoor([]) } {
+    provide { Win, PipeApi("\\\\.\\pipe\\bloodmoon-who-test-nobody"), FixedBlocks([]), TailscaleDoor } {
         assert bloodmoon.seams.Door.admit(std.sys.IpAddr.parse("100.64.0.2")?) == .Refused(.Unknown)
     }
 }

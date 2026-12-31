@@ -30,6 +30,7 @@ priv struct Log {
     joined: u64 = 0,
     resumed: u64 = 0,
     turned_away: Vec<str>,
+    sent_away: u64 = 0,
     not_sent: u64 = 0,
     failures: Vec<str>,
     frames: u64 = 0,
@@ -85,6 +86,7 @@ priv fn note(mut l: Log, news: bloodmoon.host.News, again: bool, now: u64) {
         .TurnedAway(why) => if l.turned_away.len() < 100 { l.turned_away.push("${why}") }
         .SourceFailed(e) => if l.failures.len() < 20 { l.failures.push("${e}") }
         .NotSent(_) => l.not_sent += 1
+        .SentAway | .Unsure => l.sent_away += 1
         .Frame { frame, base, len, shown_us, encoded_us, at_us } => {
             l.frames += 1
             l.bytes += len
@@ -105,7 +107,7 @@ priv fn note(mut l: Log, news: bloodmoon.host.News, again: bool, now: u64) {
 }
 
 priv fn tell(l: Log) -> str {
-    let out = "viewers let in ${l.joined}, came back ${l.resumed}, turned away ${l.turned_away.len()} ${std.text.join(l.turned_away, " ")}\n"
+    let out = "viewers let in ${l.joined}, came back ${l.resumed}, sent away ${l.sent_away}, turned away ${l.turned_away.len()} ${std.text.join(l.turned_away, " ")}\n"
     out.push("frames ${l.frames}: complete ${l.complete}, the same picture again ${l.repeated}; megabytes ${bloodmoon.meter.hundredths(l.bytes / 10_000)}\n")
     out.push(l.encode.line("new picture, shown -> encoded"))
     out.push(l.complete_encode.line("complete picture, shown -> encoded"))
@@ -160,6 +162,9 @@ priv fn take_input(mut n: Noted, e: bloodmoon.wire.InputEvent) {
     }
 }
 
+@target(os: "windows")
+pub extern service Clocks { fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod"; }
+
 @derive(Copy)
 priv enum Bad { NoAddress, Net(bloodmoon.seams.NetError), NoRandom }
 
@@ -195,24 +200,27 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.Unsafe } {
         let args = std.os.args()
         let .Some(o) = order(args) else { return 2 }
+        // A device that was blocked for the real host is blocked here too.
+        let .Some(folder) = bloodmoon.win.door.data_folder() else { return 2 }
+        let door: bloodmoon.win.door.Through = .Tailscale { blocks: bloodmoon.win.door.blocks_file(folder) }
         let text = provide {
-            bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, Entry, bloodmoon.who.Win,
+            bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, Clocks, bloodmoon.win.door.Entry, bloodmoon.who.Win,
             bloodmoon.win.net.Sock, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
         } {
             try {
-                let _ = Entry.exact_timers(1)
+                let _ = Clocks.exact_timers(1)
                 let at = listen_at()?
                 let end_us = bloodmoon.win.capture.now_us() + o.seconds * 1_000_000
                 match o.content {
                     .Some(content) => provide { bloodmoon.win.encode.WinSource(content) } {
                         let bell = bloodmoon.win.encode.SourceBell.bell()
-                        provide { bloodmoon.win.net.WinNet(at, bell), DoorThread(bell), RealRepeats, Limits(end_us), NoHands } {
+                        provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, Limits(end_us), NoHands } {
                             let text = run(o, 100_000)?
                             text.push("source: ${bloodmoon.win.encode.SourceMeter.counts()} ${bloodmoon.win.encode.SourceMeter.fault()}\n")
                             text
                         }
                     }
-                    .None => provide { bloodmoon.sim.SimSource, bloodmoon.win.net.WinNet(at, 0), DoorThread(0), NoRepeats, Limits(end_us), NoHands } { run(o, 1000)? }
+                    .None => provide { bloodmoon.sim.SimSource, bloodmoon.win.net.WinNet(at, 0), bloodmoon.win.door.DoorThread(0, door), NoRepeats, Limits(end_us), NoHands } { run(o, 1000)? }
                 }
             } catch {
                 bloodmoon.win.net.NoSocket { code } => "FAILED: no socket, Windows says ${code}\n"

@@ -1,4 +1,4 @@
-namespace bloodmoon.win.share
+namespace bloodmoon.win.door
 
 test "an address that waits already isn't asked about twice" {
     let empty: Vec<std.sys.IpAddr> = []

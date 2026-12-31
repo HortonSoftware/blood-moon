@@ -7,6 +7,8 @@ pub enum Content {
     Desktop,
     /// Test pictures at a fixed number a second, or as many as can be encoded with 0. The screen isn't read.
     Test { picture: bloodmoon.win.capture.TestPicture, rate: u16 },
+    /// The same without any screen, always 3840x2160.
+    Alone { picture: bloodmoon.win.capture.TestPicture, rate: u16 },
     /// Whenever the screen changes, a test picture instead of what it shows.
     Over { picture: bloodmoon.win.capture.TestPicture },
 }
@@ -16,12 +18,14 @@ pub fn Content.numbers(c: Content) -> (u32, u32) {
         .Desktop => (0, 0)
         .Test { picture, rate } => (1 + picture_number(picture), rate.to_u32())
         .Over { picture } => (11 + picture_number(picture), 0)
+        .Alone { picture, rate } => (21 + picture_number(picture), rate.to_u32())
     }
 }
 priv fn picture_number(p: bloodmoon.win.capture.TestPicture) -> u32 { match p { .Shuffle => 0, .Scroll => 1, .Card => 2 } }
 priv fn picture_from(n: u32) -> bloodmoon.win.capture.TestPicture { match n { 0 => .Shuffle, 1 => .Scroll, _ => .Card } }
 pub fn Content.from_desk(d: Desk) -> Content {
     if d.content == 0 { return .Desktop }
+    if d.content > 20 { return .Alone { picture: picture_from(d.content - 21), rate: d.test_rate.to_u16() } }
     if d.content > 10 { .Over { picture: picture_from(d.content - 11) } } else { .Test { picture: picture_from(d.content - 1), rate: d.test_rate.to_u16() } }
 }
 

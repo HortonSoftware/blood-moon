@@ -43,6 +43,9 @@ way to write each message, and a test holds the parser to that with random and d
 3. The host answers `Welcome`, with a random session number in the header, or `Refused` with the reason.
 4. The host sends `Control.Stream`, then a complete picture.
 
+While the session is open, the host asks `Door` again every 2 seconds. A clear no ends it with `Bye(Blocked)`; no answer for
+10 seconds ends it in silence. Once the host is told to close, it lets nobody in.
+
 After a lost connection the viewer sends `Hello` with `resume` set to the old session number. The host checks `Door` again,
 and also that it is the same device. If `Welcome.resumed` is false, everything starts from the beginning. If it is true,
 packet, item and frame numbers go on. The address may have changed.
@@ -93,14 +96,21 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 | `ViewerSink` | `mac.show`, `win.show` | `view` | `bloodmoon.sim.SimSink` |
 | `ViewerInput` | `mac.input`, later Windows | `view` | write one that plays a list |
 | `Door` | `who` | whoever answers a `Doorman` | write one that says yes or no |
-| `Doorman` | the host's program | `host` | `bloodmoon.host.DoorHere`, which asks `Door` at once |
+| `Doorman` | `win.door` on a thread of its own | `host` | `bloodmoon.host.DoorHere`, which asks `Door` at once |
 
 - `PacketClock` and `PacketNet` are `shareable`, so threads may use them. The others belong to one thread.
 - `session` is plain state: hand it the time and the packets. It needs none of these services, and `bloodmoon.sim.Link` is the bad
   network for its tests: delay, unevenness, loss, copies and a narrow place, all repeatable from a seed.
 - `HostSource.next` and `PacketNet.receive` may wait. Nothing else may.
 - `Door.admit` can take about two seconds, so the session asks through `Doorman`.
-- A worker under `bloodmoon.who.supervise` must write nothing to its standard output: that is the pipe to the supervisor.
+- `TailscaleDoor` needs `bloodmoon.who.Blocks`, the list of blocked devices, and reads it for every question. A list that can't be
+  read refuses everybody.
+- `bloodmoon.host.Keeper.has_address` is asked once a second. When it says no, the loop fails with `AddressGone`. Then open a new
+  socket and call `serve_with` again with the same `Host`: the viewer goes on in its session.
+- A viewer whose sink can't open a stream calls `Viewer.cannot_decode`, which says hello again without that codec.
+- A worker under `bloodmoon.who.supervise` must write nothing to its standard output: that is the pipe to the supervisor. It has to
+  ask something at least every `silent_ms`, or it counts as hanging. `Home.address`, where to listen, serves as that. When its
+  standard input closes, `Line.is_broken` turns true and it has 5 seconds to say goodbye.
 - `SinkEvent.Broken.last_good` says what the decoder can still build on. VideoToolbox refuses everything after damage until a
   complete picture, and then it is 0.
 - Pointer images keep their number for as long as the host runs, also across `HostSource.start`. A sink keeps at least 256, as many

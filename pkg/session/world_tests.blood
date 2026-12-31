@@ -50,6 +50,8 @@ priv struct World {
     host_asleep: bool,
     /// Devices that `Door` lets in.
     allowed: Vec<str>,
+    /// Addresses that it refuses clearly.
+    blocked: Vec<std.sys.SocketAddr>,
     asked: u64,
     /// What the host's hands did.
     held: bloodmoon.keys.Held,
@@ -85,6 +87,7 @@ priv fn world(seed: u64) -> World {
         seats: [],
         host_asleep: false,
         allowed: ["mac", "phone"],
+        blocked: [],
         asked: 0,
         held: bloodmoon.keys.Held.new(),
         applied: [],
@@ -154,9 +157,11 @@ priv fn give_frame(mut w: World) {
 priv fn host_event(mut w: World, e: HostEvent) {
     match e {
         .Ask { caller } => {
-            w.asked += 1
+            // Not the regular question about the one who is in.
+            if !(w.host.guest.state == .Here && w.host.guest.to == caller) { w.asked += 1 }
             let answer: bloodmoon.seams.Admission = .Refused(.Unknown)
-            for s in w.seats { if s.address == caller && w.allowed.contains(s.device) { answer = .Allowed { device: s.device.clone() } } }
+            if w.blocked.contains(caller) { answer = .Refused(.Blocked) }
+            for s in w.seats { if !w.blocked.contains(caller) && s.address == caller && w.allowed.contains(s.device) { answer = .Allowed { device: s.device.clone() } } }
             w.host.answer(caller, answer, w.now + AHEAD_US)
         }
         .Start(wanted) => {

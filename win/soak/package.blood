@@ -1,0 +1,11 @@
+/// The same as `bloodmoon.soak` with the real encoder and this computer's clock. Test pictures are drawn on the card, so no
+/// screen is read. Not part of the product.
+Package {
+    name: "bloodmoon.win.soak"
+    entry: "bloodmoon.win.soak.main"
+    deps: [
+        Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.sim" }, Dep { name: "bloodmoon.far" }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.win.encode", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: [] }
+}

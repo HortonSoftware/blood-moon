@@ -25,10 +25,27 @@ pub service LocalApi {
 /// Who this computer is, from `status`.
 priv struct Me { device: str, user: u64, addresses: Vec<std.sys.IpAddr> }
 
-/// Who may come in, by asking Tailscale each time. `blocked` holds the stable IDs of devices that the person blocked.
-/// Nothing is remembered between calls, so a removed device is refused the next time it is asked about.
-pub layer TailscaleDoor(move blocked: Vec<str>): bloodmoon.seams.Door needs { LocalApi } {
-    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission { decide(caller, blocked) }
+/// Who may come in, by asking Tailscale and reading the list of blocked devices each time.
+/// Nothing is remembered between calls, so a removed or blocked device is refused the next time it is asked about.
+pub layer TailscaleDoor: bloodmoon.seams.Door needs { LocalApi, Blocks } {
+    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
+        let .Some(blocked) = Blocks.blocked() else { return .Refused(.Unknown) }
+        decide(caller, blocked)
+    }
+}
+
+/// Where a host listens.
+pub service Home {
+    /// This computer's own IPv4 address in Tailscale. `.None` while nobody can say.
+    fn address() -> Option<std.sys.Ipv4Addr>;
+}
+
+/// By asking Tailscale.
+pub layer TailscaleHome: Home needs { LocalApi } {
+    fn address() -> Option<std.sys.Ipv4Addr> {
+        for ip in own_addresses()? { if ip is .V4(a) { return .Some(a) } }
+        .None
+    }
 }
 
 fn decide(caller: std.sys.IpAddr, blocked: Vec<str>) -> bloodmoon.seams.Admission needs { LocalApi } {
