@@ -1,0 +1,230 @@
+/// The process on the screen: it follows the desktop that gets the keys, takes pictures of it, and presses what a file says.
+namespace bloodmoon.win.lockproof
+
+/// Desktop Duplication and the texture that the processor may read.
+@derive(Copy)
+struct Eye { device: u64, context: u64, duplication: u64, copy: u64, width: u32, height: u32 }
+
+priv const TIMEOUT: u32 = 0x887a0027
+
+fn guid(low: u64, high: u64) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(16)
+    bloodmoon.win.capture.put_guid(at, bloodmoon.win.capture.Guid { low, high })
+    at
+}
+fn hex(n: i32) -> str {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let out = "0x"
+    for i in 0..8u8 { out = "${out}${digits[(n.to_u32().to_u64() >> (28 - i * 4)) & 15]}" }
+    out
+}
+
+/// Tries each card and each screen, and says what each answered.
+fn open_eye(log: str) -> Option<Eye> needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let out = bloodmoon.win.capture.block(512)
+    let make: Result<u64, bloodmoon.win.capture.Fault> = try bloodmoon.win.capture.address(c"dxgi.dll", c"CreateDXGIFactory1")
+    let create: Result<u64, bloodmoon.win.capture.Fault> = try bloodmoon.win.capture.address(c"d3d11.dll", c"D3D11CreateDevice")
+    let .Ok(m) = make else { return .None }
+    let .Ok(c) = create else { return .None }
+    if bloodmoon.win.capture.Call.c2(m, guid(0x4dbaf26f770aae78, 0x87b3d1833c2529a8), out) != 0 { return .None }
+    let factory = bloodmoon.win.capture.get64(out)
+    defer bloodmoon.win.capture.release(factory)
+    for i in 0..4u64 {
+        if bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(factory, 12), factory, i, out) != 0 { break }
+        let adapter = bloodmoon.win.capture.get64(out)
+        defer bloodmoon.win.capture.release(adapter)
+        let _ = bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.method(adapter, 10), adapter, out + 16)
+        let name = "${narrow(out + 16)} (vendor ${bloodmoon.win.capture.get32(out + 16 + 256)})"
+        if bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(adapter, 7), adapter, 0, out) != 0 { note(log, "  ${name}: no screen"); continue }
+        let output = bloodmoon.win.capture.get64(out)
+        defer bloodmoon.win.capture.release(output)
+        if bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(output, 0), output, guid(0x4b83939b00cddea8, 0xcc66662285a640a3), out) != 0 { continue }
+        let output1 = bloodmoon.win.capture.get64(out)
+        defer bloodmoon.win.capture.release(output1)
+        let made = bloodmoon.win.capture.Call.c10(c, adapter, 0, 0, 0x20, 0, 0, 7, out, 0, out + 8)
+        if made != 0 { note(log, "  ${name}: no device, ${hex(made)}"); continue }
+        let device = bloodmoon.win.capture.get64(out)
+        let context = bloodmoon.win.capture.get64(out + 8)
+        let code = bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(output1, 22), output1, device, out)
+        if code != 0 {
+            note(log, "  ${name}: no duplication, ${hex(code)}")
+            bloodmoon.win.capture.release(context)
+            bloodmoon.win.capture.release(device)
+            continue
+        }
+        let duplication = bloodmoon.win.capture.get64(out)
+        let _ = bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.method(duplication, 7), duplication, out)
+        let width = bloodmoon.win.capture.get32(out)
+        let height = bloodmoon.win.capture.get32(out + 4)
+        note(log, "  ${name}: ${width}x${height}, format ${bloodmoon.win.capture.get32(out + 16)}")
+        // A texture for the processor to read.
+        let t = bloodmoon.win.capture.block(48)
+        for (at, v) in [(0u64, width), (4, height), (8, 1), (12, 1), (16, 0x57), (20, 1), (28, 3), (36, 0x20000)] { bloodmoon.win.capture.put32(t + at, v) }
+        if bloodmoon.win.capture.Call.c4(bloodmoon.win.capture.method(device, 5), device, t, 0, out) != 0 { return .None }
+        return .Some(Eye { device, context, duplication, copy: bloodmoon.win.capture.get64(out), width, height })
+    }
+    .None
+}
+fn Eye.close(e: Eye) needs { bloodmoon.win.capture.Call, std.Unsafe } { for one in [e.copy, e.duplication, e.context, e.device] { bloodmoon.win.capture.release(one) } }
+
+/// What Windows answered, and whether there is a new picture in `copy`.
+fn Eye.next(e: Eye, any: bool) -> (i32, bool) needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let info = bloodmoon.win.capture.block(80)
+    defer bloodmoon.win.capture.give_back(info)
+    let code = bloodmoon.win.capture.Call.c4(bloodmoon.win.capture.method(e.duplication, 8), e.duplication, 50, info, info + 48)
+    if code != 0 { return (code, false) }
+    let resource = bloodmoon.win.capture.get64(info + 48)
+    let new = any || bloodmoon.win.capture.get64(info) != 0
+    if new {
+        let id = guid(0x4e89d2086f15aaf2, 0x9c4fd3359548b49a)
+        if bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(resource, 0), resource, id, info + 56) == 0 {
+            let picture = bloodmoon.win.capture.get64(info + 56)
+            let _ = bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(e.context, 47), e.context, e.copy, picture)
+            bloodmoon.win.capture.release(picture)
+        }
+        bloodmoon.win.capture.give_back(id)
+    }
+    bloodmoon.win.capture.release(resource)
+    let _ = bloodmoon.win.capture.Call.c1(bloodmoon.win.capture.method(e.duplication, 14), e.duplication)
+    (0, new)
+}
+
+/// Writes the last picture as a BMP file and says how many colours it has. A black picture has one.
+fn Eye.save(e: Eye, path: str) -> u64 needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, std.sys.Fs } {
+    let map = bloodmoon.win.capture.block(16)
+    defer bloodmoon.win.capture.give_back(map)
+    // Map takes six arguments; Windows doesn't look at the others.
+    if bloodmoon.win.capture.Call.c9(bloodmoon.win.capture.method(e.context, 14), e.context, e.copy, 0, 1, 0, map, 0, 0, 0) != 0 { return 0 }
+    let from = bloodmoon.win.capture.get64(map)
+    let pitch = bloodmoon.win.capture.get32(map + 8).to_u64()
+    let row = e.width.to_u64() * 4
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(std.bytes.of_str("BM"))
+    for v in [(54 + row * e.height.to_u64()).to_u32(), 0, 54, 40, e.width, (0x1_0000_0000u64 - e.height.to_u64()).to_u32(), 0x20_0001, 0, 0, 0, 0, 0, 0] { file.push_u32_le(v) }
+    let colours: Map<u32, bool> = Map.new()
+    let line = Vec.filled<u8>(row, 0)
+    for y in 0..e.height.to_u64() {
+        let _ = bloodmoon.win.capture.Win.copy_out(mut line, from + y * pitch, row)
+        file.push_bytes(line)
+        if y % 4 == 0 { for x in 0..e.width.to_u64() / 4 { let _ = colours.insert(bloodmoon.win.capture.get32(from + y * pitch + x * 16), true) } }
+    }
+    let _ = bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(e.context, 15), e.context, e.copy, 0)
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move file))
+    colours.len()
+}
+
+fn name_of(desktop: u64) -> str needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(512)
+    defer bloodmoon.win.capture.give_back(at)
+    let n: u32 = 0
+    if Os.about_object(desktop, 2, at, 510, mut n) == 0 { "?" } else { narrow(at) }
+}
+
+/// One key by its meaning. The answer is how many of it Windows took.
+fn press(virtual: u64, up: bool) -> u32 needs { Os } { Os.press(1, [1, virtual | (if up { 2u64 << 32 } else { 0u64 }), 0, 0, 0], 40) }
+
+fn read_all(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+}
+fn number(s: str) -> u64 { (try { std.num.parse_u64(s)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }) }
+
+fn watch(pipe: str, inherited: str) -> u8 needs { Os, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let log = "watch-${Os.own_id()}.log"
+    note(log, "watch runs: ${who_am_i()}")
+    let line = Os.open_file(wide(pipe), 0xC000_0000, 0, 0, 3, 0, 0)
+    note(log, "pipe: ${if line == NOTHING { "refused ${Os.last_error()}" } else { "open" }}")
+    if !send_line(number(inherited), "hello by the inherited handle") {
+        let error = Os.last_error()
+        note(log, "the inherited handle doesn't work: ${error}")
+        // Or the service would wait for it.
+        let _ = send_line(line, "unused")
+    }
+    let _ = send_line(line, "hello by the pipe that only SYSTEM opens")
+    note(log, "Ctrl is down: ${Os.key(17) < 0}")
+    let session: u32 = 0
+    let _ = Os.session_of(Os.own_id(), mut session)
+
+    let current = ""
+    let desktop: u64 = 0
+    let eye: Option<Eye> = .None
+    let any = true
+    let pictures: u64 = 0
+    let shots: u64 = 0
+    let held: u64 = 0
+    let shoot_at: u64 = 0
+    let shoot_name = ""
+    let state: (bool, i64) = (false, -99)
+    let count_at: u64 = 0
+    loop {
+        if std.sys.Clock.now() > count_at { count_at = std.sys.Clock.now() + 10_000_000_000; note(log, "${pictures} pictures of ${current} so far") }
+        let now = session_state(session)
+        if now != state { state = now; note(log, "someone signed in and Windows' lock flag (0 locked, 1 not): ${state}") }
+        let input = bloodmoon.win.capture.Win.open_input_desktop(0, 0, 0x1000_0000)
+        let name = if input == 0 { "none ${Os.last_error()}" } else { name_of(input) }
+        if name != current {
+            note(log, "desktop ${current} -> ${name}, after ${pictures} pictures")
+            pictures = 0
+            current = name.clone()
+            if eye is .Some(e) { e.close(); eye = .None }
+            if input != 0 {
+                note(log, "  moves there: ${Os.use_desktop(input)} ${Os.last_error()}")
+                if desktop != 0 { let _ = bloodmoon.win.capture.Win.close_desktop(desktop) }
+                desktop = input
+                note(log, "  Ctrl is down: ${Os.key(17) < 0}")
+                if held != 0 { note(log, "  key ${held} pressed on the other desktop is down here: ${Os.key(held.to_i32()) < 0}") }
+                shoot_at = std.sys.Clock.now() + 1_500_000_000
+                shoot_name = "switch"
+            }
+        } else if input != 0 { let _ = bloodmoon.win.capture.Win.close_desktop(input) }
+        if eye is .None {
+            eye = open_eye(log)
+            any = true
+            if eye is .None { Os.sleep(250) }
+        }
+        if eye is .Some(e) {
+            let (code, new) = e.next(any)
+            if new { any = false; pictures += 1 }
+            if code != 0 && code.to_u32() != TIMEOUT {
+                note(log, "  the picture ends: ${hex(code)}")
+                e.close()
+                eye = .None
+            } else if shoot_at != 0 && std.sys.Clock.now() > shoot_at {
+                shoot_at = 0
+                shots += 1
+                let file = "shot-${Os.own_id()}-${shots}-${current}-${shoot_name}.bmp"
+                note(log, "  ${file}: ${e.save("${FOLDER}\\${file}")} colours, ${pictures} pictures so far")
+            }
+        }
+        let text = read_all("${FOLDER}\\do.txt")
+        if !text.is_empty() {
+            let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove("${FOLDER}\\do.txt")
+            let words = text.trim().split(" ")
+            let v = if words.len() > 1 { number(words[1]) } else { 0u64 }
+            match words[0] {
+                "key" => note(log, "key ${v} on ${current}: took ${press(v, false)} and ${press(v, true)}")
+                "down" => { held = v; note(log, "key ${v} down on ${current}: took ${press(v, false)}") }
+                "up" => { held = 0; note(log, "key ${v} up on ${current}: took ${press(v, true)}") }
+                // ES_CONTINUOUS and ES_DISPLAY_REQUIRED.
+                "awake" => note(log, "asks Windows to keep the screen on: ${Os.stay_awake(0x8000_0002) != 0}")
+                // A mouse movement of nothing, and the end of a key press that never began. Do they turn the screen on?
+                "nudge" => note(log, "mouse moved by nothing: took ${Os.press(1, [0, 0, 1u64 << 32, 0, 0], 40)}")
+                "lone" => note(log, "key ${v} up alone: took ${press(v, true)}")
+                "crash" => return 77
+                // The virtual machine's made-up password, from the file that made its account.
+                "password" => {
+                    let secret = read_all("${FOLDER}\\made-up.txt")
+                    for b in std.bytes.of_str(secret.trim()) {
+                        let key = if b >= 97 { b.to_u64() - 32 } else { b.to_u64() }
+                        let _ = press(key, false)
+                        let _ = press(key, true)
+                        Os.sleep(20)
+                    }
+                    note(log, "typed the made-up password on ${current}")
+                }
+                _ => ()
+            }
+            shoot_at = std.sys.Clock.now() + 1_000_000_000
+            shoot_name = "after-${words[0]}"
+        }
+    }
+}

@@ -55,6 +55,10 @@ test "a click opens a computer, a break is told, and leaving ends it" {
     assert s.is_live() && !s.is_dim()
     let _ = hear(mut s, .News { session: 1, news: .Status(.Locked) })
     assert s.is_dim()
+    // The lock screen is a picture that keys work on.
+    let _ = hear(mut s, .News { session: 1, news: .Status(.LockScreen) })
+    assert !s.is_dim() && s.has_hands()
+    let _ = hear(mut s, .News { session: 1, news: .Status(.Locked) })
     assert step(mut s, .Leave) is .Some(.End)
     assert s.stage == .List && s.target is .None
     // What the old session still says changes nothing.

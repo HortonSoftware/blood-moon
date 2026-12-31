@@ -51,8 +51,8 @@ and also that it is the same device. If `Welcome.resumed` is false, everything s
 packet, item and frame numbers go on. The address may have changed.
 
 **Versions:** `Hello`, `Refused` and `Welcome` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
-for every later packet, in both directions; a packet of the session with another version is refused. Release 0.1.0 speaks 1 and 2.
-Any change after it is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
+for every later packet, in both directions; a packet of the session with another version is refused. Releases 0.1.0 and 0.2.0
+speak 1 and 2. Version 3 adds `HostStatus.LockScreen`. Any further change is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
 then repeated for ever, and nothing after it gets through.
 
 ### Picture settings, from version 2 on
@@ -81,6 +81,14 @@ In the app: `Watcher.wish()` in `apps/view` is asked in every round and gives a 
 
 There is no "automatic": every preset already goes down with the connection, and a very high limit measured worse than High. More than 60
 pictures a second was never measured, so it isn't offered. `Choice` is what the app keeps in its file, as one line.
+
+### The lock screen, from version 3 on
+- `Showing`: pictures flow. `LockScreen`: pictures flow and keys work, and what they show is the lock or the sign-in screen. The viewer
+  says "Locked" beside the picture and never covers it. `Locked`: there is no picture, because another person uses the computer.
+- Viewers of 0.1.0 and 0.2.0 cover the picture for everything but `Showing`. So a host sets `LockScreen` for everybody, and `Host.status` says
+  `Showing` to a viewer of version 1 or 2 (`HostStatus.said_to`). The writer and the parser refuse `LockScreen` below version 3.
+- An administrator's question on an unlocked computer is `Showing`.
+- How the host gets those pictures: [LOCKSCREEN.md](LOCKSCREEN.md).
 
 ### The kinds of traffic
 
@@ -170,4 +178,4 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - The port is 24870, in `bloodmoon.product`. It was free on the AI PC on December 30, 2026.
 - `HostInput`, `ViewerInput` and `Door` were added to the four interfaces asked for, so that those tracks have an end to build to.
 - The version is in `pkg/product/product.blood` and nowhere else. Scripts ask `scripts/version.sh`.
-- The lock and Ctrl+Alt+Del requests, sound and clipboard have no messages yet. They come with their milestones.
+- Lock and Ctrl+Alt+Del requests, sound and clipboard have no messages yet. They come with their milestones.

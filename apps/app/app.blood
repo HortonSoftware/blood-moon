@@ -261,7 +261,7 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
             if s.stage != .Connecting { return .None }
             s.beats += 1
             // A locked computer has no picture, but it did answer.
-            if s.beats < PATIENCE || s.status != .Showing { return .None }
+            if s.beats < PATIENCE || !(s.status is .Showing | .LockScreen) { return .None }
             leave(mut s, .Failed(if s.welcome { .NoPicture } else { .NoAnswer }))
             .Some(.End)
         }
@@ -432,8 +432,8 @@ pub fn State.has_hands(s: State) -> bool { s.is_live() && !s.settings }
 pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.settings }
 /// The other computer's screen is in the window, perhaps as it was last seen.
 pub fn State.has_screen(s: State) -> bool { s.stage is .Live { .. } }
-/// The picture is old, so it is shown darker.
-pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || s.status != .Showing) }
+/// The picture is old, so it is shown darker. The lock screen is a picture like any other.
+pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || !(s.status is .Showing | .LockScreen)) }
 /// How much of the window's top the strip takes from the picture. In full screen it lies over the picture.
 pub fn State.inset(s: State) -> f32 { if s.full { 0.0 } else { STRIP } }
 /// How far down from the top edge the pointer belongs to the strip.

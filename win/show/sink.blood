@@ -281,7 +281,7 @@ priv fn keep_shape(mut s: Stage, image: bloodmoon.wire.PointerImage) needs { std
 priv fn tell(s: Stage, now: bloodmoon.wire.HostStatus) needs { std.Unsafe, Desk } {
     let words = match now {
         .Showing => ""
-        .Locked => ": Locked"
+        .Locked | .LockScreen => ": Locked"
         .Starting => ": Starting"
         .NoEncoder => ": No encoder"
     }

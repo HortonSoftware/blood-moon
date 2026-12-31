@@ -59,7 +59,7 @@ priv fn why_word(why: Why) -> str {
 }
 
 priv fn status_word(now: bloodmoon.wire.HostStatus) -> str {
-    match now { .Showing => "", .Locked => "Locked", .Starting => "Starting", .NoEncoder => "No encoder" }
+    match now { .Showing => "", .Locked | .LockScreen => "Locked", .Starting => "Starting", .NoEncoder => "No encoder" }
 }
 
 /// Black on red, for what needs attention.

@@ -12,8 +12,9 @@
 /// The same checks run before sending, so what `write` accepts, `parse` accepts.
 namespace bloodmoon.wire
 
-/// The newest version this code speaks. Version 2 added `Control.Wish`, `Control.Use` and `StreamConfig.screen`.
-pub const VERSION: u8 = 2
+/// The newest version this code speaks. Version 2 added `Control.Wish`, `Control.Use` and `StreamConfig.screen`, version 3
+/// `HostStatus.LockScreen`.
+pub const VERSION: u8 = 3
 /// The oldest version this code still speaks.
 pub const OLDEST_VERSION: u8 = 1
 /// The largest packet. Tailscale carries 1,280 bytes with its own headers inside.

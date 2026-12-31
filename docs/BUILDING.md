@@ -80,6 +80,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/capture`, `win/encode` | `bloodmoon.win.*` | The host's side on Windows | done |
 | `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows, and which are down when a program crashes | done |
 | `win/typeproof` | `bloodmoon.win.typeproof` | The number pad in Notepad, for an agreed time | not run |
+| `win/lockproof` | `bloodmoon.win.lockproof` | Not shipped: the proof for [LOCKSCREEN.md](LOCKSCREEN.md), and the script for its test machine | done |
 | `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
 | `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
 | `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |

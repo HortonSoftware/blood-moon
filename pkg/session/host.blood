@@ -433,7 +433,8 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
     if h.place is .Some(p) { newest_set(mut h.guest.pointer, p, now_us) }
     if !resumed {
         let_go(mut h)
-        if h.status != .Showing { out_push(mut h.guest.control, .Status(h.status)) }
+        let said = h.status.said_to(h.guest.version)
+        if said != .Showing { out_push(mut h.guest.control, .Status(said)) }
     }
     h.events.push_back(.Joined { device: h.guest.device.clone(), resumed })
     // One that comes back has said its wishes before.
@@ -656,9 +657,11 @@ pub fn Host.shape(mut h: Host, move image: bloodmoon.wire.PointerImage) -> bool 
 
 /// What the screen is doing.
 pub fn Host.status(mut h: Host, now: bloodmoon.wire.HostStatus) {
-    if h.status == now { return }
+    let before = h.status
     h.status = now
-    if h.guest.state != .Nobody { out_push(mut h.guest.control, .Status(now)) }
+    if h.guest.state == .Nobody { return }
+    let said = now.said_to(h.guest.version)
+    if said != before.said_to(h.guest.version) { out_push(mut h.guest.control, .Status(said)) }
 }
 
 /// Puts `message` for the viewer into `out`, and gives the address to send it to.

@@ -1,0 +1,16 @@
+/// lockproof              started by Windows as a service
+/// lockproof watch PIPE N   started by the service in the session on the screen, as SYSTEM
+/// lockproof net            started by the service with few rights
+namespace bloodmoon.win.lockproof
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, Os, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call } {
+        let args = std.os.args()
+        if args.is_empty() { return serve() }
+        match args[0] {
+            "watch" => watch(args[1], args[2])
+            "net" => net()
+            _ => 2
+        }
+    }
+}

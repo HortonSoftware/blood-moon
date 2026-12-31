@@ -144,6 +144,43 @@ test "with an older program on the other side everything but wishes works" (seed
     assert w.host.numbers().bad_packets == 0 && w.seats[0].viewer.numbers().bad_packets == 0
 }
 
+/// What a viewer of `version` is told about the screen while the host's person locks the computer and unlocks it again.
+priv fn told_in(version: u8) -> Vec<bloodmoon.wire.HostStatus> fails { bloodmoon.wire.WireError } {
+    let h = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 8)
+    let hello = bloodmoon.wire.Hello {
+        oldest_version: 1, newest_version: version, nonce: 5, resume: 0, codecs: codecs(), largest: big(), view_only: false,
+    }
+    let packet: Vec<u8> = []
+    bloodmoon.wire.write(mut packet, .Viewer, bloodmoon.wire.Packet { session: 0, number: 1, message: .Hello(hello) })?
+    h.receive(address(0), packet, 1_000_000)
+    // It is locked already when the viewer comes.
+    h.status(.LockScreen)
+    h.answer(address(0), .Allowed { device: "mac" }, 1_000_000)
+    let said: Vec<bloodmoon.wire.HostStatus> = []
+    let most: u32 = 0
+    let now: u64 = 1_000_000
+    for step in [bloodmoon.wire.HostStatus.LockScreen, .Showing, .LockScreen, .Starting, .LockScreen, .Locked] {
+        h.status(step)
+        for _ in 0..20u64 {
+            while h.next_packet(now, mut packet) is .Some(_) {
+                if bloodmoon.wire.parse(packet, .Host)?.message is .Control(b) {
+                    for i in 0..b.items.len() {
+                        let number = b.first + i.to_u32()
+                        if number > most { most = number; if b.items[i] is .Status(s) { said.push(s) } }
+                    }
+                }
+            }
+            now += 10_000
+        }
+    }
+    said
+}
+
+test "a viewer from before the lock screen is never told that it is there, because it would cover the picture" {
+    assert told_in(3)? == [.LockScreen, .Showing, .LockScreen, .Starting, .LockScreen, .Locked]
+    for version in 1..3u8 { assert told_in(version)? == [.Starting, .Showing, .Locked] }
+}
+
 test "a viewer that never says its wishes gets the usual picture, and another version in a session is refused" {
     let h = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 8)
     let hello = bloodmoon.wire.Hello {

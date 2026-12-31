@@ -270,7 +270,7 @@ pub fn Desk.wish(mut d: Desk, good: u32) {
 
 /// Notes a change of the host's state for the caller.
 pub fn Desk.tell(mut d: Desk, now: bloodmoon.wire.HostStatus) {
-    let code: u32 = match now { .Showing => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3 }
+    let code: u32 = match now { .Showing => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3, .LockScreen => 4 }
     if d.status_now != code {
         d.status_now = code
         d.status = code + 1

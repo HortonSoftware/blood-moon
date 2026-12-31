@@ -1,0 +1,213 @@
+/// The service: it runs as SYSTEM where no screen is, and starts the two others.
+namespace bloodmoon.win.lockproof
+
+fn serve() -> u8 needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    // One line and an empty one: the name, and what Windows calls.
+    let table = bloodmoon.win.capture.block(32)
+    bloodmoon.win.capture.put64(table, wide("BloodMoonProof"))
+    std.ffi.MutPtr.from_raw<std.ffi.CFn<fn(u32, u64) -> ()>>(table + 8).write(Os.service_entry())
+    if Os.dispatch(table) == 0 { note("service.log", "not started as a service: ${Os.last_error()}"); return 1 }
+    0
+}
+
+/// `SERVICE_STATUS`. It takes a stop, and wants to hear about sessions.
+fn tell(status: u64, state: u32) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let r = bloodmoon.win.capture.block(32)
+    bloodmoon.win.capture.put32(r, 0x10)
+    bloodmoon.win.capture.put32(r + 4, state)
+    bloodmoon.win.capture.put32(r + 8, if state == 4 { 0x81 } else { 0 })
+    let _ = Os.tell_status(status, r)
+    bloodmoon.win.capture.give_back(r)
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_lockproof_control")
+priv fn control(what: u32, kind: u32, about: u64, stop: u64) -> u32 {
+    provide { std.Unsafe, bloodmoon.win.capture.Win, std.sys.SystemFs, std.sys.Clock.Live } {
+        match what {
+            1 | 5 => { let _ = bloodmoon.win.capture.Win.set_event(stop) }
+            // 1 to the console, 2 away from it, 5 signed in, 6 signed out, 7 locked, 8 unlocked, 10 new, 11 gone.
+            14 => note("service.log", "session event ${kind} for session ${bloodmoon.win.capture.get32(about + 4)}")
+            _ => ()
+        }
+    }
+    0
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_lockproof_service")
+priv fn service_main(_count: u32, _args: u64) {
+    provide { std.Unsafe, Os, bloodmoon.win.capture.Win, std.sys.SystemFs, std.sys.Clock.Live } {
+        let stop = bloodmoon.win.capture.Win.create_event(0, 1, 0, 0)
+        let status = Os.on_control(wide("BloodMoonProof"), Os.control_entry(), stop)
+        tell(status, 4)
+        note("service.log", "service runs: ${who_am_i()}")
+        look_after(stop)
+        note("service.log", "service stops")
+        tell(status, 1)
+    }
+}
+
+/// A started process, or zeros.
+@derive(Copy)
+struct Started { process: u64, id: u32 }
+
+/// `handles` is a pair for its standard input and output, or zeros.
+fn start(token: u64, line: str, desktop: str, into: u64, out: u64) -> Started needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let how = bloodmoon.win.capture.block(104)
+    bloodmoon.win.capture.put32(how, 104)
+    bloodmoon.win.capture.put64(how + 16, wide(desktop))
+    if out != 0 {
+        bloodmoon.win.capture.put32(how + 60, 0x100)
+        bloodmoon.win.capture.put64(how + 80, into)
+        bloodmoon.win.capture.put64(how + 88, out)
+        bloodmoon.win.capture.put64(how + 96, out)
+    }
+    let result = bloodmoon.win.capture.block(24)
+    let ok = Os.start_as(token, wide("${FOLDER}\\lockproof.exe"), wide("lockproof ${line}"), 0, 0, 1, 0x0800_0000, 0, 0, how, result)
+    if ok == 0 { note("service.log", "could not start ${line}: ${Os.last_error()}"); return Started { process: 0, id: 0 } }
+    let _ = bloodmoon.win.capture.Win.close(bloodmoon.win.capture.get64(result + 8))
+    Started { process: bloodmoon.win.capture.get64(result), id: bloodmoon.win.capture.get32(result + 16) }
+}
+
+/// SYSTEM's own token, for the session on the screen.
+fn system_token(session: u32) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let own: u64 = 0
+    let copy: u64 = 0
+    let _ = Os.open_token(Os.this_process(), 0xF01FF, mut own)
+    let _ = Os.copy_token(own, 0xF01FF, 0, 2, 1, mut copy)
+    let at = bloodmoon.win.capture.block(8)
+    bloodmoon.win.capture.put32(at, session)
+    // 12: TokenSessionId.
+    if Os.set_token(copy, 12, at, 4) == 0 { note("service.log", "the token takes no session: ${Os.last_error()}") }
+    copy
+}
+
+/// LocalService without any privilege, at the low level.
+fn small_token() -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let token: u64 = 0
+    if Os.sign_in(wide("LocalService"), wide("NT AUTHORITY"), 0, 5, 0, mut token) == 0 { note("service.log", "no LocalService: ${Os.last_error()}"); return 0 }
+    let at = bloodmoon.win.capture.block(4096)
+    let n: u32 = 0
+    let _ = Os.get_token(token, 3, at, 4096, mut n)
+    for i in 0..bloodmoon.win.capture.get32(at).to_u64() { bloodmoon.win.capture.put32(at + 4 + i * 12 + 8, 4) }
+    let _ = Os.adjust(token, 0, at, 0, 0, 0)
+    let sid: u64 = 0
+    let _ = Os.sid(c"S-1-16-4096", mut sid)
+    bloodmoon.win.capture.put64(at, sid)
+    bloodmoon.win.capture.put64(at + 8, 0x20)
+    if Os.set_token(token, 25, at, 16) == 0 { note("service.log", "the level stays: ${Os.last_error()}") }
+    token
+}
+
+fn send_line(pipe: u64, line: str) -> bool needs { Os, bloodmoon.win.capture.Win } {
+    let at = bloodmoon.win.capture.block(256)
+    let _ = bloodmoon.win.capture.Win.copy_in(at, std.bytes.of_str(line), line.len())
+    let n: u32 = 0
+    Os.write(pipe, at, line.len().to_u32(), mut n, 0) != 0
+}
+fn hear_line(pipe: u64) -> str needs { Os, bloodmoon.win.capture.Win } {
+    let at = bloodmoon.win.capture.block(256)
+    let n: u32 = 0
+    if Os.read(pipe, at, 250, mut n, 0) == 0 { return "nothing, error ${Os.last_error()}" }
+    let bytes = Vec.filled<u8>(n.to_u64(), 0)
+    let _ = bloodmoon.win.capture.Win.copy_out(mut bytes, at, n.to_u64())
+    let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes)
+    if text is .Ok(s) { s } else { "?" }
+}
+
+fn look_after(stop: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let may_inherit = bloodmoon.win.capture.block(24)
+    bloodmoon.win.capture.put32(may_inherit, 24)
+    bloodmoon.win.capture.put32(may_inherit + 16, 1)
+    let in_read: u64 = 0
+    let in_write: u64 = 0
+    let out_read: u64 = 0
+    let out_write: u64 = 0
+    let _ = Os.plain_pipe(mut in_read, mut in_write, may_inherit, 0)
+    let _ = Os.plain_pipe(mut out_read, mut out_write, may_inherit, 0)
+    let _ = Os.set_handle(in_write, 1, 0)
+    let _ = Os.set_handle(out_read, 1, 0)
+    let small = start(small_token(), "net", "", in_read, out_write)
+    if small.process != 0 { note("service.log", "net says: ${hear_line(out_read)}") }
+
+    // A job that ends its processes when this one is gone.
+    let job = Os.make_job(0, 0)
+    let limits = bloodmoon.win.capture.block(144)
+    bloodmoon.win.capture.put32(limits + 16, 0x2000)
+    let _ = Os.set_job(job, 9, limits, 144)
+    note("service.log", "job in session 0 takes net: ${Os.put_in_job(job, small.process)}, error ${Os.last_error()}")
+
+    let session: u32 = 0xFFFF_FFFF
+    let now = Started { process: 0, id: 0 }
+    let count: u64 = 0
+    while bloodmoon.win.capture.Win.wait(stop, 200) != 0 {
+        let console = Os.console()
+        let gone = now.process == 0 || bloodmoon.win.capture.Win.wait(now.process, 0) == 0
+        if console == 0xFFFF_FFFF || (console == session && !gone) { continue }
+        if gone && now.process != 0 {
+            let code: u32 = 0
+            let _ = Os.exit_code(now.process, mut code)
+            note("service.log", "watch ${now.id} ended with ${code}")
+        } else if now.process != 0 { let _ = Os.end_process(now.process, 9) }
+        count += 1
+        session = console
+        // Only administrators and services can make a name there, and only SYSTEM may open it.
+        let name = "\\\\.\\pipe\\ProtectedPrefix\\Administrators\\bloodmoon-proof-${count}"
+        let rules: u64 = 0
+        let _ = Os.rules(c"D:P(A;;GA;;;SY)", 1, mut rules, 0)
+        let about = bloodmoon.win.capture.block(24)
+        bloodmoon.win.capture.put32(about, 24)
+        bloodmoon.win.capture.put64(about + 8, rules)
+        let pipe = Os.make_pipe(wide(name), 0x0008_0003, 9, 1, 65536, 65536, 0, about)
+        if pipe == NOTHING { note("service.log", "no pipe: ${Os.last_error()}") }
+        // The same handle number, inherited: Microsoft's page says that this doesn't work across sessions.
+        now = start(system_token(session), "watch ${name} ${out_write}", "winsta0\\winlogon", 0, 0)
+        note("service.log", "watch ${now.id} in session ${session}, someone and lock flag: ${session_state(session)}")
+        if now.process == 0 { continue }
+        note("service.log", "job in session 0 takes watch: ${Os.put_in_job(job, now.process)}, error ${Os.last_error()}")
+        // The pipe doesn't wait until somebody is there: Windows may end the process before it comes, as it does while a person signs out.
+        let who: u32 = 0
+        let connected: i32 = 0
+        let error: u32 = 0
+        while who == 0 && bloodmoon.win.capture.Win.wait(now.process, 5) != 0 {
+            connected = Os.connect(pipe, 0)
+            error = Os.last_error()
+            if Os.client(pipe, mut who) == 0 { who = 0 }
+        }
+        if who == 0 { note("service.log", "watch ${now.id} ended before it came"); let _ = bloodmoon.win.capture.Win.close(pipe); continue }
+        let waits = bloodmoon.win.capture.block(8)
+        let _ = Os.pipe_state(pipe, waits, 0, 0)
+        note("service.log", "pipe connected: ${connected} ${error}, by process ${who}, which is ${if who == now.id { "ours" } else { "NOT ours" }}")
+        note("service.log", "through the inherited handle: ${hear_line(out_read)}")
+        // The pipe's end goes on to the process with few rights.
+        let given: u64 = 0
+        let ok = Os.duplicate(Os.this_process(), pipe, small.process, mut given, 0, 0, 2)
+        note("service.log", "gave the pipe to net: ${ok} ${Os.last_error()}")
+        let _ = bloodmoon.win.capture.Win.close(pipe)
+        let _ = send_line(in_write, "${given}")
+        note("service.log", "net says: ${hear_line(out_read)}")
+    }
+    if now.process != 0 { let _ = Os.end_process(now.process, 9) }
+}
+
+/// The process that would parse packets: what it is, whether it gets a socket, and what it may not do.
+fn net() -> u8 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let into = Os.standard(0xFFFF_FFF6)
+    let out = Os.standard(0xFFFF_FFF5)
+    let data = bloodmoon.win.capture.block(512)
+    let _ = Os.start_net(0x202, data)
+    let s = Os.socket(2, 2, 17)
+    // Any address of this machine, port 24870.
+    bloodmoon.win.capture.put32(data, 0x2661_0002)
+    bloodmoon.win.capture.put64(data + 4, 0)
+    let bound = Os.bind(s, data, 16)
+    let file = Os.open_file(wide("${FOLDER}\\net-was-here.txt"), 0x4000_0000, 0, 0, 2, 0, 0)
+    let file_error = Os.last_error()
+    let _ = send_line(out, "${who_am_i()}; bind ${bound} ${Os.net_error()}; write a file ${if file == NOTHING { "refused" } else { "DONE" }} ${file_error}")
+    loop {
+        let p = number(hear_line(into))
+        if p == 0 { return 0 }
+        let _ = send_line(out, "from the screen's process: ${hear_line(p)}")
+    }
+}

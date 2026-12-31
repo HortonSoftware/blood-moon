@@ -187,7 +187,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
         }))
     }
     let status = r.with<u32>() { mut d => std.mem.replace(mut d.status, 0) }
-    if status != 0 { return .Some(.Status(match status { 1 => .Showing, 2 => .Locked, 3 => .Starting, _ => .NoEncoder })) }
+    if status != 0 { return .Some(.Status(match status { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, _ => .NoEncoder })) }
     let (shape, about) = r.with<(u64, Desk)>() { mut d => (std.mem.replace(mut d.shape, 0), d) }
     if shape != 0 {
         let width = about.shape_width.to_u16()
