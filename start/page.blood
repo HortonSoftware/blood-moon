@@ -6,21 +6,24 @@ fn page(wasm: str, mut v: web.View<()>) {
     v.link("#what", web.Attrs { class: "skip" }) { v => v.text("Skip to what it is") }
     v.header(class: "top") { v =>
         v.nav(class: "corner", label: "Links") { v =>
-            v.link("#today") { v => v.text("how far it is") }
+            v.link("#today") { v => v.text("what works today") }
             v.span(class: "between", decorative: true) { _v => }
             v.link("https://blood-lang.org/") { v => v.text("blood lang") }
         }
         v.div(class: "sky") { v =>
-            v.mount(site.app(), web.MountOptions { src: wasm, boot: .Idle })
+            part(mut v, "img", [("src", "moon.png"), ("class", "still"), ("alt", "A huge moon, printed in red dots. The shadow of the Earth lies over most of it. About a third is still white."), ("width", "${moon.SIZE}"), ("height", "${moon.SIZE}"), ("fetchpriority", "high")])
+            // It starts when it is seen. With reduced motion the style sheet takes it away, so nothing is loaded for it.
+            v.mount(site.app(), web.MountOptions { src: wasm, boot: .Visible, class: "live" })
             v.h1(class: "name w") { v => v.el("picture") { v =>
                 part(mut v, "source", [("media", "(min-width: 1256px)"), ("srcset", "name-wide.png")])
-                part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "name-middle.png")])
+                part(mut v, "source", [("media", "(min-width: 1008px) and (min-height: 950px)"), ("srcset", "name-middle.png")])
+                part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "name-low.png")])
                 part(mut v, "img", [("src", "name-phone.png"), ("alt", "Blood Moon"), ("fetchpriority", "high")])
             } }
         }
         v.div(class: "words") { v =>
             v.div(class: "lead") { v =>
-                v.p { v => v.text("a remote desktop app. see and use your own computers from any of them.") }
+                v.p { v => v.text("a remote desktop app, being made so you can use your own computers from any of them.") }
                 v.p { v =>
                     stamp(mut v, "one app")
                     stamp(mut v, "no PIN")
@@ -28,7 +31,7 @@ fn page(wasm: str, mut v: web.View<()>) {
             }
             v.div(class: "state") { v =>
                 v.p { v =>
-                    v.span(class: "hot") { v => v.text("not out yet.") }
+                    hot(mut v, "not out yet.")
                     v.text(" it is being built now. this page says what it is being made to do.")
                 }
             }
@@ -38,24 +41,41 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.section(id: "what") { v =>
             v.h2 { v => v.text("One app") }
             v.div { v =>
-                v.p(class: "say") { v => v.text("one app shares the computer it is on, and shows you the others. pick one, and you are there.") }
-                v.p(class: "more") { v => v.text("remote desktops often come as two programs, one for each end. this is the same one at both.") }
+                v.p(class: "say") { v =>
+                    v.text("put the ")
+                    stamp(mut v, "same app")
+                    v.text(" on each computer. pick one from the list, and its screen will open.")
+                }
+                v.p(class: "more") { v => v.text("first comes a Windows PC with an NVIDIA graphics card, used from a Mac. sharing a Mac comes last. a phone will be able to look and type, but not be shared.") }
             }
         }
         v.section { v =>
             v.h2 { v => v.text("No PIN") }
             v.div { v =>
-                v.p(class: "say") { v => v.text("your own computers let you in. there is no code to carry from one screen to the other.") }
-                v.p(class: "more") { v => v.text("it needs Tailscale, a private network you sign in to. that already knows which computers are yours. anybody else is turned away.") }
+                both(mut v, "code", "code", press.code(false), press.code(true), "A row of digits. A dark moon stands in front of them, and the middle ones are gone.")
+                v.p(class: "say") { v =>
+                    v.text("your own computers will let you in. there will be ")
+                    stamp(mut v, "no code")
+                    v.text(" to carry from one screen to the other.")
+                }
+                v.p(class: "more") { v => v.text("it will need Tailscale, a private network you sign in to. that already knows which computers are yours. it is being made to refuse everybody else.") }
+                v.p(class: "more") { v => v.text("it will check whose computer is asking, not who is sitting at it.") }
             }
         }
         v.section { v =>
             v.h2 { v => v.text("Keys that behave") }
             v.div(class: "keys") { v =>
                 v.div { v =>
-                    v.p(class: "say") { v => v.text("the number pad types numbers. even when num lock is off at the other end.") }
-                    v.p(class: "more") { v => v.text("one button locks the computer you are looking at, not the one you are sitting at.") }
-                    v.p(class: "more") { v => v.text("shortcuts with the Windows key go to the computer you choose.") }
+                    v.p(class: "say") { v =>
+                        v.text("the number pad will type ")
+                        stamp(mut v, "numbers")
+                        v.text(", not arrows. whatever the other computer is set to.")
+                    }
+                    v.p(class: "more") { v => v.text("shortcuts with the Windows key will go to the computer you choose.") }
+                    v.p(class: "more") { v =>
+                        hot(mut v, "later.")
+                        v.text(" one button will lock the computer you are looking at, not the one you are sitting at.")
+                    }
                 }
                 picture(mut v, "pad", "pad", press.pad(), 2, "")
             }
@@ -63,21 +83,29 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.section { v =>
             v.h2 { v => v.text("A screen that fits") }
             v.div { v =>
-                v.el("picture") { v =>
-                    part(mut v, "source", [("media", "(max-width: 1255px)"), ("srcset", "screens-phone.png"), ("width", "544"), ("height", "292")])
-                    picture(mut v, "screens", "screens", press.screens(false), 2, "The same red moonrise on screens of different shapes. It fills each of them.")
+                both(mut v, "screens", "screens", press.screens(false), press.screens(true), "The same red moonrise on screens of different shapes. It fills each of them.")
+                v.p(class: "say") { v =>
+                    v.text("the other computer will ")
+                    stamp(mut v, "fill your screen")
+                    v.text(". no black bars, no tiny text.")
                 }
-                v.p(class: "say") { v => v.text("the other computer takes the shape of the screen in front of you. on a laptop it is a laptop screen, on a phone a phone screen.") }
-                v.p(class: "more") { v => v.text("the phone gets a keyboard button that is always in sight.") }
+                v.p(class: "more") { v =>
+                    hot(mut v, "later.")
+                    v.text(" on a laptop you will get the shape of a laptop screen, on a phone that of a phone. the phone will have a keyboard button that is always in sight.")
+                }
             }
         }
         v.section { v =>
             v.h2 { v => v.text("Written in Blood") }
             v.div { v =>
-                v.p(class: "say") { v => v.text("Blood is a new programming language. the app is written in it, from catching the screen to drawing it at the other end.") }
-                v.p(class: "more") { v => v.text("only where Windows or Android insists on another language will a small piece be in that.") }
+                v.p(class: "say") { v =>
+                    v.text("Blood is a ")
+                    stamp(mut v, "new language")
+                    v.text(" for writing programs. the app is being written in it, at both ends.")
+                }
+                v.p(class: "more") { v => v.text("a few small pieces that Windows, Android and Blood's own window library need are in other languages.") }
                 v.p(class: "more") { v =>
-                    v.text("this page is Blood too. the moon, the letters and the keys were drawn by a program, dot by dot. ")
+                    v.text("this page is Blood too, but for the small loader that starts it. the moon, the letters and the keys were drawn by a program, dot by dot. ")
                     v.link("https://blood-lang.org/", web.Attrs { class: "go" }) { v => v.text("blood-lang.org") }
                 }
             }
@@ -87,13 +115,18 @@ fn page(wasm: str, mut v: web.View<()>) {
                 v.h2 { v => v.text("Where it stands") }
                 v.p(class: "day") { v => v.text("on December 30, 2026.") }
             }
-            v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li(class: if i == 2 { "now" } else { "" }) { v =>
+            v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li { v =>
                 picture(mut v, "phase-${STAND[i].0}", "", press.phase(press.LIT[STAND[i].0]), 2, "")
                 v.el("b") { v => v.text(STAND[i].1) }
-                v.span { v => v.text(STAND[i].2) }
+                v.span { v => if STAND[i].0 == 1 { stamp(mut v, STAND[i].2) } else { v.text(STAND[i].2) } }
             } } }
         }
     }
+    v.p(class: "rim") { v => v.el("picture") { v =>
+        part(mut v, "source", [("media", "(min-width: 1256px)"), ("srcset", "rim-wide.png"), ("width", "${press.RIM_WIDE.wide * 2}"), ("height", "${press.RIM_WIDE.high * 2}")])
+        part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "rim-middle.png"), ("width", "${press.RIM_MIDDLE.wide * 2}"), ("height", "${press.RIM_MIDDLE.high * 2}")])
+        part(mut v, "img", [("src", "rim-phone.png"), ("alt", "Nothing to download yet."), ("width", "${press.RIM_PHONE.wide}"), ("height", "${press.RIM_PHONE.high}")])
+    } }
     v.footer { v =>
         v.p { v => v.text("unofficial. not connected with Anomaly, the makers of Blood.") }
         v.p { v => v.link("licences.txt", web.Attrs { class: "go" }) { v => v.text("fonts and licences") } }
@@ -101,15 +134,26 @@ fn page(wasm: str, mut v: web.View<()>) {
 }
 
 /// Which of the small moons, what, and how far that is. As of December 30, 2026.
-priv const STAND: [(u64, str, str); 5] = [
-    (0, "catching a Windows screen and packing it as video.", "works in a trial."),
-    (0, "unpacking such video on a Mac.", "works in a trial."),
-    (1, "both joined: a Windows PC, seen and used from a Mac.", "being built now."),
-    (2, "sound, copy and paste, the lock screen, and seeing it all from Windows.", "next."),
-    (3, "phones, a screen that fits, and sharing a Mac.", "after that.")
+priv const STAND: [(u64, str, str); 6] = [
+    (0, "turning a Windows screen into video.", "works in a trial."),
+    (0, "playing such video on a Mac.", "works in a trial, not yet in a window."),
+    (1, "both joined: a Windows PC, seen and used from a Mac.", "being built now"),
+    (2, "sound, copy and paste.", "next."),
+    (3, "using it from Windows, then the lock screen.", "after that."),
+    (3, "phones, then a screen that fits, then sharing a Mac.", "later.")
 ]
 
 priv fn stamp(mut v: web.View<()>, words: str) { v.span(class: "stamp") { v => v.text(words) } }
+/// Red words, for what is not there yet.
+priv fn hot(mut v: web.View<()>, words: str) { v.span(class: "hot") { v => v.text(words) } }
+
+/// A picture of press/ in two forms: one for a wide window, and "-phone" for a narrower one.
+priv fn both(mut v: web.View<()>, name: str, class: str, wide: press.Picture, narrow: press.Picture, alt: str) {
+    v.el("picture") { v =>
+        part(mut v, "source", [("media", "(max-width: 1255px)"), ("srcset", "$name-phone.png"), ("width", "${narrow.wide * 2}"), ("height", "${narrow.high * 2}")])
+        picture(mut v, name, class, wide, 2, alt)
+    }
+}
 
 /// A picture of press/, with as many pixels for each of its dots.
 priv fn picture(mut v: web.View<()>, name: str, class: str, p: press.Picture, dot: u64, alt: str) {

@@ -1,0 +1,89 @@
+//! The two large pictures below the opening: a code that goes behind the Moon, and the rim of the Moon at the foot of the page.
+namespace press
+
+/// A code of the kind that nobody has to type here: black digits cut out of a red bar, and the dark Moon in front of them.
+pub fn code(narrow: bool) -> Picture {
+    let digits = if narrow { "40719" } else { "407193" }
+    let (wide, high, thick, big): (u64, u64, f32, u64) = if narrow { (272, 112, 66.0, 94) } else { (424, 156, 82.0, 138) }
+    let p = Picture.new(wide, high)
+    let (w, mid) = (wide.to_f32(), high.to_f32() * 0.5)
+    let (top, foot) = (mid - thick * 0.5, mid + thick * 0.5)
+    let cell = (w - 12.0) / digits.len().to_f32()
+    let signs: Vec<Letter> = []
+    for i in 0..digits.len() { signs.push(digit(digits[i..i + 1], 6.0 + cell * (i.to_f32() + 0.5), top + 10.0, thick - 20.0)) }
+    // The Moon stands a little to the right, so that the code can be read as one before it is gone.
+    let (cx, r) = (w * (if narrow { 0.5f32 } else { 0.555 }), moon.radius(big))
+    let g = moon.ground(big)
+    for y in 0..high {
+        for x in 0..wide {
+            let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let (dx, dy) = ((fx - cx) / r, (fy - mid) / r)
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            if far < 1.0 {
+                // Its night side: only so much light that one can tell it is the Moon.
+                let (gx, gy) = ((dx * r + big.to_f32() * 0.5).to_u64(), (dy * r + big.to_f32() * 0.5).to_u64())
+                let light = std.f32.max(0.0, g.light[std.num.min(gy, big - 1) * big + std.num.min(gx, big - 1)])
+                p.put(x, y, moon.inked(x, y, light * 0.10, moon.RED))
+                continue
+            }
+            // The sun just behind it: a thin ring, white where it comes out first.
+            let first = std.f32.max(0.0, -(dx * 0.80 + dy * 0.60) / far)
+            let ring = 1.0 - (far - 1.0) / (0.045 + 0.075 * first * first)
+            if ring > 0.0 {
+                p.put(x, y, if first > 0.76 + 0.14 * moon.noise(fx * 0.6, fy * 0.6, 53) { moon.inked(x, y, 0.5 + ring * 0.5, moon.WHITE) } else { moon.inked(x, y, 0.35 + ring * 0.42, moon.RED) })
+                continue
+            }
+            let u = fx + (moon.noise(fx * 0.15, fy * 0.15, 51) - 0.5) * 3.0
+            let v = fy + (moon.noise(fx * 0.15, fy * 0.15, 52) - 0.5) * 3.0
+            if u < 2.0 || u > w - 2.0 || v < top || v > foot || within(signs, u, v) { continue }
+            p.put(x, y, ink(x, y))
+        }
+    }
+    p
+}
+
+/// How the end of the page is set: how wide and high the piece of the Moon is, its lines, and how wide those are, in dots.
+@derive(Copy)
+pub struct Rim { pub wide: u64, pub high: u64, pub stacked: bool, pub words: u64 }
+pub const RIM_WIDE: Rim = Rim { wide: 720, high: 138, stacked: false, words: 600 }
+pub const RIM_MIDDLE: Rim = Rim { wide: 600, high: 122, stacked: false, words: 480 }
+pub const RIM_PHONE: Rim = Rim { wide: 440, high: 168, stacked: true, words: 312 }
+
+/// The upper rim of a Moon far larger than the page, with the last words cut out of it. Where they reach past the rim they are red, as in the name.
+pub fn rim(s: Rim) -> Picture {
+    let p = Picture.new(s.wide, s.high)
+    let (w, h) = (s.wide.to_f32(), s.high.to_f32() - 2.0)
+    // The circle that is as wide as the picture at its foot, and as high as it in the middle.
+    let r = (w * w * 0.25 + h * h) / (2.0 * h)
+    let size = (r + 1.0).to_u64() * 2
+    let g = moon.ground(size)
+    // The seas are not as dark as above, or black words would be lost in them.
+    for i in 0..g.light.len() { if g.light[i] >= 0.0 { g.light[i] = moon.mix(g.light[i], 0.8, 0.55) } }
+    let ball = moon.eclipse(g, 1.85)
+    p.lay(Picture { wide: size, high: size, pixels: move ball }, (s.wide / 2).to_i64() - (size / 2).to_i64(), 1)
+    let (left, right) = ((w - s.words.to_f32()) * 0.5, (w + s.words.to_f32()) * 0.5)
+    let lines: Vec<Line> = []
+    if s.stacked {
+        lines.push(Line { words: "NOTHING TO", left, right, top: 0.0, apart: 5.0, space: 17.0 })
+        lines.push(Line { words: "DOWNLOAD YET", left, right, top: 0.0, apart: 5.0, space: 17.0 })
+    } else {
+        lines.push(Line { words: "NOTHING TO DOWNLOAD YET", left, right, top: 0.0, apart: 5.0, space: 17.0 })
+    }
+    // From the foot up.
+    let foot = s.high.to_f32() - 14.0
+    for i in 0..lines.len() {
+        let k = lines.len() - 1 - i
+        let tall = lines[k].foot() - lines[k].top
+        lines[k].top = foot - tall
+        foot -= tall + 8.0
+    }
+    let letters: Vec<Letter> = []
+    for l in lines { letters.append_move(l.set()) }
+    for y in 0..s.high {
+        for x in 0..s.wide {
+            if !worn(letters, x.to_f32() + 0.5, y.to_f32() + 0.5) { continue }
+            if p.pixels[(y * s.wide + x) * 4 + 3] == 0 { p.put(x, y, ink(x, y)) } else { p.put(x, y, GROUND) }
+        }
+    }
+    p
+}

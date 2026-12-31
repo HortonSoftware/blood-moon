@@ -2,7 +2,7 @@
 namespace start
 
 priv const ADDRESS: str = "https://hortonsoftware.github.io/blood-moon/"
-priv const ABOUT: str = "A remote desktop app, written in Blood: see and use your own computers from any of them. It is being built and is not out yet."
+priv const ABOUT: str = "A remote desktop app, written in Blood, being made so that you can use your own computers from any of them. It is not out yet."
 priv const POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
 
 pub fn main() -> u8 {
@@ -20,6 +20,8 @@ priv fn say(what: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn build(dev: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     copy("site/files", "docs")?
+    // Without this file GitHub Pages would put the page through a program of its own.
+    std.sys.Fs.write("docs/.nojekyll", [])?
     std.sys.Fs.write("docs/favicon.svg", std.bytes.of_str(ICON))?
     art.write("docs")?
     compile(dev)?

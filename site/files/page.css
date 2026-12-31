@@ -53,9 +53,11 @@ img, canvas { display: block; image-rendering: pixelated }
 .between { width: 1px; height: 12px; background: var(--rule) }
 .sky { position: relative; height: var(--moon) }
 /* On whole pixels, or the dots come out uneven. */
-#moon { position: absolute; left: calc(50% - var(--moon) / 2); top: 0; width: var(--moon); height: var(--moon); border-radius: 50%; touch-action: pan-y }
-#moon > * { position: absolute; inset: 0; width: 100%; height: 100% }
-#moon img { -webkit-user-drag: none; user-select: none }
+.still, .live { position: absolute; left: calc(50% - var(--moon) / 2); top: 0; width: var(--moon); height: var(--moon) }
+#moon { position: absolute; inset: 0; border-radius: 50%; touch-action: pan-y }
+#moon canvas { width: 100%; height: 100% }
+/* Not there, so not seen, so the program for it is never loaded. */
+@media (prefers-reduced-motion: reduce) { .live { display: none } }
 .name { position: absolute; z-index: 1; left: 50%; top: 50%; translate: -50% -50%; pointer-events: none }
 .name img { width: calc(var(--n) * var(--dot)); height: auto; max-width: none }
 .lead, .state { position: absolute; z-index: 2; bottom: 8px; width: 306px; text-wrap: pretty }
@@ -66,7 +68,7 @@ img, canvas { display: block; image-rendering: pixelated }
 .hot { color: var(--hot) }
 .w { --n: 600 }
 /* In a low window the Moon stands higher and loses its top, so that the words come into sight. */
-@media (max-height: 800px) and (min-width: 1008px), (min-width: 1008px) and (max-width: 1255px) { .top { padding-top: 0; margin-top: -50px } .corner { top: 66px } }
+@media (max-height: 800px) and (min-width: 1256px) { .top { padding-top: 0; margin-top: -50px } .corner { top: 66px } }
 
 /* ---- the sections: what one is about at the left, and what is said of it ---- */
 main { padding-inline: var(--side) }
@@ -80,13 +82,15 @@ section > div { min-width: 0 }
 .more + .more { margin-top: 1em }
 .keys { display: grid; grid-template-columns: minmax(0, 1fr) 284px; column-gap: 60px; align-items: start }
 .pad { width: 284px; height: auto }
-.screens { width: 850px; max-width: 100%; height: auto; margin-bottom: 40px }
-.stand li { display: grid; grid-template-columns: 52px minmax(0, 1fr) 17ch; column-gap: 26px; align-items: center; padding: 15px 0 }
+.screens, .code { max-width: 100%; height: auto; margin-bottom: 40px }
+.stand li { display: grid; grid-template-columns: 52px minmax(0, 1fr) 20ch; column-gap: 26px; align-items: center; padding: 15px 0 }
 .stand li:first-child { padding-top: 0 }
 .stand img { width: 52px; height: 52px }
 .stand b { font-weight: 400; color: var(--ink); text-wrap: pretty }
-.stand .now b, .stand .now span { color: var(--ink) }
-footer { margin: 170px 0 56px; padding-inline: var(--side); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 40px }
+/* ---- the end: the rim of the Moon over a horizon ---- */
+.rim { margin-top: 170px; overflow: clip; border-bottom: 1px solid var(--rule) }
+.rim img { position: relative; left: 50%; translate: -50%; max-width: none; height: auto }
+footer { margin: 40px 0 56px; padding-inline: var(--side); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 40px }
 
 /* Too narrow for words beside the Moon: they go below it. */
 @media (max-width: 1255px) {
@@ -94,9 +98,10 @@ footer { margin: 170px 0 56px; padding-inline: var(--side); display: flex; flex-
   .w { --n: 480 }
   .words { display: grid; grid-template-columns: 1fr 1fr; gap: 0 60px; margin-top: 22px }
   .lead, .state { position: static; width: auto }
-  .screens { width: 544px }
   section { grid-template-columns: 220px minmax(0, 1fr) }
 }
+/* Lower than the large Moon and the words below it: smaller dots, and a wider name for them. */
+@media (min-width: 1008px) and (max-width: 1255px) and (max-height: 949.98px) { :root { --dot: 1.5px } .w { --n: 640 } }
 @media (max-width: 1007px) {
   :root { --dot: 1.5px; --wide: 620px }
   .w { --n: 344 }
@@ -104,6 +109,7 @@ footer { margin: 170px 0 56px; padding-inline: var(--side); display: flex; flex-
   h2 { margin-bottom: 18px }
   .day { margin: -12px 0 22px }
   .keys { column-gap: 40px }
+  .rim img { width: 660px }
 }
 @media (max-width: 667px) {
   :root { --dot: 1px; --wide: 380px; --side: max(20px, (100% - var(--wide)) / 2) }
@@ -116,8 +122,10 @@ footer { margin: 170px 0 56px; padding-inline: var(--side); display: flex; flex-
   .keys { display: block }
   .pad { margin-top: 34px }
   .stand li { grid-template-columns: 52px minmax(0, 1fr); column-gap: 20px; align-items: start }
-  .stand span { grid-column: 2 }
-  footer { margin-top: 110px }
+  .stand li > span { grid-column: 2; justify-self: start }
+  .stand img { grid-row: span 2 }
+  .rim { margin-top: 110px }
+  .rim img { width: 440px }
 }
 /* A very narrow phone: the name keeps to the window, and the Moon runs out of it. */
 @media (max-width: 351px) { .name img { width: calc(100vw - 8px) } }

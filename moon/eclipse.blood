@@ -4,9 +4,10 @@ namespace moon
 /// How wide and high the live picture of the page is, in dots.
 pub const SIZE: u64 = 380
 
-/// Where the shadow stands before anything moves, and where it comes to rest: how far its middle is from the middle of the Moon, in radii of the
+/// Where the shadow stands before anything moves, where the eclipse is whole, and where it comes to rest: how far its middle is from the middle of the Moon, in radii of the
 /// Moon. At `WHOLE` and below all of the Moon is in it.
 pub const FIRST: f32 = 2.24
+pub const RED_ALL: f32 = 1.6
 pub const REST: f32 = 1.84
 pub const WHOLE: f32 = SHADOW - 1.0
 /// How large the shadow is against the Moon, and the way it comes from: the lower right.

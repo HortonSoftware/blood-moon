@@ -26,6 +26,10 @@ test "the shadow takes the light bit by bit" {
         last = white
     }
     assert last > 50
+    // The opening goes on until nothing is white.
+    assert RED_ALL < WHOLE
+    let (white, _) = count(RED_ALL)
+    assert white < 60
 }
 
 priv fn light(g: Ground, x: u64, y: u64) -> f32 { g.light[y * g.size + x] }

@@ -1,9 +1,10 @@
 //! Which pictures there are.
 namespace press
 
-/// The name for a wide window, for a smaller one, and for a phone.
+/// The name for a wide window, for a smaller one, for a smaller one that is low, and for a phone.
 pub const WIDE: Setting = Setting { wide: 600, stacked: false, below: 0 }
 pub const MIDDLE: Setting = Setting { wide: 480, stacked: false, below: 0 }
+pub const LOW: Setting = Setting { wide: 640, stacked: false, below: 0 }
 pub const PHONE: Setting = Setting { wide: 344, stacked: true, below: 0 }
 
 /// Every picture and what it is called.
@@ -13,7 +14,13 @@ pub fn all() -> Vec<(str, Picture)> {
     out.push(("moon", Picture { wide: moon.SIZE, high: moon.SIZE, pixels: moon.eclipse(g, moon.FIRST) }))
     out.push(("name-wide", name(WIDE)))
     out.push(("name-middle", name(MIDDLE)))
+    out.push(("name-low", name(LOW)))
     out.push(("name-phone", name(PHONE)))
+    out.push(("code", code(false)))
+    out.push(("code-phone", code(true)))
+    out.push(("rim-wide", rim(RIM_WIDE)))
+    out.push(("rim-middle", rim(RIM_MIDDLE)))
+    out.push(("rim-phone", rim(RIM_PHONE)))
     out.push(("pad", pad()))
     out.push(("screens", screens(false)))
     out.push(("screens-phone", screens(true)))

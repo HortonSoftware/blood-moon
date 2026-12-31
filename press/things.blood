@@ -52,12 +52,13 @@ enum Kind { Desk, Lap, Phone }
 
 /// The same moonrise on screens of different shapes, each filled by it.
 pub fn screens(narrow: bool) -> Picture {
-    let all: Vec<(Kind, u64, u64)> = if narrow { [(Kind.Desk, 190, 112), (Kind.Phone, 46, 92)] } else { [(Kind.Desk, 204, 118), (Kind.Lap, 132, 82), (Kind.Phone, 42, 86)] }
-    let gap: u64 = if narrow { 34 } else { 22 }
-    let wide: u64 = 2
+    let all: Vec<(Kind, u64, u64)> = if narrow { [(Kind.Lap, 178, 112), (Kind.Phone, 46, 92)] } else { [(Kind.Desk, 204, 118), (Kind.Lap, 132, 82), (Kind.Phone, 42, 86)] }
+    let gap: u64 = if narrow { 36 } else { 22 }
+    // The foot of a laptop reaches further than its screen.
+    let left: u64 = if narrow { 7 } else { 1 }
+    let wide = left + 1
     for d in all { wide += d.1 + gap }
     let p = Picture.new(wide - gap, 146)
-    let left: u64 = 1
     for d in all {
         device(mut p, d.0, left, d.1, d.2)
         left += d.1 + gap

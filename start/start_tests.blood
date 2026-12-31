@@ -28,7 +28,8 @@ test "the page says that it is not out and whose it is not, once each" {
     let html = said()
     assert std.text.split(html, "not out yet").len() == 2
     assert std.text.split(html, "not connected with Anomaly").len() == 2
-    assert !html.contains("ownload")
+    assert std.text.split(html, "Nothing to download yet").len() == 2
+    assert !html.contains("<button") && !html.contains("<form") && !html.contains(" download=")
 }
 
 test "every address on the page works below a folder" {

@@ -6,7 +6,7 @@ priv fn at(p: Picture, x: u64, y: u64) -> [u8; 4] {
 }
 
 test "the name is black on the Moon and red beyond its rim" {
-    for s in [WIDE, MIDDLE, PHONE] {
+    for s in [WIDE, MIDDLE, LOW, PHONE] {
         let p = name(s)
         let r = moon.radius(moon.SIZE)
         let (black, red) = (0u64, 0u64)
@@ -30,7 +30,7 @@ test "the name is black on the Moon and red beyond its rim" {
 
 test "the middle of the name is the middle of the Moon, dot on dot" {
     // The style sheet centres both, so both need an even number of dots across and down.
-    for s in [WIDE, MIDDLE, PHONE] {
+    for s in [WIDE, MIDDLE, LOW, PHONE] {
         let p = name(s)
         assert p.wide % 2 == 0 && p.high % 2 == 0
     }
@@ -56,5 +56,28 @@ test "a small moon has more red the further something is" {
         for y in 0..p.high { for x in 0..p.wide { sum += at(p, x, y)[0].to_u64() } }
         assert sum < last
         last = sum
+    }
+}
+
+test "the Moon hides the middle of the code and leaves its ends" {
+    for narrow in [false, true] {
+        let p = code(narrow)
+        assert at(p, 6, p.high / 2)[0] > 100
+        assert at(p, p.wide - 7, p.high / 2)[0] > 100
+        let bright: u64 = 0
+        for x in p.wide / 2..p.wide / 2 + 20 { if at(p, x, p.high / 2)[0] > 200 { bright += 1 } }
+        assert bright == 0
+    }
+}
+
+test "the last words fit on their piece of the Moon, and are cut out of it" {
+    for s in [RIM_WIDE, RIM_MIDDLE, RIM_PHONE] {
+        let p = rim(s)
+        assert p.wide == s.wide && p.wide % 2 == 0
+        let holes: u64 = 0
+        for y in p.high / 2..p.high - 14 { for x in p.wide / 4..p.wide * 3 / 4 { if at(p, x, y) == [10, 10, 10, 255] { holes += 1 } } }
+        assert holes > 2000
+        // Below the words there is Moon again, not sky.
+        for x in p.wide / 4..p.wide * 3 / 4 { assert at(p, x, p.high - 4)[3] == 255 }
     }
 }
