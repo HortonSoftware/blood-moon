@@ -15,7 +15,7 @@ priv fn ask_install(is_there: bool) -> Say {
     }
 }
 priv fn ask_remove() -> Say {
-    Say { head: "Remove ${bloodmoon.product.NAME}?", text: "Your other devices can't open this computer any more.", buttons: ["Remove", "Cancel"], bad: false }
+    Say { head: "Remove ${bloodmoon.product.NAME}?", text: "Your other devices will no longer be able to open this computer.", buttons: ["Remove", "Cancel"], bad: false }
 }
 
 /// How it ended. `runs` says whether the host is there now, and `address` whether Tailscale has one for this computer.

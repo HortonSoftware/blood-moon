@@ -111,3 +111,18 @@ test "a name comes out of Windows' UTF-16 whole or not at all" {
     assert name_of([0x50, 0x43, 0x5C, 0x4A, 0xF6, 0x20AC, 0xD83C, 0xDF15]) == .Some("PC\\J\u{F6}\u{20AC}\u{1F315}")
     assert name_of([0x50, 0xD83C]) is .None && name_of([0xD83C, 0x50]) is .None && name_of([0xDF15]) is .None
 }
+
+@target(os: "windows")
+test "Windows' list gets the command with its quotes, and nothing of the test is left there" {
+    provide { std.sys.SystemProcess } {
+        let program = "C:\\Windows\\System32\\reg.exe"
+        // A place of the person's own that nothing reads.
+        let place = "HKCU\\Software\\${bloodmoon.product.SLUG}-test"
+        let command = "\"C:\\Program Files\\Blood Moon\\bloodmoon-setup.exe\" remove"
+        let made = run(program, ["add", place.clone(), "/v", "UninstallString", "/t", "REG_SZ", "/d", command.clone(), "/f"])?
+        let read = run(program, ["query", place.clone(), "/v", "UninstallString"])?
+        let gone = run(program, ["delete", place, "/f"])?
+        assert made.status == (.Code { code: 0 }) && gone.status == (.Code { code: 0 })
+        assert read.stdout.contains("REG_SZ    ${command}")
+    }
+}
