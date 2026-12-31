@@ -1,0 +1,133 @@
+/* The page's look: near-black paper, white and grey words, black on blood red for what counts, and pictures in square dots. It is in the manner of
+   blood-lang.org, written anew. The font is OpenMono under the SIL Open Font License, with its text in fonts/. */
+@font-face { font-family: Kinky; font-weight: 400; font-display: swap; src: url(fonts/openmono-kinky-400.woff2) format("woff2") }
+@font-face { font-family: Kinky; font-weight: 700; font-display: swap; src: url(fonts/openmono-brand-700.woff2) format("woff2") }
+@font-face { font-family: Cond; font-weight: 500; font-display: swap; src: url(fonts/openmono-cond-500.woff2) format("woff2") }
+/* Stand-ins as wide and as high, so that nothing moves when the fonts arrive. */
+@font-face { font-family: "Kinky Stand-in"; src: local("Menlo"), local("Consolas"), local("DejaVu Sans Mono"), local("Courier New"); size-adjust: 99.66%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0% }
+@font-face { font-family: "Cond Stand-in"; src: local("Menlo"), local("Consolas"), local("Courier New"); size-adjust: 87.2%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0% }
+
+:root {
+  color-scheme: dark;
+  --ground: #0a0a0a; --ink: #fff; --title: #f2f2f2; --quiet: #a8a6a4; --rule: #3a3a3a; --guide: #545352;
+  --red: #e2203c; --cut: #000; --hot: #ff4059;
+  --text: Kinky, "Kinky Stand-in", ui-monospace, Menlo, Consolas, monospace;
+  --head: Cond, "Cond Stand-in", var(--text);
+  /* How large a dot of the big picture is. The Moon is 380 of them. */
+  --dot: 2px; --moon: calc(380 * var(--dot));
+  --wide: 1200px;
+  --side: max(24px, (100% - var(--wide)) / 2);
+  font: 400 16px/1.65 var(--text);
+  font-variant-ligatures: none;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  background: var(--ground);
+  color: var(--quiet);
+}
+* { box-sizing: border-box }
+body { margin: 0; overflow-x: clip }
+h1, h2, p, ul { margin: 0; padding: 0; font: inherit }
+ul { list-style: none }
+a { color: inherit; text-decoration: none; -webkit-tap-highlight-color: transparent }
+img, canvas { display: block; image-rendering: pixelated }
+::selection { background: var(--red); color: var(--cut) }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px }
+.inks { position: absolute; width: 0; height: 0 }
+.skip { position: absolute; z-index: 9; left: 24px; top: -4rem; padding: .3em 1ch; background: var(--red); color: var(--cut); font-weight: 700 }
+.skip:focus { top: .6rem }
+
+/* ---- black on a plate of red ink with worn edges ---- */
+.stamp { position: relative; z-index: 0; display: inline-block; padding-inline: .55ch; color: var(--cut); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; line-height: 1.4 }
+.stamp::before { content: ""; position: absolute; z-index: -1; inset: 0 -1px; background: var(--red); filter: url(#ink) }
+
+.go { color: var(--hot) }
+.corner a, .go { padding-block: 4px }
+:is(.corner a, .go):focus-visible { background: var(--red); color: var(--cut); box-shadow: .35ch 0 var(--red), -.35ch 0 var(--red) }
+@media (hover: hover) { :is(.corner a, .go):hover { background: var(--red); color: var(--cut); box-shadow: .35ch 0 var(--red), -.35ch 0 var(--red) } }
+
+/* ---- the Moon with the name across it, and what this is in the two corners that it leaves free ---- */
+/* A narrow phone cuts the sides of the Moon off. */
+.top { position: relative; overflow-x: clip; padding: 40px var(--side) 0 }
+.corner { position: absolute; z-index: 3; top: 16px; right: 24px; display: flex; align-items: center; gap: 14px }
+.between { width: 1px; height: 12px; background: var(--rule) }
+.sky { position: relative; height: var(--moon) }
+/* On whole pixels, or the dots come out uneven. */
+.still, .live { position: absolute; left: calc(50% - var(--moon) / 2); top: 0; width: var(--moon); height: var(--moon) }
+#moon { position: absolute; inset: 0; border-radius: 50%; touch-action: pan-y }
+#moon canvas { width: 100%; height: 100% }
+/* Not there, so not seen, so the program for it is never loaded. */
+@media (prefers-reduced-motion: reduce) { .live { display: none } }
+.name { position: absolute; z-index: 1; left: 50%; top: 50%; translate: -50% -50%; pointer-events: none }
+.name img { width: calc(var(--n) * var(--dot)); height: auto; max-width: none }
+.lead, .state { position: absolute; z-index: 2; bottom: 8px; width: 306px; text-wrap: pretty }
+.lead { left: var(--side); color: var(--ink) }
+.state { right: var(--side); width: 282px }
+.lead p + p, .state p + p { margin-top: 1em }
+.lead .stamp { margin-right: .8ch }
+.hot { color: var(--hot) }
+.w { --n: 600 }
+/* In a low window the Moon stands higher and loses its top, so that the words come into sight. */
+@media (max-height: 800px) and (min-width: 1256px) { .top { padding-top: 0; margin-top: -50px } .corner { top: 66px } }
+
+/* ---- the sections: what one is about at the left, and what is said of it ---- */
+main { padding-inline: var(--side) }
+section { display: grid; grid-template-columns: 280px minmax(0, 1fr); column-gap: 38px; margin-top: 150px }
+h2 { font: 500 21px/1.35 var(--head); letter-spacing: .04em; text-transform: uppercase; color: var(--title) }
+.day { margin-top: 10px }
+section > div { min-width: 0 }
+.say { font-size: 24px; line-height: 1.5; color: var(--ink); max-width: 34em; text-wrap: pretty }
+.say + .more { margin-top: 18px }
+.more { max-width: 62ch; text-wrap: pretty }
+.more + .more { margin-top: 1em }
+.keys { display: grid; grid-template-columns: minmax(0, 1fr) 284px; column-gap: 60px; align-items: start }
+.pad { width: 284px; height: auto }
+.screens, .code { max-width: 100%; height: auto; margin-bottom: 40px }
+.stand li { display: grid; grid-template-columns: 52px minmax(0, 1fr) 20ch; column-gap: 26px; align-items: center; padding: 15px 0 }
+.stand li:first-child { padding-top: 0 }
+.stand img { width: 52px; height: 52px }
+.stand b { font-weight: 400; color: var(--ink); text-wrap: pretty }
+/* ---- the end: the rim of the Moon over a horizon ---- */
+.rim { margin-top: 170px; overflow: clip; border-bottom: 1px solid var(--rule) }
+.rim img { position: relative; left: 50%; translate: -50%; max-width: none; height: auto }
+footer { margin: 40px 0 56px; padding-inline: var(--side); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 40px }
+
+/* Too narrow for words beside the Moon: they go below it. */
+@media (max-width: 1255px) {
+  :root { --wide: 960px }
+  .w { --n: 480 }
+  .words { display: grid; grid-template-columns: 1fr 1fr; gap: 0 60px; margin-top: 22px }
+  .lead, .state { position: static; width: auto }
+  section { grid-template-columns: 220px minmax(0, 1fr) }
+}
+/* Lower than the large Moon and the words below it: smaller dots, and a wider name for them. */
+@media (min-width: 1008px) and (max-width: 1255px) and (max-height: 949.98px) { :root { --dot: 1.5px } .w { --n: 640 } }
+@media (max-width: 1007px) {
+  :root { --dot: 1.5px; --wide: 620px }
+  .w { --n: 344 }
+  section { display: block; margin-top: 110px }
+  h2 { margin-bottom: 18px }
+  .day { margin: -12px 0 22px }
+  .keys { column-gap: 40px }
+  .rim img { width: 660px }
+}
+@media (max-width: 667px) {
+  :root { --dot: 1px; --wide: 380px; --side: max(20px, (100% - var(--wide)) / 2) }
+  .top { padding-top: 62px }
+  .corner { right: 20px }
+  .words { display: block; margin-top: 30px }
+  .state { margin-top: 1em }
+  .say { font-size: 20px }
+  section { margin-top: 96px }
+  .keys { display: block }
+  .pad { margin-top: 34px }
+  .stand li { grid-template-columns: 52px minmax(0, 1fr); column-gap: 20px; align-items: start }
+  .stand li > span { grid-column: 2; justify-self: start }
+  .stand img { grid-row: span 2 }
+  .rim { margin-top: 110px }
+  .rim img { width: 440px }
+}
+/* A very narrow phone: the name keeps to the window, and the Moon runs out of it. */
+@media (max-width: 351px) { .name img { width: calc(100vw - 8px) } }
+@media (forced-colors: active) { .stamp { forced-color-adjust: none } }
+@media print { :root { --ground: #fff; --ink: #000; --title: #000; --quiet: #333 } .corner { display: none } }

@@ -1,0 +1,38 @@
+namespace start
+
+priv fn said() -> str { web.page(web.Head { title: "t" }) { v => page("page.wasm", mut v) } }
+
+test "a picture comes out of its PNG file as it went in" {
+    let p = press.Picture { wide: 2, high: 2, pixels: [220, 31, 59, 255, 0, 0, 0, 0, 0, 0, 0, 0, 220, 31, 59, 255] }
+    let file = png(p)
+    assert file[0..8] == b"\x89PNG\r\n\x1a\n"
+    let at = std.bytes.find(file, 0, file.len(), b"IDAT")
+    let n = std.bytes.find(file, 0, file.len(), b"IEND")
+    let rows = std.compress.deflate.inflate_zlib(file[at + 4..n - 8], std.compress.deflate.Options {})?
+    // Red is the first colour and nothing the second; the second row is the difference to the first.
+    assert rows == [2, 0x01, 2, 0x0F]
+}
+
+test "no picture has more colours than its file can hold" {
+    for (_, p) in press.all() {
+        let seen: Vec<[u8; 4]> = []
+        for i in 0..p.pixels.len() / 4 {
+            let c: [u8; 4] = [p.pixels[i * 4], p.pixels[i * 4 + 1], p.pixels[i * 4 + 2], p.pixels[i * 4 + 3]]
+            if !seen.contains(c) { seen.push(c) }
+        }
+        assert seen.len() <= 16
+    }
+}
+
+test "the page says that it is not out and whose it is not, once each" {
+    let html = said()
+    assert std.text.split(html, "not out yet").len() == 2
+    assert std.text.split(html, "not connected with Anomaly").len() == 2
+    assert std.text.split(html, "Nothing to download yet").len() == 2
+    assert !html.contains("<button") && !html.contains("<form") && !html.contains(" download=")
+}
+
+test "every address on the page works below a folder" {
+    let html = said()
+    assert !html.contains("src=\"/") && !html.contains("href=\"/") && !html.contains("srcset=\"/")
+}

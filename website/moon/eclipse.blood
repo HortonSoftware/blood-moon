@@ -1,0 +1,65 @@
+//! The shadow of the Earth goes over the Moon. Outside of it the Moon is white; inside only the red light of all sunrises and sunsets gets there.
+namespace moon
+
+/// How wide and high the live picture of the page is, in dots.
+pub const SIZE: u64 = 380
+
+/// Where the shadow stands before anything moves, where the eclipse is whole, and where it comes to rest: how far its middle is from the middle of the Moon, in radii of the
+/// Moon. At `WHOLE` and below all of the Moon is in it.
+pub const FIRST: f32 = 2.24
+pub const RED_ALL: f32 = 1.6
+pub const REST: f32 = 1.84
+pub const WHOLE: f32 = SHADOW - 1.0
+/// How large the shadow is against the Moon, and the way it comes from: the lower right.
+pub const SHADOW: f32 = 2.65
+const WAY: (f32, f32) = (0.93, 0.367)
+
+/// Ink from dark to light, for what lies in the shadow and for what the sun still reaches.
+pub const RED: [[u8; 3]; 5] = [[10, 10, 10], [124, 20, 38], [226, 32, 60], [255, 64, 89], [255, 255, 255]]
+pub const WHITE: [[u8; 3]; 5] = [[10, 10, 10], [84, 80, 78], [168, 164, 160], [242, 242, 242], [255, 255, 255]]
+/// The screen: the order in which the dots of a tile of 4 by 4 take the lighter ink.
+priv const SCREEN: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// The ink of a dot with this tone.
+@inline(always)
+pub fn inked(x: u64, y: u64, tone: f32, inks: [[u8; 3]; 5]) -> [u8; 3] {
+    let at = std.f32.clamp(tone, 0.0, 1.0) * 4.0
+    let k = std.f32.min(at, 3.0).to_u64()
+    if at - k.to_f32() > over(x, y) { inks[k + 1] } else { inks[k] }
+}
+@inline(always)
+priv fn over(x: u64, y: u64) -> f32 { (SCREEN[(y & 3) * 4 + (x & 3)].to_f32() + 0.5) / 16.0 }
+
+/// The Moon with the shadow at `far`: red, green, blue and how solid for each dot, row by row. The sky is clear.
+pub fn eclipse(g: Ground, far: f32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(g.size * g.size * 4, 0u8)
+    let (r, half) = (radius(g.size), g.size.to_f32() * 0.5)
+    let (sx, sy) = (far * WAY.0, far * WAY.1)
+    for y in 0..g.size {
+        let dy = (y.to_f32() + 0.5 - half) / r - sy
+        for x in 0..g.size {
+            let i = y * g.size + x
+            let light = g.light[i]
+            if light < 0.0 { continue }
+            let dx = (x.to_f32() + 0.5 - half) / r - sx
+            let c = shaded(x, y, light, std.f32.sqrt(dx * dx + dy * dy))
+            let o = i * 4
+            out[o] = c[0]
+            out[o + 1] = c[1]
+            out[o + 2] = c[2]
+            out[o + 3] = 255
+        }
+    }
+    out
+}
+
+/// The ink of a dot that is so light in itself, `off` radii of the Moon from the middle of the shadow.
+@inline(always)
+pub fn shaded(x: u64, y: u64, light: f32, off: f32) -> [u8; 3] {
+    // Deep in the shadow it is darkest; at its edge the red glows.
+    let deep = std.f32.min(off / SHADOW, 1.0)
+    let sun = (off - SHADOW) / 0.10
+    // The two inks meet in the same screen of dots.
+    if sun > over(y, x) { return inked(x, y, 0.16 + light * 0.90, WHITE) }
+    inked(x, y, light * (0.45 + 0.50 * deep * deep * deep) + 0.045 + 0.10 * std.f32.max(0.0, 1.0 + sun * 0.4), RED)
+}

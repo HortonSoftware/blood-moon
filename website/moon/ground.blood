@@ -1,0 +1,163 @@
+//! The near side of the Moon, from where its seas and craters are: how light every dot of it is under a full moon.
+namespace moon
+
+/// Latitude to the north and longitude to the east, in degrees, and how far the thing reaches from there.
+@derive(Copy)
+priv struct Place { north: f32, east: f32, far: f32 }
+
+/// The dark seas. A large one is a few circles that run into each other.
+priv const SEAS: [Place; 32] = [
+    Place { north: 34.0, east: -17.0, far: 18.5 }, Place { north: 28.0, east: 18.0, far: 11.5 }, Place { north: 9.0, east: 28.0, far: 11.5 },
+    Place { north: 5.0, east: 37.0, far: 9.0 }, Place { north: 15.0, east: 34.0, far: 7.0 }, Place { north: 17.0, east: 59.0, far: 8.0 },
+    Place { north: -4.0, east: 51.0, far: 9.0 }, Place { north: -13.0, east: 52.0, far: 7.0 }, Place { north: -15.0, east: 35.0, far: 6.0 },
+    Place { north: -19.0, east: -15.0, far: 9.0 }, Place { north: -24.0, east: -10.0, far: 6.0 }, Place { north: -24.0, east: -39.0, far: 7.0 },
+    Place { north: -10.0, east: -23.0, far: 7.5 }, Place { north: 4.0, east: -31.0, far: 8.0 }, Place { north: 20.0, east: -58.0, far: 12.0 },
+    Place { north: 9.0, east: -50.0, far: 12.0 }, Place { north: -4.0, east: -46.0, far: 11.0 }, Place { north: 34.0, east: -56.0, far: 10.0 },
+    Place { north: 45.0, east: -52.0, far: 8.0 }, Place { north: 13.0, east: 4.0, far: 4.5 }, Place { north: 2.0, east: -1.0, far: 4.0 },
+    Place { north: 56.0, east: -38.0, far: 5.0 }, Place { north: 58.0, east: -22.0, far: 5.0 }, Place { north: 59.0, east: -6.0, far: 4.5 },
+    Place { north: 58.0, east: 10.0, far: 4.5 }, Place { north: 55.0, east: 24.0, far: 4.0 }, Place { north: 45.0, east: -32.0, far: 4.0 },
+    Place { north: 38.0, east: 29.0, far: 4.0 }, Place { north: -5.0, east: -68.0, far: 2.8 }, Place { north: 51.0, east: -9.0, far: 1.9 },
+    Place { north: 13.0, east: 86.0, far: 6.0 }, Place { north: -2.0, east: 87.0, far: 6.0 }
+]
+
+/// Young craters with bright dust around them; `far` is how far the dust goes. The first one, Tycho, throws the long rays.
+priv const BRIGHT: [Place; 14] = [
+    Place { north: -43.0, east: -11.0, far: 13.0 }, Place { north: 10.0, east: -20.0, far: 11.0 }, Place { north: 8.0, east: -38.0, far: 7.0 },
+    Place { north: 24.0, east: -47.5, far: 6.0 }, Place { north: 16.0, east: 47.0, far: 5.0 }, Place { north: -9.0, east: 61.0, far: 5.0 },
+    Place { north: -32.0, east: 54.0, far: 8.0 }, Place { north: -11.5, east: 26.0, far: 3.5 }, Place { north: -11.0, east: 69.0, far: 6.0 },
+    Place { north: 73.0, east: -10.0, far: 7.0 }, Place { north: 46.0, east: 44.0, far: 4.5 }, Place { north: 50.0, east: 17.5, far: 3.5 },
+    Place { north: 30.0, east: -1.0, far: 3.0 }, Place { north: -30.0, east: -52.0, far: 5.0 }
+]
+
+/// Craters large enough to be seen as rings.
+priv const RINGS: [Place; 24] = [
+    Place { north: -43.0, east: -11.0, far: 1.7 }, Place { north: 10.0, east: -20.0, far: 1.8 }, Place { north: -58.0, east: -14.0, far: 3.8 },
+    Place { north: -9.0, east: -2.0, far: 2.6 }, Place { north: -13.0, east: -3.0, far: 2.0 }, Place { north: -18.0, east: -2.0, far: 1.6 },
+    Place { north: -11.5, east: 26.0, far: 1.8 }, Place { north: -13.0, east: 24.0, far: 1.7 }, Place { north: -18.0, east: 24.0, far: 1.8 },
+    Place { north: -9.0, east: 61.0, far: 2.2 }, Place { north: -25.0, east: 61.0, far: 2.9 }, Place { north: -17.5, east: -40.0, far: 1.9 },
+    Place { north: 30.0, east: -4.0, far: 1.4 }, Place { north: 50.0, east: 17.5, far: 1.5 }, Place { north: 44.0, east: 17.0, far: 1.7 },
+    Place { north: -41.0, east: 14.0, far: 2.2 }, Place { north: -33.0, east: 1.0, far: 3.1 }, Place { north: -29.5, east: -3.0, far: 1.8 },
+    Place { north: -50.0, east: -6.0, far: 2.7 }, Place { north: -45.0, east: -40.0, far: 2.6 }, Place { north: 8.0, east: -38.0, far: 1.0 },
+    Place { north: 24.0, east: -47.5, far: 1.2 }, Place { north: -21.0, east: 33.0, far: 2.0 }, Place { north: 32.0, east: 57.0, far: 2.0 }
+]
+
+/// A place on the ball: right, up, and towards us.
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, z: f32 }
+priv const DEGREE: f32 = 0.017453293
+priv fn Place.spot(p: Place) -> Spot {
+    let (n, e) = (p.north * DEGREE, p.east * DEGREE)
+    Spot { x: std.f32.cos(n) * std.f32.sin(e), y: std.f32.sin(n), z: std.f32.cos(n) * std.f32.cos(e) }
+}
+/// How far two places are from each other, in radii. For what is near this is the angle.
+@inline(always)
+priv fn Spot.to(a: Spot, b: Spot) -> f32 {
+    let (x, y, z) = (a.x - b.x, a.y - b.y, a.z - b.z)
+    std.f32.sqrt(x * x + y * y + z * z)
+}
+
+/// The Moon, `size` dots wide and high: row by row how light each dot is, 0 to 1, and below 0 where there is only sky.
+pub struct Ground { pub size: u64, pub light: Vec<f32> }
+
+/// How large the ball is in a picture of a size: a dot of sky is left around it.
+pub fn radius(size: u64) -> f32 { size.to_f32() * 0.5 - 1.0 }
+
+pub fn ground(size: u64) -> Ground {
+    let g = Ground { size, light: Vec.filled(size * size, -1.0f32) }
+    let r = radius(size)
+    let half = size.to_f32() * 0.5
+    let seas = [(p.spot(), p.far * DEGREE) for p in SEAS]
+    let bright = [(p.spot(), p.far * DEGREE) for p in BRIGHT]
+    let tycho = bright[0].0
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = ((x.to_f32() + 0.5 - half) / r, (half - y.to_f32() - 0.5) / r)
+            let d = fx * fx + fy * fy
+            if d >= 1.0 { continue }
+            let here = Spot { x: fx, y: fy, z: std.f32.sqrt(1.0 - d) }
+            // The shores wander, in large bays and in small ones.
+            let u = noise(fx * 5.0 + 3.0, fy * 5.0 + 9.0, 1) - 0.5
+            let w = noise(fx * 13.0 + 7.0, fy * 13.0 + 2.0, 2) - 0.5
+            let fine = noise(fx * 34.0, fy * 34.0, 3) - 0.5
+            let shore = u * 0.13 + w * 0.07 + fine * 0.025
+            let dry = 1.0f32
+            for s in seas {
+                let off = here.to(s.0) - s.1 + shore
+                if off < 0.05 { dry = dry * ramp(off, -0.035, 0.03) }
+            }
+            let rough = noise(fx * 60.0, fy * 60.0, 5) - 0.5
+            let land = 0.76 + u * 0.16 + w * 0.14 + fine * 0.18 + rough * 0.12
+            let sea = 0.25 + w * 0.14 + fine * 0.07 + (noise(fx * 3.0, fy * 3.0, 6) - 0.5) * 0.16
+            let light = mix(sea, land, dry)
+            for b in bright {
+                let off = here.to(b.0)
+                if off < b.1 * 1.6 {
+                    let near = 1.0 - off / (b.1 * 1.6)
+                    light += near * near * (0.40 + rough * 0.5 + fine * 0.3)
+                }
+            }
+            light += rays(here, tycho) * std.f32.max(0.0, 0.62 + rough * 0.9 + fine * 1.3 + w * 0.8)
+            // Towards the rim it falls off a little, or the ball would be a plate.
+            light = light * (0.60 + 0.40 * std.f32.sqrt(here.z))
+            g.light[y * size + x] = std.f32.clamp(light, 0.03, 1.0)
+        }
+    }
+    for p in RINGS { g.ring(p.spot(), p.far * DEGREE, 1.0) }
+    // The highlands are full of small ones.
+    let many = size.to_u32() * 2 / 3
+    for i in 0..many {
+        let n = i.to_i32()
+        let p = Place { north: chance(n, 1, 8) * 150.0 - 78.0, east: chance(n, 2, 8) * 160.0 - 80.0, far: 0.55 + 1.7 * chance(n, 3, 8) * chance(n, 4, 8) * chance(n, 5, 8) }
+        g.ring(p.spot(), p.far * DEGREE, 0.75)
+    }
+    g
+}
+
+/// How much of the dust that Tycho threw out lies here.
+priv fn rays(here: Spot, tycho: Spot) -> f32 {
+    let far = here.to(tycho)
+    if far > 1.45 || far < 0.03 { return 0.0 }
+    let way = std.f32.atan2(here.y - tycho.y, here.x - tycho.x)
+    let sum = 0.0f32
+    // Which way each ray goes, how wide it is, and how far it gets.
+    for r in RAYS {
+        let off = std.f32.abs(way - r.0)
+        if off > std.f32.PI { off = 2.0 * std.f32.PI - off }
+        let wide = r.1 * (0.045 / (far + 0.12) * 0.5 + 0.35)
+        if off < wide && far < r.2 {
+            let core = 1.0 - off / wide
+            sum += core * (1.0 - far / r.2) * 0.75
+        }
+    }
+    std.f32.min(sum, 0.5)
+}
+priv const RAYS: [(f32, f32, f32); 12] = [
+    (1.12, 0.085, 1.45), (0.62, 0.07, 1.15), (0.28, 0.06, 0.8), (1.74, 0.07, 0.85), (2.12, 0.08, 1.05), (2.62, 0.07, 0.7), (3.05, 0.09, 0.6),
+    (-2.6, 0.09, 0.4), (-1.9, 0.1, 0.35), (-1.1, 0.1, 0.4), (-0.5, 0.09, 0.55), (1.38, 0.05, 0.7)
+]
+
+/// Presses a crater in: the wall on the far side catches the light, the one on the near side lies in shade.
+priv fn Ground.ring(mut g: Ground, at: Spot, far: f32, much: f32) {
+    let r = radius(g.size)
+    let half = g.size.to_f32() * 0.5
+    // Smaller than a dot or two it is only dirt.
+    if far * r < 1.1 || at.z < 0.12 { return }
+    let (cx, cy, reach) = (half + at.x * r, half - at.y * r, far * r * 1.5 + 1.0)
+    let last = g.size - 1
+    let (x0, x1) = (std.f32.max(cx - reach, 0.0).to_u64(), std.num.min((cx + reach).to_u64(), last))
+    let (y0, y1) = (std.f32.max(cy - reach, 0.0).to_u64(), std.num.min((cy + reach).to_u64(), last))
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let i = y * g.size + x
+            if g.light[i] < 0.0 { continue }
+            let (fx, fy) = ((x.to_f32() + 0.5 - half) / r, (half - y.to_f32() - 0.5) / r)
+            let here = Spot { x: fx, y: fy, z: std.f32.sqrt(std.f32.max(0.0, 1.0 - fx * fx - fy * fy)) }
+            let d = here.to(at) / far
+            if d > 1.35 { continue }
+            // The light comes from the upper left.
+            let slope = ((fx - at.x) * 0.75 - (fy - at.y) * 0.66) / far
+            let by = if d < 0.82 { slope * 0.50 - 0.09 } else if d < 1.12 { 0.20 - slope * 0.20 } else { -slope * 0.07 }
+            g.light[i] = std.f32.clamp(g.light[i] + by * much, 0.03, 1.0)
+        }
+    }
+}

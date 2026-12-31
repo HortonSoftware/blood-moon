@@ -1,0 +1,24 @@
+namespace site
+
+test "the opening goes to the whole eclipse, stands, draws back, and then the clock stops" {
+    let s = State {}
+    s.open()
+    let (steps, whole): (u64, u64) = (0, 0)
+    while s.moves && steps < 1000 {
+        s.step(0.033)
+        if s.far == moon.RED_ALL { whole += 1 }
+        steps += 1
+    }
+    assert whole >= STAND
+    assert s.far == moon.REST
+    // Under five seconds, as nothing on the page can be told to stop.
+    assert steps * 33 < 5000
+}
+
+test "a pointer never sends the shadow further than it can be seen" {
+    let s = State {}
+    s.go(99.0, 4.0)
+    assert s.to == FAR
+    s.go(-99.0, 4.0)
+    assert s.to == -FAR
+}

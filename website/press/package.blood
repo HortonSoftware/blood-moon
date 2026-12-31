@@ -1,0 +1,2 @@
+/// The pictures of the page that do not move, all drawn here: the name, the keys, the screens, the small moons and the card for a shared link.
+Package { name: "press", src: ".", caps: [], test_caps: [], deps: [Dep { name: "moon", source: .Path { path: "../moon" } }] }
