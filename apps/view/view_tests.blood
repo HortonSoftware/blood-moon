@@ -2,7 +2,7 @@
 namespace bloodmoon.view
 
 @derive(Copy)
-pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0 }
+pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0, complete: u64 = 0, codec: bloodmoon.wire.Codec = .Hevc420 }
 
 pub service Teller { fn tale() -> Tale; }
 
@@ -31,7 +31,7 @@ layer Rig(rounds: u64, lose: u64): Watcher, Teller
 
 priv fn new_shared() -> std.sync.Shared<std.sync.Mutex<Far>> { std.sync.Shared.new_mutex<Far>(new_far()) }
 priv fn new_far() -> Far {
-    let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000 }
+    let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420).with(.H264), bits_per_second: 40_000_000 }
     Far { host: bloodmoon.session.Host.new(settings, 9), tale: Tale {} }
 }
 
@@ -42,12 +42,13 @@ priv fn play(mut f: Far, arrived: Vec<bloodmoon.sim.Parcel>, now: u64) -> Vec<Ve
     while f.host.next_event() is .Some(e) {
         match e {
             .Ask { caller } => f.host.answer(caller, .Allowed { device: "mac" }, now)
-            .Start(_) => {
+            .Start(w) => {
+                f.tale.codec = if w.codecs.contains(.Hevc420) { .Hevc420 } else { .H264 }
                 f.tale.streams += 1
                 f.tale.base = 0
                 f.tale.next_us = now
                 let _ = f.host.stream(bloodmoon.wire.StreamConfig {
-                    config: f.tale.streams, codec: .Hevc420, size: bloodmoon.picture.Size { width: 64, height: 64 }, rate: 60,
+                    config: f.tale.streams, codec: f.tale.codec, size: bloodmoon.picture.Size { width: 64, height: 64 }, rate: 60,
                     color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
                 })
             }
@@ -60,6 +61,7 @@ priv fn play(mut f: Far, arrived: Vec<bloodmoon.sim.Parcel>, now: u64) -> Vec<Ve
         f.tale.next_us += bloodmoon.sim.FRAME_US
         f.tale.frame += 1
         let n = f.tale.frame
+        if f.tale.base == 0 { f.tale.complete += 1 }
         let data = bloodmoon.sim.pattern(n, 9000)
         f.host.frame(bloodmoon.wire.Frame { config: f.tale.streams, frame: n, base: f.tale.base, shown_us: now - 900, encoded_us: now - 100, data }, now)
         f.tale.base = n
@@ -106,5 +108,70 @@ test "with loss every frame still arrives in order and whole, and the loss is co
         let lost = r.numbers.sent - r.numbers.came
         assert lost * 40 <= r.numbers.sent && lost * 60 >= r.numbers.sent
         assert r.numbers.asked > 0
+    }
+}
+
+/// What goes wrong in `Faulty`.
+@derive(Copy, Eq)
+pub enum Fault {
+    /// There is no decoder for HEVC, and `open` says so.
+    NoHevc,
+    /// `open` works, but no picture ever comes out.
+    NeverDecodes,
+    /// Everything fails until this time, as when the system has lost the decoder for a while.
+    Until(u64),
+}
+
+/// A sink that fails. It keeps nothing.
+layer Faulty(fault: Fault): bloodmoon.seams.ViewerSink needs { bloodmoon.seams.PacketClock } {
+    let events: std.sync.Shared<std.sync.Mutex<std.VecDeque<bloodmoon.seams.SinkEvent>>> =
+        std.sync.Shared.new_mutex<std.VecDeque<bloodmoon.seams.SinkEvent>>(std.VecDeque.new())
+    fn open(stream: bloodmoon.wire.StreamConfig) fails { bloodmoon.seams.SinkError } {
+        if fault == .NoHevc && stream.codec == .Hevc420 { fail .NoDecoder }
+        if fault is .Until(us) && bloodmoon.seams.PacketClock.now_us() < us { fail .System { code: 1 } }
+    }
+    fn show(move frame: bloodmoon.wire.Frame) fails { bloodmoon.seams.SinkError } {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let event: bloodmoon.seams.SinkEvent = if fault == .NeverDecodes { .Broken { frame: frame.frame, last_good: 0 } }
+            else { .Shown { frame: frame.frame, decoded_us: now, shown_us: now } }
+        std.sync.Shared.with_mutex<std.VecDeque<bloodmoon.seams.SinkEvent>, ()>(events, { mut e => e.push_back(event) })
+    }
+    fn pointer(_place: bloodmoon.wire.PointerPlace) { () }
+    fn shape(move _image: bloodmoon.wire.PointerImage) { () }
+    fn status(_now: bloodmoon.wire.HostStatus) { () }
+    fn poll() -> Option<bloodmoon.seams.SinkEvent> {
+        std.sync.Shared.with_mutex<std.VecDeque<bloodmoon.seams.SinkEvent>, Option<bloodmoon.seams.SinkEvent>>(events, { mut e => e.pop_front() })
+    }
+}
+
+priv fn takes_both() -> bloodmoon.session.ViewerSettings {
+    bloodmoon.session.ViewerSettings { codecs: settings().codecs.with(.H264), ..settings() }
+}
+
+test "without a decoder the viewer leaves at once, instead of asking for complete pictures for ever" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.NoHevc), Rig(5000, 0), OneKey } {
+        let r = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+        assert Teller.tale().complete <= 2 && Teller.tale().rounds < 1000 && r.shown == 0
+    }
+}
+
+test "a codec without a decoder is exchanged for one that works" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.NoHevc), Rig(3000, 0), OneKey } {
+        let r = watch(takes_both(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+        assert Teller.tale().codec == .H264 && Teller.tale().complete <= 4 && r.shown >= 160
+    }
+}
+
+test "a decoder that opens but never gives a picture ends it too, after a few tries" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.NeverDecodes), Rig(60_000, 0), OneKey } {
+        let _ = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+        assert Teller.tale().complete >= 5 && Teller.tale().complete <= 8 && Teller.tale().rounds < 12_000
+    }
+}
+
+test "a decoder that comes back is used again" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.Until(3_000_000)), Rig(8000, 0), OneKey } {
+        let r = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+        assert Teller.tale().rounds > 7900 && Teller.tale().complete <= 6 && r.shown >= 200
     }
 }

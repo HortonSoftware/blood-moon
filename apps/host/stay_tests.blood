@@ -1,0 +1,134 @@
+/// The same loop when something happens to the session that lasts: the device is blocked, or the address goes away.
+namespace bloodmoon.host
+
+/// What a viewer that stays was told.
+@derive(Copy)
+pub struct Stay {
+    joined: u64 = 0,
+    resumed: u64 = 0,
+    frames: u64 = 0,
+    last_frame_us: u64 = 0,
+    sent_away: u64 = 0,
+    unsure: u64 = 0,
+    gone: u64 = 0,
+    ended: Option<bloodmoon.wire.ByeWhy> = .None,
+}
+
+pub service Watcher {
+    fn stay() -> Stay;
+    fn lose_address(at_us: u64);
+}
+
+priv struct Seat { viewer: bloodmoon.session.Viewer, stay: Stay, stop_us: u64, lost_us: u64 }
+
+layer Stays(stop_us: u64): Keeper, Watcher
+    needs { bloodmoon.sim.ClockControl, bloodmoon.sim.NetControl, bloodmoon.seams.PacketClock } {
+    let seat: std.sync.Shared<std.sync.Mutex<Seat>> = new_seat(stop_us)
+    fn should_stop() -> bool {
+        bloodmoon.sim.ClockControl.advance(1000)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let arrived = bloodmoon.sim.NetControl.take_sent()
+        let out = std.sync.Shared.with_mutex<Seat, Vec<Vec<u8>>>(seat, { mut s => sit(mut s, arrived, now) })
+        for p in out { bloodmoon.sim.NetControl.deliver(std.sys.SocketAddr.localhost(VIEWER), p) }
+        std.sync.Shared.with_mutex<Seat, bool>(seat, { mut s => now >= s.stop_us })
+    }
+    fn has_address() -> bool {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<Seat, bool>(seat, { mut s => now < s.lost_us })
+    }
+    fn hear(news: News) {
+        std.sync.Shared.with_mutex<Seat, ()>(seat, { mut s =>
+            match news {
+                .Joined { resumed, .. } => { if resumed { s.stay.resumed += 1 } else { s.stay.joined += 1 } }
+                .SentAway => s.stay.sent_away += 1
+                .Unsure => s.stay.unsure += 1
+                .Gone => s.stay.gone += 1
+                _ => ()
+            }
+        })
+    }
+    fn stay() -> Stay { std.sync.Shared.with_mutex<Seat, Stay>(seat, { mut s => s.stay }) }
+    fn lose_address(at_us: u64) { std.sync.Shared.with_mutex<Seat, ()>(seat, { mut s => s.lost_us = at_us }) }
+}
+
+priv fn new_seat(stop_us: u64) -> std.sync.Shared<std.sync.Mutex<Seat>> {
+    std.sync.Shared.new_mutex<Seat>(Seat { viewer: new_far().viewer, stay: Stay {}, stop_us, lost_us: std.u64.MAX })
+}
+
+priv fn sit(mut s: Seat, arrived: Vec<bloodmoon.sim.Parcel>, now: u64) -> Vec<Vec<u8>> {
+    for p in arrived { s.viewer.receive(p.packet, now) }
+    while s.viewer.next_event() is .Some(e) {
+        match e {
+            .Frame(_) => { s.stay.frames += 1; s.stay.last_frame_us = now }
+            .Ended(why) => s.stay.ended = .Some(why)
+            _ => ()
+        }
+    }
+    // The clock stands still once the program stops, so a viewer that is still here would never see the end.
+    if s.stay.resumed > 0 && now + 300_000 >= s.stop_us { s.viewer.close(now) }
+    let out: Vec<Vec<u8>> = []
+    let packet: Vec<u8> = []
+    while s.viewer.next_packet(now, mut packet) { out.push(packet.clone()) }
+    out
+}
+
+/// Says yes until `until_us`, and `then` from there on.
+layer Until(until_us: u64, then: bloodmoon.seams.RefusedBecause): bloodmoon.seams.Door needs { bloodmoon.seams.PacketClock } {
+    fn admit(_caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
+        if bloodmoon.seams.PacketClock.now_us() < until_us { .Allowed { device: "mac" } } else { .Refused(then) }
+    }
+}
+
+test "a device that is blocked while it watches is sent away within three seconds, and gets nothing after that" {
+    provide {
+        bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSource, Notes, Until(3_000_000, .Blocked), DoorHere, Stays(8_000_000)
+    } {
+        let _ = serve(settings(), 3, 1000)?
+        let s = Watcher.stay()
+        assert s.joined == 1 && s.sent_away == 1 && s.gone == 1 && s.unsure == 0
+        assert s.ended == .Some(.Blocked)
+        assert s.last_frame_us > 2_900_000 && s.last_frame_us < 5_100_000
+        assert Hands.releases() >= 2
+    }
+}
+
+test "when Tailscale stops answering, the session goes on for ten seconds and then ends" {
+    provide {
+        bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSource, Notes, Until(3_000_000, .Unknown), DoorHere, Stays(20_000_000)
+    } {
+        let _ = serve(settings(), 3, 1000)?
+        let s = Watcher.stay()
+        assert s.joined == 1 && s.unsure == 1 && s.sent_away == 0 && s.gone == 1
+        assert s.last_frame_us > 10_000_000 && s.last_frame_us < 13_100_000
+    }
+}
+
+test "the address goes away and comes back: the loop ends, and the viewer goes on in the same session" {
+    provide {
+        bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSource, Notes, Until(std.u64.MAX, .Blocked), DoorHere, Stays(12_000_000)
+    } {
+        let h = bloodmoon.session.Host.new(settings(), 3)
+        Watcher.lose_address(4_000_000)
+        assert (try serve_with(mut h, 1000)) is .Err(.AddressGone)
+        let first = Watcher.stay()
+        assert first.joined == 1 && first.last_frame_us > 3_900_000 && first.last_frame_us < 5_100_000
+        // Nobody holds a key while there is no socket.
+        assert Hands.releases() >= 1
+        bloodmoon.sim.ClockControl.advance(1_500_000)
+        Watcher.lose_address(std.u64.MAX)
+        serve_with(mut h, 1000)?
+        let s = Watcher.stay()
+        assert s.joined == 1 && s.resumed == 1 && s.sent_away == 0
+        assert s.frames > first.frames + 200 && s.last_frame_us > 11_600_000
+    }
+}
+
+test "a viewer that knocks while the host is stopping doesn't come in" {
+    provide {
+        bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSource, Notes, Until(std.u64.MAX, .Blocked), DoorHere, Stays(2000)
+    } {
+        let _ = serve(settings(), 3, 1000)?
+        let s = Watcher.stay()
+        assert s.joined == 0 && s.frames == 0
+    }
+}

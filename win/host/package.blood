@@ -1,0 +1,18 @@
+/// Windows: the host as it is installed. One program in two roles: the supervisor, which a person starts, and the worker,
+/// which the supervisor starts.
+Package {
+    name: "bloodmoon.win.host"
+    entry: "bloodmoon.win.host.main"
+    deps: [
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.sim" },
+        Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
+        Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.win.encode", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["timeBeginPeriod"]
+        // No console window.
+        windows: Link { libs: ["winmm"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

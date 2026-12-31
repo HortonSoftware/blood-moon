@@ -20,10 +20,16 @@ pub const PACE_PERCENT: u64 = 150
 priv const HOLD_ABOVE_US: u64 = 150_000
 priv const HOLD_BELOW_US: u64 = 50_000
 
+/// While a viewer is here, `Door` is asked about it again this often. So this is about how long a blocked device can stay.
+pub const RECHECK_US: u64 = 2_000_000
+/// How long a viewer may stay after the last yes when no clear answer comes any more, for example while Tailscale restarts.
+pub const GRACE_US: u64 = 10_000_000
+
 /// What the host's app has to do.
 @derive(Eq, Show)
 pub enum HostEvent {
-    /// Somebody wants to come in. Ask `Door`, then call `Host.answer` with the same address.
+    /// Somebody wants to come in, or it is time to ask again about the one who is. Ask `Door`, then call `Host.answer` with
+    /// the same address.
     Ask { caller: std.sys.SocketAddr },
     /// This device is in. `resumed` when it came back to its old session.
     Joined { device: str, resumed: bool },
@@ -46,6 +52,9 @@ pub enum HostEvent {
     Away { device: str },
     /// Its session is over.
     Left { device: str, why: bloodmoon.wire.ByeWhy },
+    /// Its session is over because nobody could say for `GRACE_US` who it is. It isn't told. It asks to come in again by
+    /// itself, and gets an answer once `Door` says yes.
+    Unsure { device: str },
 }
 
 /// Counts since the host was made, and what was measured last.
@@ -92,6 +101,9 @@ priv struct Guest {
     floor: u64 = 0,
     number: u64 = 0,
     heard_us: u64 = 0,
+    /// When `Door` last said yes, and when to ask it again.
+    sure_us: u64 = 0,
+    recheck_us: u64 = 0,
     view_only: bool = false,
     timing: Timing,
     control: Outbox<bloodmoon.wire.Control>,
@@ -140,6 +152,8 @@ pub struct Host {
     priv refusals: Vec<(std.sys.SocketAddr, bloodmoon.wire.Refused)>,
     priv refused: u64,
     priv guest: Guest,
+    /// Nobody comes in any more.
+    priv closing: bool,
     priv leaving: Vec<Leaving>,
     priv picture: PictureOut,
     priv shapes: Vec<ShapeOut>,
@@ -171,6 +185,7 @@ pub fn Host.new(settings: HostSettings, seed: u64) -> Host {
         refusals: [],
         refused: 0,
         guest: guest_new(std.sys.SocketAddr.localhost(0)),
+        closing: false,
         leaving: [],
         picture: pout_new(),
         shapes: [],
@@ -217,9 +232,29 @@ priv fn let_go(mut h: Host) {
     h.events.push_back(.ReleaseAll)
 }
 
-/// Notices silence. Every way in calls this first, so that nothing old is taken for new after a sleep.
+/// Notices silence, and a yes that is too old. Every way in calls this first, so that nothing old is taken for new after a
+/// sleep.
 priv fn watch_guest(mut h: Host, now_us: u64) {
-    if h.guest.state != .Here || since(now_us, h.guest.heard_us) <= LOST_US { return }
+    if h.guest.state != .Here { return }
+    if since(now_us, h.guest.heard_us) > LOST_US { go_away(mut h); return }
+    if since(now_us, h.guest.sure_us) > GRACE_US {
+        let_go(mut h)
+        h.events.push_back(.Stop)
+        h.events.push_back(.Unsure { device: h.guest.device.clone() })
+        h.guest = guest_new(std.sys.SocketAddr.localhost(0))
+        pout_restart(mut h.picture)
+        return
+    }
+    if now_us >= h.guest.recheck_us {
+        h.guest.recheck_us = now_us + RECHECK_US
+        h.events.push_back(.Ask { caller: h.guest.to })
+    }
+}
+
+/// The host has no network for now, so nobody can be here. A viewer that comes back goes on with its session.
+pub fn Host.cut_off(mut h: Host) { if h.guest.state == .Here { go_away(mut h) } }
+
+priv fn go_away(mut h: Host) {
     h.guest.state = .Away
     h.guest.welcome = false
     h.guest.pointer = newest_new()
@@ -249,6 +284,7 @@ pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, packet: [u8], now_us:
 }
 
 priv fn knock(mut h: Host, move k: Knock) {
+    if h.closing { return }
     let nonce = k.hello.nonce
     if h.guest.state == .Here && nonce == h.guest.nonce {
         // The `Welcome` got lost.
@@ -277,6 +313,8 @@ priv fn knock(mut h: Host, move k: Knock) {
 /// What `Door` said about a caller that `HostEvent.Ask` named.
 pub fn Host.answer(mut h: Host, caller: std.sys.SocketAddr, admission: bloodmoon.seams.Admission, now_us: u64) {
     watch_guest(mut h, now_us)
+    if h.closing { return }
+    if h.guest.state == .Here && caller == h.guest.to { recheck(mut h, admission, now_us) }
     let .Some(i) = h.knocks.find_index({ k => k.from == caller }) else { return }
     let .Some(k) = h.knocks.try_remove(i) else { return }
     // Silence for everyone who isn't allowed.
@@ -313,6 +351,16 @@ pub fn Host.answer(mut h: Host, caller: std.sys.SocketAddr, admission: bloodmoon
     settle(mut h, k, false, now_us)
 }
 
+/// What `Door` says about the viewer that is here. A clear no ends its session at once.
+priv fn recheck(mut h: Host, admission: bloodmoon.seams.Admission, now_us: u64) {
+    match admission {
+        .Allowed { device } => if device == h.guest.device { h.guest.sure_us = now_us } else { dismiss(mut h, .Blocked, now_us) }
+        // Perhaps Tailscale only restarts: `watch_guest` waits for a while.
+        .Refused(.Unknown) => ()
+        .Refused(_) => dismiss(mut h, .Blocked, now_us)
+    }
+}
+
 priv fn shares_codec(a: bloodmoon.wire.CodecSet, b: bloodmoon.wire.CodecSet) -> bool {
     for c in [bloodmoon.wire.Codec.H264, .Hevc420, .Hevc444] { if a.contains(c) && b.contains(c) { return true } }
     false
@@ -346,6 +394,8 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
     h.guest.moved = k.number
     h.guest.view_only = k.hello.view_only
     h.guest.heard_us = now_us
+    h.guest.sure_us = now_us
+    h.guest.recheck_us = now_us + RECHECK_US
     h.guest.resumed = resumed
     h.guest.welcome = true
     h.guest.followed = true
@@ -395,8 +445,12 @@ priv fn dismiss(mut h: Host, why: bloodmoon.wire.ByeWhy, now_us: u64) {
     pout_restart(mut h.picture)
 }
 
-/// The host's program is stopping. Go on sending until `is_quiet`, or for a moment.
-pub fn Host.close(mut h: Host, now_us: u64) { dismiss(mut h, .Stopping, now_us) }
+/// The host's program is stopping, and nobody comes in from now on. Go on sending until `is_quiet`, or for a moment.
+pub fn Host.close(mut h: Host, now_us: u64) {
+    h.closing = true
+    h.knocks = []
+    dismiss(mut h, .Stopping, now_us)
+}
 
 /// This device may no longer connect. `Door` has to refuse it from now on.
 pub fn Host.block(mut h: Host, device: str, now_us: u64) {
@@ -645,6 +699,7 @@ pub fn Host.wake_at(h: Host) -> u64 {
     let g = h.guest
     if g.welcome || g.input_in.confirm || g.control_in.confirm || !g.timing.answers.is_empty() { return 0 }
     at = std.num.min(at, g.heard_us + LOST_US + 1)
+    at = std.num.min(at, std.num.min(g.sure_us + GRACE_US + 1, g.recheck_us))
     at = std.num.min(at, out_wake(g.control))
     at = std.num.min(at, newest_wake(g.pointer))
     at = std.num.min(at, g.timing.due_us)

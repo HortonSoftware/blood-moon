@@ -1,0 +1,68 @@
+/// The devices that the person blocked, in a small text file: one stable ID on each line.
+namespace bloodmoon.who
+
+/// The list, asked again for every caller, so that a change counts at once.
+pub service Blocks {
+    /// `.None` when the list is there but can't be read. Then nobody comes in, because anybody may be on it.
+    fn blocked() -> Option<Vec<str>>;
+}
+
+/// A list that never changes.
+pub layer FixedBlocks(move list: Vec<str>): Blocks { fn blocked() -> Option<Vec<str>> { .Some(list.clone()) } }
+
+/// The list in the file at `path`. No file means that nobody is blocked.
+pub layer BlockFile(move path: str): Blocks needs { std.sys.Fs } { fn blocked() -> Option<Vec<str>> { read_blocks(path) } }
+
+/// Far more than anybody has devices.
+priv const MOST_BLOCKS: u64 = 1000
+
+/// `.None` when the file is there but isn't a list that we wrote.
+pub fn read_blocks(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    match read {
+        .Ok(bytes) => parse_blocks(bytes)
+        .Err(e) => if e.kind == .NotFound { .Some([]) } else { .None }
+    }
+}
+
+priv fn parse_blocks(bytes: [u8]) -> Option<Vec<str>> {
+    if bytes.len() > MOST_BLOCKS * (ID_LEN + 2) { return .None }
+    let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes)
+    let .Ok(all) = text else { return .None }
+    let out: Vec<str> = []
+    for line in all.lines() {
+        let id = line.trim()
+        if id.is_empty() { continue }
+        if !is_id(std.bytes.of_str(id)) || out.len() >= MOST_BLOCKS { return .None }
+        out.push(id)
+    }
+    .Some(out)
+}
+
+/// Why the list wasn't changed.
+@derive(Copy, Eq, Show)
+pub enum NotChanged {
+    /// That is no stable ID.
+    NotAnId,
+    /// The file can't be read, or isn't a list. It is left as it is.
+    BadList,
+    /// It can't be written.
+    NoFile,
+    Full,
+}
+
+/// Blocks a device, or lets it in again with `on` false. The new list replaces the old one in one step, so a host that reads
+/// at that moment gets one or the other. The folder must be there. False when nothing had to change.
+pub fn set_blocked(path: str, device: str, on: bool) -> bool needs { std.sys.Fs } fails { NotChanged } {
+    if !is_id(std.bytes.of_str(device)) { fail .NotAnId }
+    let .Some(list) = read_blocks(path) else { fail .BadList }
+    if list.contains(device) == on { return false }
+    if on {
+        if list.len() >= MOST_BLOCKS { fail .Full }
+        list.push(device.clone())
+    } else { list.retain({ d => d != device }) }
+    let text = ""
+    for d in list { text.push("${d}\n") }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail .NoFile }
+    true
+}

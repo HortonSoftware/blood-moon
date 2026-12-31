@@ -6,6 +6,9 @@ pub service Keeper {
     /// Asked in every round.
     fn should_stop() -> bool;
     fn hear(news: News);
+    /// Whether this computer still has the address that it listens at. Asked once a second. A socket doesn't say so by
+    /// itself: it only hears nothing any more.
+    fn has_address() -> bool { true }
 }
 
 /// What the loop tells the program. For its log only.
@@ -14,6 +17,10 @@ pub enum News {
     Joined { device: str, resumed: bool },
     /// Nobody watches now: the viewer is silent, or its session is over.
     Gone,
+    /// The viewer was sent away: `Door` says no about it now. Then comes `Gone`.
+    SentAway,
+    /// Its session ended because `Door` had no answer about it for too long. Then comes `Gone`.
+    Unsure,
     /// `Door` said no.
     TurnedAway(bloodmoon.seams.RefusedBecause),
     /// The source has a frame. Its times are in the frame, and `at_us` is now.
@@ -47,14 +54,30 @@ priv const CLOSING_US: u64 = 1_000_000
 /// Packets taken in one go, before anything else has its turn.
 priv const AT_ONCE: u64 = 64
 
-/// Serves one viewer at a time until `Keeper` says stop, or until this computer's address is gone. `nap_us` is the longest
-/// wait: short for a source that can't end a wait by itself.
+/// How often to ask whether the address is still there.
+priv const ADDRESS_US: u64 = 1_000_000
+
+/// Serves one viewer at a time until `Keeper` says stop. It fails when this computer's address is gone. `nap_us` is the
+/// longest wait: short for a source that can't end a wait by itself.
 pub fn serve(settings: bloodmoon.session.HostSettings, seed: u64, nap_us: u64) -> bloodmoon.session.HostNumbers
     needs {
         bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, Keeper
     } fails { bloodmoon.seams.NetError } {
     let h = bloodmoon.session.Host.new(settings, seed)
+    serve_with(mut h, nap_us)?
+    h.numbers()
+}
+
+/// The same with a session of the caller's. After a failure, open a new socket and call it again with the same one: the
+/// viewer then goes on where it was.
+pub fn serve_with(mut h: bloodmoon.session.Host, nap_us: u64)
+    needs {
+        bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, Keeper
+    } fails { bloodmoon.seams.NetError } {
+    // Without a socket nobody is here, and what was held is let go below.
+    errdefer cut_off(mut h)
     let asked: Vec<std.sys.SocketAddr> = []
+    let address_us: u64 = 0
     let wanted: Option<bloodmoon.seams.Wanted> = .None
     let running = false
     let retry_us = std.u64.MAX
@@ -70,6 +93,11 @@ pub fn serve(settings: bloodmoon.session.HostSettings, seed: u64, nap_us: u64) -
             closing_us = now + CLOSING_US
         }
         if now >= closing_us || (closing_us != std.u64.MAX && h.is_quiet()) { break }
+
+        if now >= address_us {
+            address_us = now + ADDRESS_US
+            if !Keeper.has_address() { fail .AddressGone }
+        }
 
         while bloodmoon.seams.Doorman.poll() is .Some(answer) {
             let (ip, said) = move answer
@@ -112,7 +140,15 @@ pub fn serve(settings: bloodmoon.session.HostSettings, seed: u64, nap_us: u64) -
                 .Input(e) => bloodmoon.seams.HostInput.apply(e)
                 .Motion(m) => bloodmoon.seams.HostInput.motion(m)
                 .ReleaseAll => bloodmoon.seams.HostInput.release_all()
-                .Away { .. } | .Left { .. } => Keeper.hear(.Gone)
+                .Away { .. } => Keeper.hear(.Gone)
+                .Left { why, .. } => {
+                    if why == .Blocked { Keeper.hear(.SentAway) }
+                    Keeper.hear(.Gone)
+                }
+                .Unsure { .. } => {
+                    Keeper.hear(.Unsure)
+                    Keeper.hear(.Gone)
+                }
             }
         }
 
@@ -135,8 +171,8 @@ pub fn serve(settings: bloodmoon.session.HostSettings, seed: u64, nap_us: u64) -
             h.receive(from, packet, bloodmoon.seams.PacketClock.now_us())
         }
     }
-    h.numbers()
 }
+priv fn cut_off(mut h: bloodmoon.session.Host) { h.cut_off() }
 
 /// Starts the source. When it can't, the viewer is told why.
 priv fn begin(mut h: bloodmoon.session.Host, w: bloodmoon.seams.Wanted) -> bool needs { bloodmoon.seams.HostSource, Keeper } {

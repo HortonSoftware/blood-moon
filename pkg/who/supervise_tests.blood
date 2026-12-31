@@ -48,11 +48,24 @@ test "the worker's door asks, and stays shut after a fault" {
     provide { std.sys.Stdio.Capture, SupervisorDoor } {
         std.sys.Stdio.Capture.feed(answer(.Allowed { device: "nLaptopCNTRL" }))
         assert bloodmoon.seams.Door.admit(ip) == .Allowed { device: "nLaptopCNTRL" }
+        assert !Line.is_broken()
         assert std.sys.Stdio.Capture.stdout_bytes() == question(ip)
         // The supervisor is gone.
         assert bloodmoon.seams.Door.admit(ip) == .Refused(.Unknown)
         std.sys.Stdio.Capture.feed(answer(.Allowed { device: "nLaptopCNTRL" }))
         assert bloodmoon.seams.Door.admit(ip) == .Refused(.Unknown)
+        assert Line.is_broken() && Home.address() is .None
+    }
+    provide { std.sys.Stdio.Capture, SupervisorDoor } {
+        let own = std.sys.Ipv4Addr.from_octets([100, 64, 0, 1])
+        std.sys.Stdio.Capture.feed(home_answer(.Some(own)))
+        assert Home.address() == .Some(own) && !Line.is_broken()
+        assert std.sys.Stdio.Capture.stdout_bytes() == home_question()
+        std.sys.Stdio.Capture.feed(home_answer(.None))
+        assert Home.address() is .None && !Line.is_broken()
+        // An answer to the other kind of question is a fault.
+        std.sys.Stdio.Capture.feed(answer(.Refused(.Unknown)))
+        assert Home.address() is .None && Line.is_broken()
     }
 }
 
@@ -70,6 +83,8 @@ priv layer OnlyLaptop: bloodmoon.seams.Door {
         if caller.text() == "100.64.0.2" { .Allowed { device: "nLaptopCNTRL" } } else { .Refused(.Unknown) }
     }
 }
+
+priv layer AtOne: Home { fn address() -> Option<std.sys.Ipv4Addr> { .Some(std.sys.Ipv4Addr.from_octets([100, 64, 0, 1])) } }
 
 priv service News { fn all() -> Vec<WorkerNews>; }
 
@@ -106,10 +121,10 @@ priv fn whys(news: Vec<WorkerNews>) -> Vec<Ended> {
 
 @target(os: "macos")
 test "a worker is answered and started again" {
-    provide { std.sys.Host, OnlyLaptop, StopAfter(2) } {
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(2) } {
         // Asks about 100.64.0.2, and ends with 7 only if the answer begins with a yes.
         let script = "printf '\\004\\144\\100\\000\\002\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000'; [ \"$(head -c 66 | od -An -tu1 -N1 | tr -d ' ')\" = 1 ] && exit 7; exit 8"
-        supervise(shell(script), .Null)
+        supervise(shell(script), .Null, 60_000)
         let news = News.all()
         assert whys(news) == [Ended.Itself { code: .Some(7) }, Ended.Itself { code: .Some(7) }]
         assert news.contains(.Answered(.Allowed { device: "nLaptopCNTRL" }))
@@ -118,29 +133,71 @@ test "a worker is answered and started again" {
 
 @target(os: "macos")
 test "a worker that talks nonsense or closes its pipe is stopped" {
-    provide { std.sys.Host, OnlyLaptop, StopAfter(1) } {
-        supervise(shell("printf 'hello, supervisor'; sleep 60"), .Null)
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(1) } {
+        supervise(shell("printf 'hello, supervisor'; sleep 60"), .Null, 60_000)
         assert whys(News.all()) == [Ended.BadQuestion]
     }
-    provide { std.sys.Host, OnlyLaptop, StopAfter(1) } {
-        supervise(shell("exec >&-; sleep 60"), .Null)
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(1) } {
+        supervise(shell("exec >&-; sleep 60"), .Null, 60_000)
         assert whys(News.all()) == [Ended.Lost]
     }
 }
 
 @target(os: "windows")
 test "a worker that talks nonsense is stopped on Windows too" {
-    provide { std.sys.Host, OnlyLaptop, StopAfter(1) } {
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(1) } {
         let began = std.sys.Clock.now()
-        supervise(std.sys.Command.win_shell("C:\\Windows\\System32\\cmd.exe", "echo hello, supervisor& ping -n 30 127.0.0.1 >nul"), .Null)
+        supervise(std.sys.Command.win_shell("C:\\Windows\\System32\\cmd.exe", "echo hello, supervisor& ping -n 30 127.0.0.1 >nul"), .Null, 60_000)
         assert whys(News.all()) == [Ended.BadQuestion]
         assert std.sys.Clock.now() - began < 10_000 * MS
     }
 }
 
 test "a worker that isn't there doesn't stop the supervisor" {
-    provide { std.sys.Host, OnlyLaptop, StopAfter(2) } {
-        supervise(std.sys.command("no-such-program-here"), .Null)
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(2) } {
+        supervise(std.sys.command("no-such-program-here"), .Null, 60_000)
         assert News.all() == [WorkerNews.CouldNotStart, WorkerNews.CouldNotStart]
+    }
+}
+
+@target(os: "macos")
+test "a worker learns where to listen" {
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(1) } {
+        // 17 zero bytes. It ends with 7 only if the answer is 7 and the address.
+        let script = "head -c 17 /dev/zero; [ \"$(head -c 66 | od -An -tu1 | head -n 1 | tr -s ' ' | cut -d ' ' -f 2-6)\" = '7 100 64 0 1' ] && exit 7; exit 8"
+        supervise(shell(script), .Null, 60_000)
+        assert whys(News.all()) == [Ended.Itself { code: .Some(7) }]
+    }
+}
+
+@target(os: "macos")
+test "a worker that hangs is stopped and started again" {
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAfter(2) } {
+        let began = std.sys.Clock.now()
+        supervise(shell("sleep 60"), .Null, 500)
+        assert whys(News.all()) == [Ended.Silent, Ended.Silent]
+        assert std.sys.Clock.now() - began < 20_000 * MS
+    }
+}
+
+/// Says stop as soon as a worker has started.
+priv layer StopAtOnce: Minder, News {
+    let heard: std.sync.Shared<std.sync.Mutex<Vec<WorkerNews>>> = std.sync.Shared.new_mutex<Vec<WorkerNews>>([])
+    fn hear(news: WorkerNews) { std.sync.Shared.with_mutex<Vec<WorkerNews>, ()>(heard, { mut h => h.push(news.clone()) }) }
+    fn should_stop() -> bool { std.sync.Shared.with_mutex<Vec<WorkerNews>, bool>(heard, { mut h => !h.is_empty() }) }
+    fn all() -> Vec<WorkerNews> { std.sync.Shared.with_mutex<Vec<WorkerNews>, Vec<WorkerNews>>(heard, { mut h => h.clone() }) }
+}
+
+@target(os: "macos")
+test "a worker that is told to stop has time to say goodbye" {
+    provide { std.sys.Host, OnlyLaptop, AtOne, StopAtOnce } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmoon-who")?
+        let note = "${dir.path()}/goodbye"
+        // It waits for the end of its input, and then takes a moment.
+        supervise(shell("cat >/dev/null; sleep 0.3; echo bye > '${note}'"), .Null, 60_000)
+        let said: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(note)
+        std.r#test.TempDir.close(move dir)?
+        assert whys(News.all()) == [Ended.Told]
+        assert said == .Ok(std.bytes.of_str("bye\n"))
     }
 }

@@ -52,7 +52,8 @@ verdict takes at most about 2 s.
    for that address doesn't count.
 3. A tag, or a mark that somebody shared the device with us: refused.
 4. Another user than this computer's: refused.
-5. A stable ID on the blocked list: refused.
+5. A stable ID on the blocked list: refused. The list is a file that is read for every question. If it can't be read, or a line
+   isn't an ID, everybody is refused as `Unknown`.
 6. Otherwise allowed, with the stable ID.
 
 If this computer itself has a tag, everybody is refused. So is everybody when Tailscale is stopped, signed out, too slow, or
@@ -65,12 +66,15 @@ has administrator rights can do it.
 ## The supervisor
 
 `supervise` in `pkg/who/supervise.blood` starts one worker with pipes as its standard input and output, answers 17-byte
-questions with 66-byte answers, and starts the worker again when it ends.
+questions with 66-byte answers, and starts the worker again when it ends. A question of 17 zero bytes asks where to listen: the
+answer is this computer's own Tailscale IPv4 address, or that there is none.
 
 - The wait before a new start is 250 ms, then doubles up to 10 s, and is 250 ms again after a run of 30 s. It never gives up.
 - A worker that sends anything other than a question is stopped and started again.
 - Tried on the AI PC: a worker that ended with an error came back, and so did one that was killed. When the supervisor was
   killed, its worker was gone within a second.
+- A worker that asks nothing for a given time is stopped and started again. A worker that is told to stop first sees the end of
+  its input, and has 5 seconds.
 - The worker must not print to standard output, because that is the pipe. `SupervisorDoor` is its side.
 
 ## Limits
@@ -86,6 +90,6 @@ questions with 66-byte answers, and starts the worker again when it ends.
   rights. `std.sys.spawn_io` can't do that, so it takes our own call to `CreateProcessAsUserW`.
 - **"Without administrator rights" was `runas /trustlevel`,** which switches the administrators group off for the same
   account. A normal start from the desktop was not tried, and neither was a LocalSystem service.
-- A worker that hangs without ending is not noticed.
+- A worker that hangs is noticed only because it stops asking. A worker whose main loop runs and whose capture hangs is not.
 - Windows only. On a Mac, Tailscale's app is asked in another way, which a Mac host would need.
 - `whois` proves the device and its owner's account. It doesn't prove which program on the device is calling.

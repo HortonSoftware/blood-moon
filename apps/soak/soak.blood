@@ -1,0 +1,46 @@
+/// soak HOURS [VISIT_SECONDS [LOSS_PERMILLE]]
+///
+/// Runs the host's loop for HOURS of a made-up clock, as fast as it goes, against a viewer that stays VISIT_SECONDS and then
+/// comes again as a new one. It prints how far it is once for each tenth, and whoever started it watches its memory.
+namespace bloodmoon.soak
+
+/// Each round of the host is one millisecond.
+layer Fast(end_us: u64, visit_us: u64, loss_permille: u64): bloodmoon.host.Keeper
+    needs { bloodmoon.sim.ClockControl, bloodmoon.sim.NetControl, bloodmoon.seams.PacketClock, std.sys.Stdio } {
+    let far: std.sync.Shared<std.sync.Mutex<bloodmoon.far.Far>> = bloodmoon.far.new_far(0, end_us, visit_us, true)
+    fn should_stop() -> bool {
+        bloodmoon.sim.ClockControl.advance(1000)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let arrived = bloodmoon.sim.NetControl.take_sent()
+        let out = std.sync.Shared.with_mutex<bloodmoon.far.Far, Vec<Vec<u8>>>(far, { mut f => bloodmoon.far.play(mut f, arrived, now, visit_us, loss_permille) })
+        for p in out { bloodmoon.sim.NetControl.deliver(std.sys.SocketAddr.localhost(5000), p) }
+        if now % (end_us / 10) < 1000 {
+            let line = std.sync.Shared.with_mutex<bloodmoon.far.Far, str>(far, { mut f => "${now / 1_000_000} s: visits ${f.visits}, frames ${f.frames}, wrong ${f.wrong}" })
+            std.sys.Stdio.eprintln(line)
+        }
+        now >= end_us
+    }
+    fn hear(_news: bloodmoon.host.News) { () }
+}
+
+priv fn number(args: Vec<str>, i: u64, otherwise: u64) -> u64 {
+    if i >= args.len() { return otherwise }
+    let read: Result<u64, std.Malformed> = try { std.num.parse_u64(args[i]) catch { std.Overflow { .. } => otherwise, _ => ? } }
+    if read is .Ok(n) { n } else { otherwise }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let end_us = std.num.clamp(number(args, 0, 1), 1, 1000) * 3_600_000_000
+        let visit_us = std.num.max(number(args, 1, 60), 1) * 1_000_000
+        provide {
+            bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSource, bloodmoon.far.NoHands, bloodmoon.far.AnyoneMayEnter, bloodmoon.host.DoorHere,
+            Fast(end_us, visit_us, number(args, 2, 5))
+        } {
+            let n = bloodmoon.host.serve(bloodmoon.far.host_settings(), 3, 1000) catch { e => { std.sys.Stdio.eprintln("${e}"); return 1 } }
+            std.sys.Stdio.eprintln("${n}")
+        }
+        0
+    }
+}

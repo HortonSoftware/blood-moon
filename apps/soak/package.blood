@@ -1,0 +1,9 @@
+/// Looks for memory that grows: the host's whole loop and a viewer's session, joined in memory. No network, no screen.
+/// Not part of the product.
+Package {
+    name: "bloodmoon.soak"
+    entry: "bloodmoon.soak.main"
+    deps: [
+        Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.sim" }, Dep { name: "bloodmoon.far" },
+    ]
+}

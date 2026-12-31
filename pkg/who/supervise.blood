@@ -27,6 +27,8 @@ pub enum Ended {
     Itself { code: Option<u8> },
     /// It sent something that isn't a question, so the supervisor stopped it.
     BadQuestion,
+    /// It asked nothing for too long, so it hangs. The supervisor stopped it.
+    Silent,
     /// The supervisor was told to stop.
     Told,
     /// The pipes to it broke, or it closed them and went on running. The supervisor stopped it.
@@ -50,16 +52,19 @@ pub service Minder {
 
 priv const LOOK_NS: u64 = 100_000_000
 priv const MS: u64 = 1_000_000
+/// A worker that is told to stop has this long to say goodbye to its viewer and to let go of all keys.
+priv const GOODBYE_MS: u64 = 5000
 
-/// Runs `worker` until `Minder` says stop, and leaves no worker behind. The worker's standard input and output are the
-/// pipes for `SupervisorDoor`; `errors` says where its error output goes. On Windows the worker also dies with this
-/// process, because it is in a job that ends with it.
-pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream)
-    needs { bloodmoon.seams.Door, Minder, std.sys.Process, std.sys.Clock } {
+/// Runs `worker` until `Minder` says stop, and leaves no worker behind. A worker has to ask something at least every
+/// `silent_ms`, or it counts as hanging: see `Home`. To stop it, its standard input is closed first. The worker's standard
+/// input and output are the pipes for `SupervisorDoor`; `errors` says where its error output goes. On Windows the worker also
+/// dies with this process, because it is in a job that ends with it.
+pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream, silent_ms: u64)
+    needs { bloodmoon.seams.Door, Home, Minder, std.sys.Process, std.sys.Clock } {
     let restarts = Restarts.new()
     while !Minder.should_stop() {
         let began = std.sys.Clock.now()
-        let ended = run_once(worker, errors)
+        let ended = run_once(worker, errors, silent_ms)
         let ran_ms = (std.sys.Clock.now() - began) / MS
         match move ended {
             .Some(.Told) => {
@@ -78,21 +83,27 @@ pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream)
 }
 
 /// `.None` when it didn't start.
-priv fn run_once(worker: std.sys.Command, errors: std.sys.Stream) -> Option<Ended>
-    needs { bloodmoon.seams.Door, Minder, std.sys.Process } {
+priv fn run_once(worker: std.sys.Command, errors: std.sys.Stream, silent_ms: u64) -> Option<Ended>
+    needs { bloodmoon.seams.Door, Home, Minder, std.sys.Process, std.sys.Clock } {
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: errors.clone(), own_group: true, reset_sigpipe: true }
     let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(worker, options)
     let .Ok(child) = move started else { return .None }
     Minder.hear(.Started { pid: child.pid() })
-    let ended = try { serve(mut child)? } catch { std.sys.IoError { .. } => after_close(mut child) }
+    let ended = try { serve(mut child, silent_ms)? } catch { std.sys.IoError { .. } => after_close(mut child) }
+    if ended == .Told {
+        child.close_stdin()
+        let _: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(GOODBYE_MS * MS)
+    }
     // Also ends anything that the worker started.
     std.sys.IoChild.abort(move child)
     .Some(ended)
 }
 
-priv fn serve(mut child: std.sys.IoChild) -> Ended needs { bloodmoon.seams.Door, Minder } fails { std.sys.IoError } {
+priv fn serve(mut child: std.sys.IoChild, silent_ms: u64) -> Ended needs { bloodmoon.seams.Door, Home, Minder, std.sys.Clock } fails { std.sys.IoError } {
     let got = std.bytes.Bytes.new()
+    let heard = std.sys.Clock.now()
     while !Minder.should_stop() {
+        if std.sys.Clock.now() - heard > silent_ms * MS { return .Silent }
         let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => {
                 if child.try_wait()? is .Some(exit) { return .Itself { code: code_of(exit) } }
@@ -104,6 +115,12 @@ priv fn serve(mut child: std.sys.IoChild) -> Ended needs { bloodmoon.seams.Door,
         // The worker waits for each answer, so there is never more than one question here.
         if got.len() > QUESTION_LEN { return .BadQuestion }
         if got.len() == QUESTION_LEN {
+            heard = std.sys.Clock.now()
+            if all_zero(got) {
+                got.clear()
+                child.write_all(home_answer(Home.address()))?
+                continue
+            }
             let asked: Result<std.sys.IpAddr, BadMessage> = try read_question(got)
             let .Ok(caller) = asked else { return .BadQuestion }
             got.clear()

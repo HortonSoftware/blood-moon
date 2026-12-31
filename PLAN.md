@@ -22,8 +22,10 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 | Lost packets sent again | **done** | Real losses, and losses made on purpose, up to 60 ms of each second without a missed second |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
-| Supervisor and worker as two processes | **unproven** together | `bloodmoon.who` has them; the host's program is one process for now |
-| Installed under Program Files, own firewall rule | **missing** | |
+| Supervisor and worker as two processes | **done** | `win/host`. A killed or frozen worker comes back; the real screen was streamed for 24 seconds this way |
+| Installed under Program Files, own firewall rule | **unproven** | `win/setup`, tried in a scratch folder only. The rule and the task were never made |
+| Block a device, also while it watches | **done** | Sent away 0.24 seconds after the command. A command, no button yet |
+| Waits for its Tailscale address and listens again | **unproven** on Windows | Works in simulation. Tailscale was never stopped |
 | Message when the PC is locked | **missing** | Comes with the lock screen |
 
 The design's checks:

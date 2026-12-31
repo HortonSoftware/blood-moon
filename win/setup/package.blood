@@ -1,0 +1,11 @@
+/// Windows: puts the host under Program Files with its own firewall rule and its own task, and takes it away again. It also
+/// blocks devices.
+Package {
+    name: "bloodmoon.win.setup"
+    entry: "bloodmoon.win.setup.main"
+    deps: [
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true },
+        Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["GetSystemDirectoryA", "RemoveDirectoryA"] }
+}

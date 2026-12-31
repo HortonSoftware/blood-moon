@@ -43,7 +43,7 @@ layer Rig(rounds: u64): Keeper, Teller
                 .TurnedAway(_) => f.tale.turned_away += 1
                 .Out { .. } => f.tale.outs += 1
                 .SourceFailed(_) => f.tale.failed += 1
-                .Frame { .. } | .NotSent(_) => ()
+                .Frame { .. } | .NotSent(_) | .SentAway | .Unsure => ()
             }
         })
     }

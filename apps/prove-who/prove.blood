@@ -112,11 +112,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         let mode = args[0].clone()
         let list = callers(if mode == "hold" || mode == "idle" { args[1..1] } else { args[1..] })?
         if mode == "door" {
-            provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.TailscaleDoor([]) } { door(list) }
+            provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.FixedBlocks([]), bloodmoon.who.TailscaleDoor } { door(list) }
             return 0
         }
         if mode == "missing" {
-            provide { bloodmoon.who.PipeApi("\\\\.\\pipe\\bloodmoon-who-nobody"), bloodmoon.who.TailscaleDoor([]) } { door(list) }
+            provide { bloodmoon.who.PipeApi("\\\\.\\pipe\\bloodmoon-who-nobody"), bloodmoon.who.FixedBlocks([]), bloodmoon.who.TailscaleDoor } { door(list) }
             return 0
         }
         if mode == "supervised" || mode == "hold" {
@@ -124,8 +124,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             let words: Vec<str> = if mode == "hold" { ["idle"] } else { ["work"] }
             if mode == "supervised" { for a in args[1..] { words.push(a.clone()) } }
             let worker = worker_command(words)?
-            provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.TailscaleDoor([]), Tell } {
-                bloodmoon.who.supervise(worker, .Inherit)
+            provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.FixedBlocks([]), bloodmoon.who.TailscaleDoor, bloodmoon.who.TailscaleHome, Tell } {
+                bloodmoon.who.supervise(worker, .Inherit, 30_000)
             }
             return 0
         }

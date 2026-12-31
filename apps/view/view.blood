@@ -82,6 +82,14 @@ priv fn none() -> bloodmoon.meter.Samples { bloodmoon.meter.Samples.new() }
 
 priv const AT_ONCE: u64 = 64
 
+/// After this many complete pictures in a row that can't be decoded, the codec counts as one that this computer can't
+/// decode. That is after about 8 seconds, because they are asked for less and less often.
+priv const MOST_DUDS: u64 = 6
+
+/// The stream that was announced last, and whether the sink is open for it.
+@derive(Copy)
+priv struct Shown { stream: Option<bloodmoon.wire.StreamConfig>, open: bool }
+
 /// Watches `host` until it is over. `nap_us` is the longest wait: it is how late a key or a finished drawing may be noticed.
 pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAddr, seed: u64, nap_us: u64) -> Record
     needs {
@@ -94,6 +102,7 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
     let rtt: u64 = 0
     let ping_us = began
     let round_us: u64 = 0
+    let shown = Shown { stream: .None, open: false }
     while v.stage() != .Ended {
         let now = bloodmoon.seams.PacketClock.now_us()
         if round_us != 0 { r.rounds.gap(now, round_us) }
@@ -120,13 +129,17 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
                 }
                 .Stream(c) => {
                     Watcher.hear(.Stream(c))
-                    let opened: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.open(c)
-                    if opened is .Err(e) { Watcher.hear(.SinkFailed(e)) }
+                    shown.stream = .Some(c)
+                    open(mut v, mut shown)
                 }
-                .Frame(f) => frame(mut v, mut r, move f)
+                .Frame(f) => frame(mut v, mut r, mut shown, move f)
                 .Pointer(place) => bloodmoon.seams.ViewerSink.pointer(place)
                 .Shape(image) => bloodmoon.seams.ViewerSink.shape(move image)
             }
+        }
+
+        if v.duds() >= MOST_DUDS && shown.stream is .Some(c) {
+            if v.cannot_decode(c.codec, now) { Watcher.hear(.SinkFailed(.NoDecoder)) }
         }
 
         loop {
@@ -159,8 +172,18 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
     r
 }
 
+/// Opens the sink for the stream. Without a decoder for it, the session goes on with another codec or ends.
+priv fn open(mut v: bloodmoon.session.Viewer, mut s: Shown) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink, Watcher } {
+    let .Some(c) = s.stream else { return }
+    let opened: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.open(c)
+    s.open = opened is .Ok(_)
+    let .Err(e) = opened else { return }
+    Watcher.hear(.SinkFailed(e))
+    if e == .NoDecoder { let _ = v.cannot_decode(c.codec, bloodmoon.seams.PacketClock.now_us()) }
+}
+
 /// A frame is whole. It goes to the sink, which decodes it before this returns.
-priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, move f: bloodmoon.wire.Frame) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink, Watcher } {
+priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, mut s: Shown, move f: bloodmoon.wire.Frame) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink, Watcher } {
     r.frames += 1
     r.bytes += f.data.len()
     if f.base == 0 { r.complete += 1 }
@@ -168,10 +191,19 @@ priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, move f: bloodmoon.
     r.encode.gap(f.encoded_us, f.shown_us)
     if r.trips.len() >= 64 { let _ = r.trips.pop_front() }
     let number = f.frame
+    // After a failure, each complete picture is a chance to begin again.
+    if !s.open && f.base == 0 { open(mut v, mut s) }
+    if !s.open {
+        r.broken += 1
+        v.broken(number, 0)
+        return
+    }
     r.trips.push_back(Trip { frame: number, shown_us: f.shown_us, encoded_us: f.encoded_us, whole_us: bloodmoon.seams.PacketClock.now_us() })
     let done: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.show(move f)
     if done is .Err(e) {
         Watcher.hear(.SinkFailed(e))
+        s.open = false
+        r.broken += 1
         v.broken(number, 0)
     }
 }

@@ -1,0 +1,64 @@
+/// The viewer that the programs which look for growing memory play against the host. Not part of the product.
+namespace bloodmoon.far
+
+/// The viewer's end and what it counted. It leaves shortly before `end_us`.
+pub struct Far {
+    viewer: bloodmoon.session.Viewer,
+    random: u64,
+    next_visit_us: u64,
+    end_us: u64,
+    pub visits: u64,
+    pub frames: u64,
+    pub wrong: u64,
+    /// Frames were checked against the pattern of `bloodmoon.sim`.
+    checks: bool,
+}
+
+priv fn new_viewer(seed: u64, now: u64) -> bloodmoon.session.Viewer {
+    let settings = bloodmoon.session.ViewerSettings {
+        codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), largest: bloodmoon.picture.Size { width: 3840, height: 2160 },
+    }
+    bloodmoon.session.Viewer.new(settings, seed, now)
+}
+
+pub fn new_far(now: u64, end_us: u64, visit_us: u64, checks: bool) -> std.sync.Shared<std.sync.Mutex<Far>> {
+    std.sync.Shared.new_mutex<Far>(Far { viewer: new_viewer(1, now), random: 1, next_visit_us: now + visit_us, end_us, visits: 1, frames: 0, wrong: 0, checks })
+}
+
+/// One round of the viewer: takes what the host sent, and gives what goes back.
+pub fn play(mut f: Far, arrived: Vec<bloodmoon.sim.Parcel>, now: u64, visit_us: u64, loss_permille: u64) -> Vec<Vec<u8>> {
+    // It leaves before the host stops, because a made-up clock stands still from then on.
+    if now + 300_000 >= f.end_us { f.viewer.close(now) } else if now >= f.next_visit_us {
+        f.next_visit_us = now + visit_us
+        f.visits += 1
+        f.viewer = new_viewer(f.visits, now)
+    }
+    for p in arrived {
+        // A cheap and repeatable die.
+        f.random = (f.random * 1_103_515_245 + 12_345) % 2_147_483_648
+        if (f.random >> 8) % 1000 < loss_permille { continue }
+        f.viewer.receive(p.packet, now)
+    }
+    while f.viewer.next_event() is .Some(e) {
+        if e is .Frame(x) {
+            f.frames += 1
+            if f.checks && x.data != bloodmoon.sim.pattern(x.frame, x.data.len()) { f.wrong += 1 }
+        }
+    }
+    let _ = f.viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: (now / 1000 % 60_000).to_u16(), y: 9 }, scroll_x: 0, scroll_y: 0 }, now)
+    let out: Vec<Vec<u8>> = []
+    let packet: Vec<u8> = []
+    while f.viewer.next_packet(now, mut packet) { out.push(packet.clone()) }
+    out
+}
+
+pub layer AnyoneMayEnter: bloodmoon.seams.Door { fn admit(_caller: std.sys.IpAddr) -> bloodmoon.seams.Admission { .Allowed { device: "viewer" } } }
+pub layer NoHands: bloodmoon.seams.HostInput {
+    fn apply(_event: bloodmoon.wire.InputEvent) { () }
+    fn motion(_m: bloodmoon.wire.Motion) { () }
+    fn release_all() { () }
+}
+
+pub fn host_settings() -> bloodmoon.session.HostSettings {
+    bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000 }
+}

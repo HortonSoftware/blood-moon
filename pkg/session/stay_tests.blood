@@ -1,0 +1,153 @@
+/// Who may stay, who comes in while the host stops, and what a viewer without a decoder asks for.
+namespace bloodmoon.session
+
+priv const GOOD_WAY: bloodmoon.sim.LinkShape = bloodmoon.sim.LinkShape {}
+
+test "a viewer that Door goes on allowing stays, and is asked about regularly" {
+    let w = pair(GOOD_WAY, 31)
+    let before = count_host(w, .Ask { caller: address(0) })
+    run(mut w, 60_000_000)
+    let asked = count_host(w, .Ask { caller: address(0) }) - before
+    assert asked >= 28 && asked <= 31
+    assert w.seats[0].viewer.stage() == .Connected
+    assert count_viewer(w.seats[0], .Lost) == 0
+}
+
+test "a device that is blocked while it watches is out within one question, with its keys let go" {
+    let w = pair(GOOD_WAY, 32)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 100_000)
+    assert w.held.release().len() == 1
+    assert press(mut w, 0, 5, true)
+    run(mut w, 100_000)
+    w.blocked.push(address(0))
+    let at = w.now
+    while w.host.viewer() is .Some(_) { run(mut w, 10_000); assert w.now < at + 10_000_000 }
+    assert w.now - at <= RECHECK_US + 20_000
+    assert count_host(w, .Left { device: "mac", why: .Blocked }) == 1
+    assert w.held.release().is_empty() && !w.screen.on
+    run(mut w, 1_000_000)
+    assert count_viewer(w.seats[0], .Ended(.Blocked)) == 1
+    // It can't come back.
+    let again = sit(mut w, "mac", GOOD_WAY, 33)
+    w.blocked.push(address(again))
+    run(mut w, 5_000_000)
+    assert w.seats[again].viewer.stage() == .Connecting && w.seats[again].decoded.is_empty()
+}
+
+test "an address that now belongs to another device doesn't keep the session" {
+    let w = pair(GOOD_WAY, 34)
+    w.seats[0].device = "phone"
+    run(mut w, RECHECK_US + 100_000)
+    assert count_host(w, .Left { device: "mac", why: .Blocked }) == 1
+}
+
+test "a short silence of Tailscale changes nothing" {
+    let w = pair(GOOD_WAY, 35)
+    w.allowed = []
+    run(mut w, GRACE_US - RECHECK_US - 100_000)
+    assert w.seats[0].viewer.stage() == .Connected
+    w.allowed = ["mac"]
+    run(mut w, 30_000_000)
+    assert w.seats[0].viewer.stage() == .Connected && count_viewer(w.seats[0], .Lost) == 0
+}
+
+test "a long silence of Tailscale ends the session, and the viewer is back when it answers again" {
+    let w = pair(GOOD_WAY, 36)
+    w.allowed = []
+    let at = w.now
+    while w.host.viewer() is .Some(_) { run(mut w, 10_000); assert w.now < at + 60_000_000 }
+    assert w.now - at >= GRACE_US - RECHECK_US && w.now - at <= GRACE_US + 20_000
+    assert count_host(w, .Unsure { device: "mac" }) == 1 && !w.screen.on
+    let seen = w.seats[0].decoded.len()
+    let sent = w.sent.len()
+    run(mut w, 20_000_000)
+    // Not one packet goes out to somebody who may be anyone.
+    assert w.sent.len() == sent && w.seats[0].decoded.len() == seen
+    assert w.seats[0].viewer.stage() == .Reconnecting
+    w.allowed = ["mac"]
+    run(mut w, 5_000_000)
+    assert w.seats[0].viewer.stage() == .Connected && w.seats[0].decoded.len() > seen + 100 && w.seats[0].wrong == 0
+}
+
+/// A `Hello` as a new viewer sends it.
+priv fn first_hello(seed: u64, now: u64) -> Vec<u8> {
+    let v = Viewer.new(ViewerSettings { codecs: codecs(), largest: big() }, seed, now)
+    let out: Vec<u8> = []
+    assert v.next_packet(now, mut out)
+    out
+}
+
+test "nobody comes in once the host is told to close" {
+    let h = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 3)
+    let out: Vec<u8> = []
+    // One knocks before, and the answer comes after. The other knocks after.
+    h.receive(address(1), first_hello(5, 0), 1000)
+    assert h.next_event() == .Some(.Ask { caller: address(1) })
+    h.close(2000)
+    h.answer(address(1), .Allowed { device: "mac" }, 3000)
+    h.receive(address(2), first_hello(6, 0), 4000)
+    h.answer(address(2), .Allowed { device: "mac" }, 5000)
+    assert h.next_event() is .None && h.viewer() is .None
+    assert h.next_packet(6000, mut out) is .None && h.is_quiet()
+}
+
+test "without a network the viewer is away, and goes on with its session afterwards" {
+    let w = pair(GOOD_WAY, 37)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 100_000)
+    w.host.cut_off()
+    w.host_asleep = true
+    run(mut w, 5_000_000)
+    w.host_asleep = false
+    run(mut w, 3_000_000)
+    assert w.held.release().is_empty()
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+    assert w.seats[0].viewer.stage() == .Connected && w.seats[0].wrong == 0
+}
+
+test "complete pictures that can't be decoded are asked for less and less often" {
+    let w = pair(GOOD_WAY, 38)
+    let before = w.screen.complete
+    let told: u32 = 0
+    let end = w.now + 60_000_000
+    // Everything the sink gets is broken.
+    while w.now < end {
+        run(mut w, 5000)
+        let n = w.seats[0].decoded.len()
+        if n != 0 && w.seats[0].decoded[n - 1] != told {
+            told = w.seats[0].decoded[n - 1]
+            w.seats[0].viewer.broken(told, 0)
+        }
+    }
+    let made = w.screen.complete - before
+    assert made >= 8 && made <= 14
+    assert w.seats[0].viewer.duds() >= 6
+    // It decodes again: the next one brings everything back, and the count starts over with the one after.
+    run(mut w, 12_000_000)
+    assert w.seats[0].last_us + 50_000 > w.now
+    let last = w.seats[0].decoded[w.seats[0].decoded.len() - 1]
+    w.seats[0].viewer.broken(last, 0)
+    run(mut w, 1_000_000)
+    assert w.seats[0].viewer.duds() == 0 && w.seats[0].last_us + 50_000 > w.now
+}
+
+test "a codec that can't be decoded is left out, and the session goes on with another" {
+    let w = world(39)
+    let _ = sit(mut w, "mac", GOOD_WAY, 39)
+    let both = codecs().with(.H264)
+    w.seats[0].viewer = Viewer.new(ViewerSettings { codecs: both, largest: big() }, 40, w.now)
+    run(mut w, 1_000_000)
+    assert w.host.viewer() == .Some("mac")
+    assert w.seats[0].viewer.cannot_decode(.H264, w.now)
+    assert !w.seats[0].viewer.cannot_decode(.H264, w.now)
+    run(mut w, 1_000_000)
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+    let wanted: Vec<bloodmoon.wire.CodecSet> = []
+    for e in w.log { if e is .Start(s) { wanted.push(s.codecs) } }
+    assert wanted == [both, codecs()]
+    // Now nothing is left.
+    assert w.seats[0].viewer.cannot_decode(.Hevc420, w.now)
+    run(mut w, 1_000_000)
+    assert w.seats[0].viewer.stage() == .Ended && w.host.viewer() is .None
+}

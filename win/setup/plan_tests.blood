@@ -1,0 +1,44 @@
+namespace bloodmoon.win.setup
+
+priv fn places() -> Places {
+    Places { from: "D:\\New", to: "C:\\Program Files\\Blood Moon", system: "C:\\Windows\\System32", person: "PC\\Pat & Sam" }
+}
+priv fn at(steps: [Step], text: str) -> u64 fails { std.NotFound } {
+    for i in 0..steps.len() { if describe(steps[i]).contains(text) { return i } }
+    fail std.NotFound {}
+}
+
+test "the port is opened for Tailscale only, for this program only, and only after the program is in its place" {
+    let steps = install_steps(places())
+    let rule = at(steps, "add rule")?
+    let line = describe(steps[rule])
+    for part in [
+        "program=C:\\Program Files\\Blood Moon\\bloodmoon-host.exe", "protocol=UDP", "localport=24870", "localip=100.64.0.0/10",
+        "remoteip=100.64.0.0/10", "dir=in",
+    ] { assert line.contains(part) }
+    assert at(steps, "copy")? < rule && at(steps, "delete rule")? < rule
+    // It starts last, and an older one is stopped first.
+    assert steps[0] == .StopHost && describe(steps[steps.len() - 1]).contains("/run")
+}
+
+test "everything that installing leaves is removed again" {
+    let made: Vec<str> = []
+    let gone: Vec<str> = []
+    for s in install_steps(places()) {
+        match s { .Copy { to, .. } => made.push(to.clone()), .Write { path, .. } => made.push(path.clone()), .MakeFolder(p) => made.push(p.clone()), _ => () }
+    }
+    let steps = remove_steps(places())
+    for s in steps { match s { .Remove(p) | .RemoveFolder(p) => gone.push(p.clone()), _ => () } }
+    for m in made { assert gone.contains(m) }
+    // Nothing outside our own folder is deleted.
+    for g in gone { assert g.starts_with("C:\\Program Files\\Blood Moon") }
+    assert at(steps, "/delete")? < at(steps, "tell a running")?
+    assert at(steps, "delete rule")? < at(steps, "delete C:")?
+}
+
+test "the task runs with ordinary rights, for as long as it likes, and names can't break it" {
+    let text = task_text(places())
+    assert text.contains("<UserId>PC\\Pat &amp; Sam</UserId>") && !text.contains("Pat & Sam") && !text.contains("@")
+    assert text.contains("<Command>C:\\Program Files\\Blood Moon\\bloodmoon-host.exe</Command>")
+    assert text.contains("<RunLevel>LeastPrivilege</RunLevel>") && text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
+}
