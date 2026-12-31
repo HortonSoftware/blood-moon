@@ -1,0 +1,83 @@
+/// A page of memory that the supervisor and its worker both see: what the worker does now, for the icon next to the clock, and
+/// which keys it holds down, for the case that it crashes.
+namespace bloodmoon.win.door
+
+/// What the worker says about itself.
+@derive(Copy, Eq, Show)
+pub enum Doing {
+    Starting,
+    /// This computer has no Tailscale address now.
+    NoTailscale,
+    /// Nobody is connected.
+    Ready,
+    /// Somebody is: see `connected`.
+    Connected,
+    /// The same, but there is no encoder for the picture.
+    NoEncoder,
+    /// Another program has our port.
+    PortTaken,
+}
+
+/// The words for the keys come first, then what it does, the length of the device's ID, and the ID.
+priv const KEY_WORDS: u64 = 64
+priv const DOING_AT: u64 = KEY_WORDS * 8
+priv const ID_LEN_AT: u64 = DOING_AT + 8
+priv const ID_AT: u64 = ID_LEN_AT + 8
+priv const BOARD_LEN: u64 = ID_AT + 64
+
+@derive(Copy)
+pub struct Board { priv handle: u64, priv at: u64 }
+/// Where there is none. Reading gives `Starting`, and writing does nothing.
+pub const NO_BOARD: Board = Board { handle: 0, at: 0 }
+
+/// The page of this session, which is there as long as one of the two has it open. The supervisor opens it first and gets it
+/// all zero.
+pub fn Board.open() -> Board needs { Names, bloodmoon.win.capture.Win } {
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str("Local\\${bloodmoon.product.SLUG}-board")
+        let .Ok(name) = made else { return NO_BOARD }
+        // Without a file behind it, to be read and written.
+        let handle = Names.create_mapping(std.u64.MAX, 0, 4, 0, BOARD_LEN.to_u32(), name)
+        if handle == 0 { return NO_BOARD }
+        let at = Names.map(handle, 6, 0, 0, BOARD_LEN)
+        if at == 0 { close(handle); return NO_BOARD }
+        Board { handle, at }
+    }
+}
+pub fn Board.close(b: Board) needs { Names, bloodmoon.win.capture.Win } {
+    if b.at == 0 { return }
+    let _ = Names.unmap(b.at)
+    close(b.handle)
+}
+
+/// The address of the words for `bloodmoon.win.input.KeptInjector`, or 0.
+pub fn Board.keys(b: Board) -> u64 { b.at }
+
+priv fn word_of(d: Doing) -> u64 { match d { .Starting => 0, .NoTailscale => 1, .Ready => 2, .Connected => 3, .NoEncoder => 4, .PortTaken => 5 } }
+
+pub fn Board.set(b: Board, doing: Doing) needs { std.Unsafe } {
+    if b.at != 0 { bloodmoon.win.capture.put64(b.at + DOING_AT, word_of(doing)) }
+}
+pub fn Board.connect(b: Board, device: str) needs { std.Unsafe, bloodmoon.win.capture.Win } {
+    if b.at == 0 || device.len() > 64 { return }
+    // Nobody reads the ID while this says something else.
+    b.set(.Ready)
+    let _ = bloodmoon.win.capture.Win.copy_in(b.at + ID_AT, std.bytes.of_str(device), device.len())
+    bloodmoon.win.capture.put64(b.at + ID_LEN_AT, device.len())
+    b.set(.Connected)
+}
+
+pub fn Board.doing(b: Board) -> Doing needs { std.Unsafe } {
+    if b.at == 0 { return .Starting }
+    match bloodmoon.win.capture.get64(b.at + DOING_AT) { 1 => .NoTailscale, 2 => .Ready, 3 => .Connected, 4 => .NoEncoder, 5 => .PortTaken, _ => .Starting }
+}
+/// The ID of the device that is connected. It is only used to look up the device's name, so text that got mixed up does no harm.
+pub fn Board.connected(b: Board) -> Option<str> needs { std.Unsafe, bloodmoon.win.capture.Win } {
+    let d = b.doing()
+    if d != .Connected && d != .NoEncoder { return .None }
+    let n = std.num.min(bloodmoon.win.capture.get64(b.at + ID_LEN_AT), 64)
+    let id = Vec.filled<u8>(n, 0)
+    let _ = bloodmoon.win.capture.Win.copy_out(mut id, b.at + ID_AT, n)
+    let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(id)
+    if text is .Ok(s) { .Some(s) } else { .None }
+}

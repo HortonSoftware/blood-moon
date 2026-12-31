@@ -71,6 +71,28 @@ pub fn own_addresses() -> Option<Vec<std.sys.IpAddr>> needs { LocalApi } {
     .Some(move addresses)
 }
 
+/// What the person calls one of their devices, or `.None` when Tailscale doesn't know it.
+pub fn device_name(device: str) -> Option<str> needs { LocalApi } {
+    let answer: Result<Vec<u8>, NoAnswer> = try LocalApi.get("/localapi/v0/status")
+    let .Ok(reply) = answer else { return .None }
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(body(reply)?)
+    let .Ok(doc) = parsed else { return .None }
+    let peers = doc.root().get("Peer")?
+    if !peers.is_object() { return .None }
+    let fields = peers.fields()
+    while fields.next(peers) is .Some(f) {
+        if word(f.value, "ID") != device { continue }
+        let own = word(f.value, "HostName")
+        let label = word(f.value, "DNSName").split(".")[0].clone()
+        // The computer's own name has its capitals. A phone's is "localhost", and the person may have chosen another one.
+        let name = if label.is_empty() || std.text.ascii_lower_str(own).replace(" ", "-") == label { own } else { label }
+        return if name.is_empty() { .None } else { .Some(name) }
+    }
+    .None
+}
+
+priv fn word(n: std.json.DocNode, field: str) -> str { if n.get(field) is .Some(w) { w.as_str() ?? "" } else { "" } }
+
 fn is_loopback(ip: std.sys.IpAddr) -> bool {
     match ip {
         .V4(a) => a.bits() >> 24 == 127

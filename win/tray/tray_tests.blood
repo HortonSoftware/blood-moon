@@ -1,0 +1,34 @@
+namespace bloodmoon.win.tray
+
+test "the icon's line fits what is so, and off comes first" {
+    assert status(true, .Connected, .Some("Laptop")) == "Sharing is off"
+    assert status(false, .Connected, .Some("Laptop")) == "Laptop is connected"
+    assert status(false, .Connected, .None) == "A device is connected"
+    assert status(false, .Ready, .Some("Laptop")) == "Nobody is connected"
+    assert status(false, .NoTailscale, .None) == "Waiting for Tailscale"
+    assert status(false, .PortTaken, .None).contains("24870")
+}
+
+test "a long name is cut to what Windows takes, and ends with a zero" {
+    let long = tip("x".repeat(400))
+    assert long.len() == 128 && long[127] == 0 && long[126] == 120
+    assert tip("") == std.sys.utf8_to_utf16_nul("Blood Moon")
+    assert menu_text("Pat & Sam") == std.sys.utf8_to_utf16_nul("Pat && Sam")
+}
+
+test "off and quit are remembered, and quit only for this sign-in" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f")?
+        assert !is_off("/f") && !has_quit("/f", 5)
+        set_off("/f", true)
+        set_off("/f", true)
+        assert std.sys.Fs.exists("/f\\off")? && is_off("/f")
+        set_off("/f", false)
+        set_off("/f", false)
+        assert !is_off("/f")
+        quit("/f", 5)
+        assert has_quit("/f", 5) && !has_quit("/f", 6)
+        forget_quit("/f")
+        assert !has_quit("/f", 5)
+    }
+}

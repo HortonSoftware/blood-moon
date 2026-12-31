@@ -18,6 +18,8 @@ priv struct State {
 
 pub service Place {
     fn listen_at(ip: std.sys.Ipv4Addr);
+    /// For the icon next to the clock.
+    fn show(doing: bloodmoon.win.door.Doing);
     /// Writes this down, but only one such line a minute.
     fn trouble(line: str);
 }
@@ -25,10 +27,14 @@ pub service Place {
 priv const MINUTE_US: u64 = 60_000_000
 
 /// Asks the supervisor every `LOOK_US`, which also tells it that this loop isn't hanging, and ends when it is gone.
-layer Life: bloodmoon.host.Keeper, Place
-    needs { bloodmoon.seams.PacketClock, bloodmoon.win.door.HomeDesk, bloodmoon.win.net.Addresses, std.sys.Stdio, std.sys.Clock } {
+layer Life(board: bloodmoon.win.door.Board): bloodmoon.host.Keeper, Place
+    needs {
+        bloodmoon.seams.PacketClock, bloodmoon.win.door.HomeDesk, bloodmoon.win.net.Addresses, bloodmoon.win.input.HandsCare, bloodmoon.win.capture.Win,
+        std.Unsafe, std.sys.Stdio, std.sys.Clock
+    } {
     let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State {})
     fn should_stop() -> bool {
+        bloodmoon.win.input.HandsCare.settle()
         let now = bloodmoon.seams.PacketClock.now_us()
         let due = std.sync.Shared.with_mutex<State, bool>(state, { mut s =>
             if now < s.look_us { false } else { s.look_us = now + LOOK_US; true }
@@ -42,7 +48,11 @@ layer Life: bloodmoon.host.Keeper, Place
         if std.sync.Shared.with_mutex<State, bool>(state, { mut s => std.mem.replace(mut s.fresh, false) }) { say("listens") }
         if at is .Some(ip) { bloodmoon.win.net.Addresses.is_ours(ip) } else { false }
     }
-    fn listen_at(ip: std.sys.Ipv4Addr) { std.sync.Shared.with_mutex<State, ()>(state, { mut s => s.address = .Some(ip); s.fresh = true }) }
+    fn show(doing: bloodmoon.win.door.Doing) { board.set(doing) }
+    fn listen_at(ip: std.sys.Ipv4Addr) {
+        board.set(.Ready)
+        std.sync.Shared.with_mutex<State, ()>(state, { mut s => s.address = .Some(ip); s.fresh = true })
+    }
     fn trouble(line: str) {
         if minute_passed(state, bloodmoon.seams.PacketClock.now_us()) { say(line) }
     }
@@ -50,16 +60,26 @@ layer Life: bloodmoon.host.Keeper, Place
         let now = bloodmoon.seams.PacketClock.now_us()
         match news {
             // The ID is what a person needs to block this device.
-            .Joined { device, resumed } => say(if resumed { "${device} is back" } else { "${device} came in" })
-            .Gone => say("nobody watches")
+            .Joined { device, resumed } => {
+                board.connect(device)
+                say(if resumed { "${device} is back" } else { "${device} came in" })
+            }
+            .Gone => {
+                board.set(.Ready)
+                say("nobody watches")
+            }
             .SentAway => say("the viewer was sent away, because its device may no longer connect")
             .Unsure => say("the session was ended, because Tailscale didn't say who it is")
             .TurnedAway(why) => {
                 let n = std.sync.Shared.with_mutex<State, u64>(state, { mut s => count_refused(mut s, now) })
                 if n != 0 { say("turned away ${n} times, last: ${why}") }
             }
-            .SourceFailed(e) => if minute_passed(state, now) { say("no picture: ${e}") }
-            .Frame { .. } | .Out { .. } | .NotSent(_) => ()
+            .SourceFailed(e) => {
+                if e == .NoEncoder { board.set(.NoEncoder) }
+                if minute_passed(state, now) { say("no picture: ${e}") }
+            }
+            .Frame { .. } => if board.doing() == .NoEncoder { board.set(.Connected) }
+            .Out { .. } | .NotSent(_) => ()
         }
     }
 }
@@ -102,6 +122,7 @@ priv fn find_home() -> Option<std.sys.SocketAddr>
             Place.listen_at(ip)
             return .Some(std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT))
         }
+        Place.show(.NoTailscale)
         if !told { say("waits for this computer's Tailscale address") }
         told = true
         pause()
@@ -113,6 +134,7 @@ priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration 
 
 priv fn no_socket(code: i32) needs { Place, std.sys.Clock } {
     // 10048: another program has the port.
+    Place.show(.PortTaken)
     Place.trouble("no socket, Windows says ${code}")
     std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
 }
@@ -121,9 +143,16 @@ priv fn no_net(e: bloodmoon.seams.NetError) needs { std.sys.Stdio, std.sys.Clock
     pause()
 }
 
-/// Takes input and does nothing with it.
-layer NoHands: bloodmoon.seams.HostInput {
-    fn apply(_event: bloodmoon.wire.InputEvent) { () }
-    fn motion(_m: bloodmoon.wire.Motion) { () }
-    fn release_all() { () }
+/// Shares until the supervisor says stop, at each address that this computer gets.
+priv fn work(mut h: bloodmoon.session.Host, bell: u64, nap_us: u64)
+    needs {
+        bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, bloodmoon.host.Keeper,
+        bloodmoon.win.door.HomeDesk, bloodmoon.win.net.Addresses, bloodmoon.win.net.Sock, bloodmoon.win.capture.Win, Place, std.Unsafe, std.sys.Stdio, std.sys.Clock
+    } {
+    while find_home() is .Some(at) {
+        try { provide { bloodmoon.win.net.WinNet(at, bell) } { bloodmoon.host.serve_with(mut h, nap_us)? } } catch {
+            bloodmoon.win.net.NoSocket { code } => no_socket(code)
+            e => no_net(e)
+        }
+    }
 }

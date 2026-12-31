@@ -1,0 +1,115 @@
+/// Keys and buttons stay down in Windows when the program that pressed them is gone. So a program writes down what it holds in
+/// memory that another program sees too, and that one lets go when the first one crashes.
+namespace bloodmoon.win.input
+
+/// How many 8-byte words the memory needs, all zero at first. A word is 0 or what lets go of one key or button.
+pub const KEPT_WORDS: u64 = 64
+
+/// Everything about a stroke in one word, so that the other program never sees half of one.
+priv fn to_word(s: Stroke) -> u64 {
+    match s {
+        .Key { virtual, scan, flags } => (1u64 << 48) | (flags.to_u64() << 32) | (scan.to_u64() << 16) | virtual.to_u64()
+        .Mouse { data, flags, .. } => (2u64 << 48) | (flags.to_u64() << 32) | data.to_u64()
+    }
+}
+
+/// `.None` for a word that no stroke of ours gives. Only what lets go of something comes out of here.
+priv fn from_word(w: u64) -> Option<Stroke> {
+    let flags = ((w >> 32) & 0xFFFF).to_u32()
+    let s: Stroke = match w >> 48 {
+        1 => .Key { virtual: (w & 0xFFFF).to_u16(), scan: ((w >> 16) & 0xFFFF).to_u16(), flags }
+        2 => mouse((w & 0xFFFF_FFFF).to_u32(), flags)
+        _ => return .None
+    }
+    if lets_go(s) { .Some(s) } else { .None }
+}
+
+/// What lets go of what `s` presses. `.None` when it presses nothing that stays down.
+priv fn end_of(s: Stroke) -> Option<Stroke> {
+    match s {
+        .Key { flags, .. } => if flags & (UP | UNICODE) != 0 { .None } else { .Some(let_up(s)) }
+        // Windows' number for a button's release is twice that of its press.
+        .Mouse { data, flags, .. } => {
+            let pressed = flags & (LEFT_DOWN | RIGHT_DOWN | MIDDLE_DOWN | X_DOWN)
+            if pressed == 0 { .None } else { .Some(mouse(data, pressed << 1)) }
+        }
+    }
+}
+
+/// What is down after these strokes, when `before` was down.
+priv fn down_after(before: Vec<u64>, strokes: [Stroke]) -> Vec<u64> {
+    let out = before.clone()
+    for s in strokes {
+        if end_of(s) is .Some(e) { if !out.contains(to_word(e)) { out.push(to_word(e)) } } else if lets_go(s) {
+            let w = to_word(s)
+            out.retain({ x => x != w })
+        }
+    }
+    out
+}
+
+priv fn read_kept(at: u64) -> Vec<u64> needs { std.Unsafe } {
+    let out: Vec<u64> = []
+    for i in 0..KEPT_WORDS {
+        let w = bloodmoon.win.capture.get64(at + i * 8)
+        if w != 0 { out.push(w) }
+    }
+    out
+}
+
+/// Changes only the words that have to change, so nothing that is down is ever missing in between.
+priv fn write_kept(at: u64, now: Vec<u64>) needs { std.Unsafe } {
+    let there: Vec<u64> = []
+    let free: Vec<u64> = []
+    for i in 0..KEPT_WORDS {
+        let w = bloodmoon.win.capture.get64(at + i * 8)
+        if now.contains(w) { there.push(w) } else {
+            if w != 0 { bloodmoon.win.capture.put64(at + i * 8, 0) }
+            free.push(i)
+        }
+    }
+    for w in now {
+        if there.contains(w) { continue }
+        let .Ok(i) = try free.pop() else { return }
+        bloodmoon.win.capture.put64(at + i * 8, w)
+    }
+}
+
+/// Around another injector: writes a key down before Windows hears of it, and strikes it out after Windows has let go of it.
+/// `at` is the address of `KEPT_WORDS` words, or 0 to do nothing.
+pub layer KeptInjector(at: u64): Injector needs { Injector, std.Unsafe } {
+    fn send(strokes: [Stroke]) -> u64 {
+        if at == 0 { return Injector.send(strokes) }
+        let before = read_kept(at)
+        let most = before.clone()
+        for s in strokes { if end_of(s) is .Some(e) { if !most.contains(to_word(e)) { most.push(to_word(e)) } } }
+        write_kept(at, most)
+        let taken = std.num.min(Injector.send(strokes), strokes.len())
+        write_kept(at, down_after(before, strokes[..taken]))
+        taken
+    }
+    fn desk() -> Area { Injector.desk() }
+    fn screen() -> Area { Injector.screen() }
+    fn is_swapped() -> bool { Injector.is_swapped() }
+    fn caps_is_on() -> bool { Injector.caps_is_on() }
+}
+
+/// For the program that lets go: takes what a dead program left at `at` into `owed`.
+pub fn inherit(at: u64, mut owed: Vec<u64>) needs { std.Unsafe } {
+    if at == 0 { return }
+    for w in read_kept(at) { if !owed.contains(w) { owed.push(w) } }
+    write_kept(at, [])
+}
+
+/// Lets go of `owed`, except of what the next program holds down by now: that one lets go of it itself. What Windows doesn't
+/// take stays in `owed` for the next call. Gives the number of keys and buttons that it let go of.
+pub fn let_go_of(at: u64, mut owed: Vec<u64>) -> u64 needs { Injector, std.Unsafe } {
+    if owed.is_empty() { return 0 }
+    let held = if at == 0 { Vec<u64>.new() } else { read_kept(at) }
+    let strokes: Vec<Stroke> = []
+    let words: Vec<u64> = []
+    for w in owed { if !held.contains(w) { if from_word(w) is .Some(s) { strokes.push(s); words.push(w) } } }
+    let taken = if strokes.is_empty() { 0u64 } else { std.num.min(Injector.send(strokes), strokes.len()) }
+    owed = words[taken..].to_vec()
+    taken
+}

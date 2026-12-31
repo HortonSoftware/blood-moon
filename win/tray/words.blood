@@ -1,0 +1,35 @@
+/// What the icon says, and what it remembers in the person's folder. No system calls except for files.
+namespace bloodmoon.win.tray
+
+/// One line for the icon and the top of its menu. `name` is what the person calls the connected device.
+pub fn status(off: bool, doing: bloodmoon.win.door.Doing, name: Option<str>) -> str {
+    if off { return "Sharing is off" }
+    match doing {
+        .Starting => "Starting"
+        .NoTailscale => "Waiting for Tailscale"
+        .Ready => "Nobody is connected"
+        .Connected => if name is .Some(n) { "${n} is connected" } else { "A device is connected" }
+        .NoEncoder => "No NVIDIA video encoder found"
+        .PortTaken => "Another program uses port ${bloodmoon.product.PORT}"
+    }
+}
+
+/// While this file is there, nothing is shared. So it stays off after the next sign-in.
+priv fn off_file(folder: str) -> str { "${folder}\\off" }
+pub fn is_off(folder: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(off_file(folder)) ?? false }
+pub fn set_off(folder: str, off: bool) needs { std.sys.Fs } { mark(off_file(folder), if off { .Some("") } else { .None }) }
+
+/// Quitting holds until the next sign-in. The task looks every minute whether the host is there, so the host must know that it
+/// shouldn't be. `session` is the number that Windows gave to this sign-in.
+priv fn quit_file(folder: str) -> str { "${folder}\\quit" }
+pub fn has_quit(folder: str, session: u64) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(quit_file(folder)) ?? "") == "${session}"
+}
+pub fn quit(folder: str, session: u64) needs { std.sys.Fs } { mark(quit_file(folder), .Some("${session}")) }
+pub fn forget_quit(folder: str) needs { std.sys.Fs } { mark(quit_file(folder), .None) }
+
+priv fn mark(path: str, text: Option<str>) needs { std.sys.Fs } {
+    if text is .Some(t) { let _: Result<(), std.sys.IoError> = try std.sys.write_text(path, t) } else if std.sys.Fs.exists(path) ?? false {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+    }
+}
