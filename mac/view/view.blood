@@ -3,6 +3,8 @@
 /// Shows the screen of the computer at ADDRESS (IPv4) and prints numbers at the end. HOW:
 ///   window     in a window, which takes the focus. It only looks: no key, button or movement is sent. It ends after
 ///              SECONDS, or when the window is closed.
+///   hidden     the same, but the window is never shown and takes no focus. macOS then gives no display times, so all but
+///              the first picture count as not drawn.
 ///   offscreen  decodes and draws into memory, shows nothing, and sends a few test keys that this program makes up.
 ///   count      takes the frames without decoding them, for `share`'s `pattern`.
 /// CODEC is hevc420, hevc444 or h264.
@@ -17,6 +19,8 @@ pub extern service Threads {
     @c_symbol("remote_mac_watch") fn watch() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
     fn start(mut thread: u64, options: u64, call: std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>, job: std.ffi.MutPtr<Job>) -> i32 = "pthread_create"
     fn join(thread: u64, result: u64) -> i32 = "pthread_join"
+    /// 0x21 is the class for what a person is waiting for right now.
+    fn hurry(class: u32, less: i32) -> i32 = "pthread_set_qos_class_self_np"
 }
 
 @derive(Copy)
@@ -79,12 +83,15 @@ priv fn random() -> u64 needs { std.sys.Random } fails { Bad } {
 }
 
 priv fn run(o: Order, only_look: bool, nap_us: u64) needs {
+    Threads,
     std.sys.Random, std.sys.Stdio, remote.seams.PacketClock, remote.seams.PacketNet, remote.seams.ViewerSink, remote.seams.ViewerInput,
     remote.view.Watcher
 } fails { Bad } {
     let settings = remote.session.ViewerSettings {
         codecs: remote.wire.CodecSet.new().with(o.codec), largest: remote.picture.Size { width: 7680, height: 4320 }, view_only: only_look,
     }
+    // A hint: without it a busy Mac lets the picture wait.
+    let _ = Threads.hurry(0x21, 0)
     let seed = random()?
     let r = remote.view.watch(settings, o.host, seed, nap_us) catch { e => fail .Net(e) }
     std.sys.Stdio.eprintln(r.text())
@@ -92,7 +99,7 @@ priv fn run(o: Order, only_look: bool, nap_us: u64) needs {
 
 priv fn explain(e: Bad) -> str {
     match e {
-        .Usage => "usage: view window|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264"
+        .Usage => "usage: view window|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264"
         .NoRandom => "view: no random numbers"
         .Sink(why) => "view: $why"
         .Net(why) => "view: $why"
@@ -109,7 +116,8 @@ pub fn main() -> u8 {
         let now = remote.seams.PacketClock.now_us()
         try {
             match o.how {
-                "window" => window(o)?
+                "window" => window(o, .InFront)?
+                "hidden" => window(o, .Hidden)?
                 "offscreen" => provide {
                     remote.mac.net.MacNet(o.host), remote.mac.show.MetalSink(.Texture { width: 3456, height: 2168 }), TestActs(now + 3_000_000)
                     Printer(now + o.seconds * 1_000_000)
@@ -133,9 +141,9 @@ pub fn main() -> u8 {
 priv fn is_over(job: std.ffi.MutPtr<Job>) -> bool needs { std.Unsafe } { job.read().over != 0 }
 
 /// The window's side, on the main thread.
-priv fn window(o: Order)
+priv fn window(o: Order, how: remote.mac.show.Opening)
     needs { std.Unsafe, Threads, remote.mac.show.Metal, remote.mac.show.Kit, remote.mac.input.Events, remote.seams.PacketClock } fails { Bad } {
-    let w = remote.mac.show.Window.open(remote.product.NAME, 1280.0, 720.0, .InFront) catch { e => fail .Sink(e) }
+    let w = remote.mac.show.Window.open(remote.product.NAME, 1280.0, 720.0, how) catch { e => fail .Sink(e) }
     defer remote.mac.show.Window.end(move w)
     let hands = remote.mac.input.Hands.new()
     hands.only_look()
@@ -163,7 +171,7 @@ pub fn watch_entry(job: std.ffi.MutPtr<Job>) -> u64 {
         defer job.write(Job { layer: j.layer, board: j.board, inbox: j.inbox, over: 1 })
         provide {
             std.Unsafe, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live, remote.mac.decode.Media, remote.mac.decode.HostTime
-            remote.mac.decode.MacClock, remote.mac.show.Metal, remote.mac.net.Sock
+            remote.mac.decode.MacClock, remote.mac.show.Metal, remote.mac.net.Sock, Threads
         } {
             let o = order() catch { e => { std.sys.Stdio.eprintln(explain(e)); return 1 } }
             try {

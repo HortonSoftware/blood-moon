@@ -1,0 +1,78 @@
+# The first stream: AI PC to MacBook
+
+Measured on December 30, 2026, Blood 0.0.28. AI PC: RTX 2060 SUPER, desktop 3840x2160 at 60 Hz. MacBook: load average 50 to 90 from
+other work. Both on the home Wi-Fi network, Tailscale direct. HEVC 4:2:0 at a fixed 40 Mbit/s unless said. The Mac decoded and
+drew into a texture of 3456x2168 in memory: **no window was opened, and nobody has looked at the picture.**
+
+**Result: it works from end to end, with 0 decode errors and 0 packets lost in every run. The middle delay is about 30 ms.
+It isn't smooth yet: on the real desktop one frame in twenty came more than 0.7 seconds after it was shown, and the worst 1.8.**
+
+## Numbers
+
+Milliseconds as median / 95% / 99% / worst.
+
+| | Scrolling test picture, 20 s | The same, 50 s | Real desktop, 60 s | HEVC 4:4:4 test card, 80 Mbit/s, 10 s |
+|---|---|---|---|---|
+| Frames whole / drawn | 1102 / 1101 | 2967 / 2960 | 2700 / 2698 | 556 / 553 |
+| Drawn a second | 60.8 | 60.1 | 45.6 (the desktop changed that often) | 61.2 |
+| Shown to encoded (PC's clock) | 6.3 / 11.0 / 12.5 / 30.6 | 5.9 / 9.4 / 11.4 / 24.1 | 8.2 / 13.8 / 17.0 / 27.7 | 11.5 / 17.6 / 18.6 / 34.8 |
+| Encoded to last part sent (PC's clock) | 1.4 / 2.9 / 11.6 / 46.4 | 1.4 / 2.0 / 5.9 / 57.7 | 0.3 / 0.4 / 0.4 / 14.2 | 0.1 / 0.2 / 0.3 / 0.5 |
+| Encoded to whole on the Mac (compared) | 19.3 / 29.8 / 91.0 / 217 | 17.0 / 113 / 227 / 283 | 15.6 / 678 / 1514 / 1767 | 7.6 / 187 / 266 / 280 |
+| Whole to decoded (Mac's clock) | 2.9 / 4.5 / 6.6 / 138 | 3.6 / 27.0 / 49.8 / 173 | 3.6 / 15.5 / 33.9 / 373 | 5.8 / 29.7 / 46.0 / 251 |
+| Decoded to drawn (Mac's clock) | 1.0 / 2.6 / 3.4 / 15.6 | 2.4 / 13.0 / 24.2 / 44.8 | 1.4 / 6.0 / 18.0 / 272 | 2.3 / 13.9 / 25.1 / 35.3 |
+| **Shown there to drawn here (compared)** | **30.0 / 41.9 / 106 / 270** | **32.1 / 141 / 254 / 312** | **31.2 / 712 / 1547 / 1796** | **34.5 / 227 / 297 / 339** |
+| Clock comparison wrong by at most (median, worst) | 3.8, 7.2 | 3.1, 5.8 | 5.1, 7.1 | 2.7, 4.4 |
+| Bytes in a frame, median / largest | 36,982 / 307,868 | 37,194 / 307,867 | 6,514 / 82,803 | 215 / 13,969 |
+| Packets sent / lost | 37,100 / 0 | 101,669 / 0 | 18,375 / 0 | not kept |
+| Parts sent again | 97 | 3565 | 126 | not kept |
+
+"Drawn" is when the Mac's card had finished. A real window adds the wait for the display.
+
+**How the clocks were compared.** They weren't set to each other. The viewer pings four times a second and takes the
+quickest of the last 16 round trips: the PC's time is assumed to be in its middle. The comparison can't be wrong by more than half
+of that round trip, which is the row above. Rows marked "compared" depend on it; the others use one clock.
+
+## The stalls
+
+No packet was lost, so the pictures waited somewhere. What is known:
+
+- A plain ping to the PC, during the 50 second run, had median 10, 95% 76 and worst 296 ms, and 13 of 560 over 100 ms. To the
+  router at the same time the worst was 75. Without a stream the worst to the PC was 61.
+- In a later 35 second run at load 90 the viewer's own loop once stood still for 334 ms, 329 of it in one call to VideoToolbox. Its
+  thread already had the highest class for work that a person waits for. After such a stop the waiting frames must all be decoded.
+- So both the way to the PC and the busy Mac take part. The 1.8 seconds in the desktop run weren't explained: that run was
+  before the loop's own time was measured. A quiet Mac and a cable were not tried.
+
+**Resends were needless.** All packets came, only late, yet up to 3.5% of parts were sent again. The session asks for a missing part
+sooner than this network's delays allow.
+
+## Also tried
+
+- **A program on the PC itself** sent a true hello to the host's address three times: no answer, noted as `ThisComputer`. Nothing
+  listens on 127.0.0.1.
+- **Taking over:** a viewer was killed with SIGKILL, a new one came at once, was let in, and had its first picture after 1.1 seconds.
+  Both ran on this Mac, so it isn't a second *device*.
+- **Reconnect:** our viewer was stopped for 4 seconds. It noticed, came back into the same session, and went on with a complete
+  picture. The held test key was let go on the PC.
+- **Input up to the last step:** number pad 7, Shift, A, a click, right arrow and a held B arrived and became the right Windows
+  codes (`vk103`, `scan42`, `scan30`, button, `scan77` extended, `scan48`). They were counted and thrown away. **Nothing was
+  injected: `SendInput` isn't even in the program.**
+- **The window's whole path** with a window that is never shown: 567 frames, no errors. macOS gives no display times for it.
+- **Made-up bytes without a card,** 15 s: 899 of 899 frames, 11.3 / 23.5 / 48.4 / 78.8 ms from sent to whole.
+
+## The PC
+
+Windows let the packets in without a new rule: a rule for the PC's Tailscale address was there already. No firewall rule was
+added. Windows logged no "blocked program" event for ours. The host listened on the Tailscale address only, on UDP 24870. After each run its task,
+rule and process were checked to be gone. Sunshine wasn't touched, and nobody checked whether it was streaming.
+Of the desktop, only the counts above were ever written.
+
+## Commands
+
+```sh
+scripts/build-share.sh                              # copy and build the host's program on the PC
+mac/view/try.sh count pattern 15                    # network and session only
+mac/view/try.sh offscreen scroll@60 20              # test picture
+mac/view/try.sh offscreen desktop 60                # the real desktop, nothing kept
+mac/view/try.sh window desktop 300                  # SHOWS A WINDOW. Not run yet
+```

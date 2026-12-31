@@ -3,10 +3,12 @@
 One app that shows and controls your own computers from each other, written in Blood. First: the AI PC's screen on the MacBook.
 
 - The plan: `/Users/stephenhorton/projects/blood-remote-study/DESIGN.md`
+- Where it stands: [PLAN.md](PLAN.md). Measurements: [docs/proofs](docs/proofs)
 - What the parts agree on: [docs/CONTRACTS.md](docs/CONTRACTS.md)
 - Compiler and tools: [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md)
 
-State: the contracts and simulated ends are done and tested. Nothing captures, connects or shows a real screen yet.
+State: the AI PC's desktop is captured, sent over Tailscale, decoded and drawn on the MacBook, so far only in memory. Nobody has
+seen it in a window, and no key reaches Windows yet. What is done and what isn't: [PLAN.md](PLAN.md).
 
 ## Check, test, build
 
@@ -23,7 +25,7 @@ or one at a time:
 blood check --all-errors
 blood lint
 blood test                        # everything; `blood test remote.wire` for one package, -k TEXT for some tests
-blood build remote.NAME.main -o out/NAME      # once that package has a `pub fn main`; none has one yet
+blood build remote.NAME.main -o out/NAME      # for a package with a `pub fn main`
 ```
 
 On the AI PC, started from the Mac. This copies the working tree to `C:\Users\Stephen\projects\blood-remote\src\BRANCH` first:
@@ -31,6 +33,14 @@ On the AI PC, started from the Mac. This copies the working tree to `C:\Users\St
 ```sh
 scripts/to-windows.sh 'scripts\check.cmd'
 scripts/to-windows.sh 'call scripts\env.cmd && blood build remote.NAME.main -o ..\..\out\NAME.exe'
+```
+
+## Try it
+
+```sh
+scripts/build-share.sh                    # once, and after changes: builds the host's program on the AI PC
+mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
+mac/view/try.sh window desktop 300        # opens a window here and takes the focus. It only looks
 ```
 
 ## Layout
@@ -42,31 +52,26 @@ scripts/to-windows.sh 'call scripts\env.cmd && blood build remote.NAME.main -o .
 | `pkg/wire` | `remote.wire` | Every message and its parser | done |
 | `pkg/seams` | `remote.seams` | The interfaces between the parts | done |
 | `pkg/sim` | `remote.sim` | Simulated clock, network, screen and window | done |
-| `pkg/session` | `remote.session` | Channels, resend, reconnect, bitrate | track `session` |
-| `pkg/who` | `remote.who` | Tailscale lookup and the rule for who may come in | track `who` |
-| `pkg/stream` | `remote.stream` | HEVC and H.264 headers | track `windecode` |
-| `pkg/keys` | `remote.keys` | Key tables, number pad, Caps Lock | track `mac` |
-| `win/capture`, `win/encode`, `win/input` | `remote.win.*` | The host's side on Windows | track `host` |
-| `win/decode`, `win/show` | `remote.win.*` | The viewer's side on Windows | track `windecode` |
-| `mac/decode`, `mac/show`, `mac/input` | `remote.mac.*` | The viewer's side on the Mac | track `mac` |
-| `apps/host`, `apps/view`, `apps/app`, `apps/meter` | `remote.host` and so on | The programs that join the parts | when joining |
+| `pkg/session` | `remote.session` | Channels, resend, reconnect, bitrate | done |
+| `pkg/who` | `remote.who` | Tailscale lookup and the rule for who may come in | done |
+| `pkg/stream` | `remote.stream` | HEVC and H.264 headers | done |
+| `pkg/keys` | `remote.keys` | Key tables, number pad, Caps Lock | done |
+| `win/capture`, `win/encode` | `remote.win.*` | The host's side on Windows | done |
+| `win/input` | `remote.win.input` | Keys and buttons into Windows | missing |
+| `win/net`, `mac/net` | `remote.win.net`, `remote.mac.net` | One UDP socket each | done |
+| `win/share`, `mac/view` | `remote.win.share`, `remote.mac.view` | The two programs, for proofs so far | done |
+| `win/decode`, `win/show` | `remote.win.*` | The viewer's side on Windows | done |
+| `mac/decode`, `mac/show`, `mac/input` | `remote.mac.*` | The viewer's side on the Mac | done |
+| `apps/host`, `apps/view`, `apps/meter` | `remote.host`, `remote.view`, `remote.meter` | The loops that join the parts, and the meter | done |
+| `apps/app` | `remote.app` | The app that people open | missing |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard, the service,
 updates and Android get theirs when their milestone starts.
 
 ## Tracks
 
-| Checkout | Branch |
-|---|---|
-| `~/projects/blood-remote` | `main` |
-| `~/projects/blood-remote-host` | `track/host` |
-| `~/projects/blood-remote-mac` | `track/mac` |
-| `~/projects/blood-remote-session` | `track/session` |
-| `~/projects/blood-remote-who` | `track/who` |
-| `~/projects/blood-remote-windecode` | `track/windecode` |
-
-A track changes only its own packages. A change to `picture`, `wire`, `seams` or `sim` goes to `main` first, and the tracks
-take it from there. Local git only: nothing is pushed.
+The five track branches are merged into `main`. Their checkouts beside this one are no longer needed. Local git only: nothing
+is pushed.
 
 ## The name
 

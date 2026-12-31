@@ -1,0 +1,52 @@
+# Plan
+
+The design is `/Users/stephenhorton/projects/blood-remote-study/DESIGN.md`; its section 16 has the milestones. This file says where
+they stand. **done** was run and passed. **unproven** is written but not shown to work as the design asks. **missing** isn't written.
+
+## Milestone 1a: the picture and the keys
+
+State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.md).
+
+| Item | State | What is so |
+|---|---|---|
+| Open the app, see the AI PC, click it | **missing** | There is one command instead. No app, no list of computers |
+| No PIN: who may come in | **done** | Tailscale says who calls. The Mac was let in, a program on the PC was not |
+| HEVC 4:2:0 at one fixed bitrate | **done** offscreen | 4K at 60 a second, 0 decode errors |
+| In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
+| Full screen | **unproven** | Compile-checked only |
+| Smooth | **unproven** | Median about 30 ms, but stalls of 0.3 to 1.8 seconds. Cause only partly known |
+| Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. A real keyboard wasn't used, and the window only looks for now |
+| Keys, number pad, buttons, scrolling: into Windows | **missing** | `win/input` with `SendInput` |
+| Pointer drawn by the viewer | **unproven** | Built and tested with made-up images. Nobody has seen it over the real desktop |
+| Lost packets sent again | **unproven** on a real network | Works in simulation. No packet was lost in the real runs, and late ones were asked for needlessly |
+| Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
+| One viewer at a time | **done** | A new viewer took over from a killed one |
+| Supervisor and worker as two processes | **unproven** together | `remote.who` has them; the host's program is one process for now |
+| Installed under Program Files, own firewall rule | **missing** | |
+| Message when the PC is locked | **missing** | Comes with the lock screen |
+
+The design's checks:
+
+| | Check | State |
+|---|---|---|
+| 1 | Number pad types 0 to 9 in Notepad with Num Lock off | **missing**, needs `win/input` |
+| 2 | Back after sleep and after a Tailscale restart, no key stuck | **unproven**. Only the 4 second stop was tried; its held key was let go |
+| 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
+| 4 | A second device takes over | **unproven**. A second viewer on the same Mac did |
+| 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 60 seconds. The meter is done |
+| 6 | Stephen uses it for real work | **missing** |
+
+### Next
+
+1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time Stephen agrees to.
+2. Find the stalls: the same run on a quiet Mac, and one with a cable. Then ask for late parts less eagerly.
+3. `win/input`, tried in a virtual machine or at an agreed time.
+4. The app around it: the list of computers and the click.
+5. Checks 1 to 5.
+
+## Later
+
+Milestone 1b and on: as in the design. Nothing is started, except that HEVC 4:4:4 also ran end to end (10 seconds), and the
+Windows viewer's decoder and window are built (see `docs/proofs/windecode.md`).
+
+Two C files under `docs/design-time` and `win/decode/design-time` printed numbers from system headers once. They aren't part of the product.

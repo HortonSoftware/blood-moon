@@ -1,0 +1,52 @@
+# Runs share.exe on the AI PC and prints its report. Capture needs the signed-in person's session, so that run is a one-off
+# scheduled task without a window. The task, the program and the firewall rule are gone at the end, whatever happens.
+#   -Here      in this ssh session instead, for `pattern`, which needs no screen
+#   -Firewall  lets share.exe be reached from Tailscale's addresses on UDP 24870 during the run (needs an administrator)
+#   -Ask       only says how things are
+param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$Ask)
+$ErrorActionPreference = 'Stop'
+$out = 'C:\Users\Stephen\projects\blood-remote\out'
+$exe = "$out\share.exe"; $report = "$out\share-report.txt"
+$name = 'blood-remote-share-once'; $rule = 'blood-remote-share-once'
+function Ours { @(Get-CimInstance Win32_Process -Filter "Name='share.exe'" | Where-Object { $_.ExecutablePath -eq $exe }) }
+function State {
+    "left: task $([bool](Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)), firewall rule $([bool](Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)), programs $((Ours).Count), port $(@(Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue).Count)"
+}
+if ($Ask) { State; return }
+if (Ours) { throw 'share.exe is running already' }
+Remove-Item $report -ErrorAction SilentlyContinue
+$arguments = "$Seconds $Mbit $Content $report"
+try {
+    if ($Firewall) {
+        New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Inbound -Action Allow -Program $exe -Protocol UDP -LocalPort 24870 -RemoteAddress 100.64.0.0/10 -Profile Any | Out-Null
+    }
+    if ($Here) {
+        $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $out -PassThru
+        $id = $p.Id
+    } else {
+        $a = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $out
+        $u = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\Stephen" -LogonType Interactive -RunLevel Limited
+        $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3) -AllowStartIfOnBatteries -Priority 4
+        Register-ScheduledTask -TaskName $name -Action $a -Principal $u -Settings $s -Force | Out-Null
+        Start-ScheduledTask -TaskName $name
+    }
+    $until = (Get-Date).AddSeconds(10)
+    while (-not (Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue) -and -not (Test-Path $report) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+    # Only Tailscale's range counts as right, and the address itself isn't printed.
+    foreach ($e in @(Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue)) {
+        $b = ([IPAddress]$e.LocalAddress).GetAddressBytes()
+        "ready, listening on a Tailscale address: $($b.Count -eq 4 -and $b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -lt 128)"
+    }
+    [Console]::Out.Flush()
+    $until = (Get-Date).AddSeconds($Seconds + 15)
+    while (-not (Test-Path $report) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Milliseconds 500
+    if (Test-Path $report) { Get-Content $report } else { 'no report' }
+} finally {
+    if (-not $Here) { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
+    foreach ($p in Ours) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    if ($Firewall) { Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue }
+    Remove-Item $report -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    State
+}

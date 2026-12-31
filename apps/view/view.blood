@@ -50,6 +50,9 @@ pub struct Record {
     /// How wrong the comparison of the clocks can be at most, either way.
     pub doubt: remote.meter.Samples,
     pub sizes: remote.meter.Samples,
+    /// How long one round of the loop took. Longer than `nap_us` means that decoding took long or that this computer didn't let
+    /// the thread run: packets then wait here, not in the network.
+    pub rounds: remote.meter.Samples,
     /// Pictures drawn in each whole second since the first.
     pub seconds: Vec<u32>,
     /// Acts of the person that went to the host, and those that didn't because there was no session or it only looks.
@@ -66,7 +69,7 @@ pub struct Record {
 priv fn record_new(numbers: remote.session.ViewerNumbers) -> Record {
     Record {
         frames: 0, complete: 0, bytes: 0, shown: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
-        between: none(), round_trip: none(), doubt: none(), sizes: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
+        between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
         first_us: 0, last_us: 0,
     }
 }
@@ -86,8 +89,11 @@ pub fn watch(settings: remote.session.ViewerSettings, host: std.sys.SocketAddr, 
     let packet: Vec<u8> = []
     let rtt: u64 = 0
     let ping_us = began
+    let round_us: u64 = 0
     while v.stage() != .Ended {
         let now = remote.seams.PacketClock.now_us()
+        if round_us != 0 { r.rounds.gap(now, round_us) }
+        round_us = now
         if Watcher.should_stop() { v.close(now) }
         while remote.seams.ViewerInput.poll() is .Some(act) {
             let taken = match move act {
@@ -223,6 +229,7 @@ pub fn Record.text(r: Record) -> str {
     out.push(r.between.line("between two pictures"))
     out.push(r.round_trip.line("round trip, smoothed"))
     out.push(r.doubt.line("clocks compared: wrong by at most"))
+    out.push(r.rounds.line("one round of the viewer's loop"))
     out.push(r.sizes.plain("bytes in a frame"))
     out.push("packets from the host ${n.sent}, came ${n.came}, lost ${n.sent - n.came}; asked for missing parts ${n.asked} times, frames given up ${n.given_up}, packets refused ${n.bad_packets} ${n.last_bad}\n")
     out.push("megabytes of picture ${remote.meter.hundredths(r.bytes / 10_000)}; acts sent ${r.acts}, not sent ${r.acts_dropped}\n")

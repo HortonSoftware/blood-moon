@@ -186,7 +186,7 @@ priv fn run(o: Order, nap_us: u64) -> str
     let seed = random()?
     let n = remote.host.serve(remote.session.HostSettings { codecs, bits_per_second: o.bits }, seed, nap_us) catch { e => fail .Net(e) }
     let out = Report.text()
-    out.push("round trip ${remote.meter.ms(n.rtt_us)} ms; packets sent in the last session ${n.sent}; parts sent again ${n.repeated}; frames not sent ${n.skipped}; packets refused ${n.bad_packets}, belonging to nobody ${n.strange_packets}\n")
+    out.push("parts sent again ${n.repeated}; frames not sent ${n.skipped}; packets refused ${n.bad_packets}, belonging to nobody ${n.strange_packets}\n")
     out.push(InputReport.input_text())
     out
 }

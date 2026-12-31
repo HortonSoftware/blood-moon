@@ -9,7 +9,7 @@ Package {
         Dep { name: "remote.mac.input", allow_ffi: true }, Dep { name: "remote.mac.net", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["remote_mac_watch", "pthread_create", "pthread_join"]
+        symbols: ["remote_mac_watch", "pthread_create", "pthread_join", "pthread_set_qos_class_self_np"]
         macos: Link { frameworks: ["AppKit"] }
     }
 }
