@@ -1,0 +1,146 @@
+/// The messages between supervisor and worker, and starting again.
+namespace remote.who
+
+test "questions and answers come back as they were" {
+    for text in ["100.64.0.2", "0.0.0.0", "255.255.255.255", "fd7a:115c:a1e0::2", "::"] {
+        let ip = std.sys.IpAddr.parse(text)?
+        assert question(ip).len() == QUESTION_LEN
+        assert read_question(question(ip))? == ip
+    }
+    let all: Vec<remote.seams.Admission> = [
+        .Allowed { device: "nLaptopCNTRL" },
+        .Allowed { device: "a".repeat(64) },
+        .Refused(.ThisComputer), .Refused(.OtherUser), .Refused(.NotPersonal), .Refused(.Blocked), .Refused(.Unknown),
+    ]
+    for a in all {
+        assert answer(a).len() == ANSWER_LEN
+        assert read_answer(answer(a))? == a
+    }
+}
+
+test "random messages are refused or have one way to be written" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let read: u64 = 0
+    for _ in 0..2000u64 {
+        let q: Vec<u8> = []
+        q.push(r.below(8).to_u8())
+        while q.len() < QUESTION_LEN { q.push(if r.below(4) == 0 { r.below(256).to_u8() } else { 0 }) }
+        if (try read_question(q)) is .Ok(ip) {
+            assert question(ip) == q
+            read += 1
+        }
+        let a: Vec<u8> = []
+        a.push(r.below(8).to_u8())
+        a.push(r.below(70).to_u8())
+        let end = r.below(70)
+        while a.len() < ANSWER_LEN { a.push(if a.len() < end { (97 + r.below(26)).to_u8() } else { 0 }) }
+        if (try read_answer(a)) is .Ok(said) {
+            assert answer(said) == a
+            read += 1
+        }
+    }
+    // Both kinds of outcome came up.
+    assert read > 100 && read < 3000
+}
+
+test "the worker's door asks, and stays shut after a fault" {
+    let ip = std.sys.IpAddr.parse("100.64.0.2")?
+    provide { std.sys.Stdio.Capture, SupervisorDoor } {
+        std.sys.Stdio.Capture.feed(answer(.Allowed { device: "nLaptopCNTRL" }))
+        assert remote.seams.Door.admit(ip) == .Allowed { device: "nLaptopCNTRL" }
+        assert std.sys.Stdio.Capture.stdout_bytes() == question(ip)
+        // The supervisor is gone.
+        assert remote.seams.Door.admit(ip) == .Refused(.Unknown)
+        std.sys.Stdio.Capture.feed(answer(.Allowed { device: "nLaptopCNTRL" }))
+        assert remote.seams.Door.admit(ip) == .Refused(.Unknown)
+    }
+}
+
+test "waits double up to a limit and start over after a healthy run" {
+    let r = Restarts.new()
+    let waits: Vec<u64> = []
+    for _ in 0..8u64 { waits.push(r.wait_ms(10)) }
+    assert waits == [250u64, 500u64, 1000u64, 2000u64, 4000u64, 8000u64, 10_000u64, 10_000u64]
+    assert r.wait_ms(HEALTHY_MS) == 250
+    assert r.wait_ms(0) == 500
+}
+
+priv layer OnlyLaptop: remote.seams.Door {
+    fn admit(caller: std.sys.IpAddr) -> remote.seams.Admission {
+        if caller.text() == "100.64.0.2" { .Allowed { device: "nLaptopCNTRL" } } else { .Refused(.Unknown) }
+    }
+}
+
+priv service News { fn all() -> Vec<WorkerNews>; }
+
+/// Keeps the news, and says stop after `ends` workers have ended or failed to start.
+priv layer StopAfter(ends: u64): Minder, News {
+    let heard: std.sync.Shared<std.sync.Mutex<Vec<WorkerNews>>> = std.sync.Shared.new_mutex<Vec<WorkerNews>>([])
+    fn hear(news: WorkerNews) {
+        std.sync.Shared.with_mutex<Vec<WorkerNews>, ()>(heard, { mut h => h.push(news.clone()) })
+    }
+    fn should_stop() -> bool {
+        std.sync.Shared.with_mutex<Vec<WorkerNews>, bool>(heard, { mut h =>
+            let n: u64 = 0
+            for x in h { if x is .Ended { .. } | .CouldNotStart { n += 1 } }
+            n >= ends
+        })
+    }
+    fn all() -> Vec<WorkerNews> {
+        std.sync.Shared.with_mutex<Vec<WorkerNews>, Vec<WorkerNews>>(heard, { mut h => h.clone() })
+    }
+}
+
+priv fn shell(script: str) -> std.sys.Command {
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, script)
+    c
+}
+
+priv fn whys(news: Vec<WorkerNews>) -> Vec<Ended> {
+    let out: Vec<Ended> = []
+    for n in news { if n is .Ended { why, .. } { out.push(why) } }
+    out
+}
+
+@target(os: "macos")
+test "a worker is answered and started again" {
+    provide { std.sys.Host, OnlyLaptop, StopAfter(2) } {
+        // Asks about 100.64.0.2, and ends with 7 only if the answer begins with a yes.
+        let script = "printf '\\004\\144\\100\\000\\002\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000'; [ \"$(head -c 66 | od -An -tu1 -N1 | tr -d ' ')\" = 1 ] && exit 7; exit 8"
+        supervise(shell(script), .Null)
+        let news = News.all()
+        assert whys(news) == [Ended.Itself { code: .Some(7) }, Ended.Itself { code: .Some(7) }]
+        assert news.contains(.Answered(.Allowed { device: "nLaptopCNTRL" }))
+    }
+}
+
+@target(os: "macos")
+test "a worker that talks nonsense or closes its pipe is stopped" {
+    provide { std.sys.Host, OnlyLaptop, StopAfter(1) } {
+        supervise(shell("printf 'hello, supervisor'; sleep 60"), .Null)
+        assert whys(News.all()) == [Ended.BadQuestion]
+    }
+    provide { std.sys.Host, OnlyLaptop, StopAfter(1) } {
+        supervise(shell("exec >&-; sleep 60"), .Null)
+        assert whys(News.all()) == [Ended.Lost]
+    }
+}
+
+@target(os: "windows")
+test "a worker that talks nonsense is stopped on Windows too" {
+    provide { std.sys.Host, OnlyLaptop, StopAfter(1) } {
+        let began = std.sys.Clock.now()
+        supervise(std.sys.Command.win_shell("C:\\Windows\\System32\\cmd.exe", "echo hello, supervisor& ping -n 30 127.0.0.1 >nul"), .Null)
+        assert whys(News.all()) == [Ended.BadQuestion]
+        assert std.sys.Clock.now() - began < 10_000 * MS
+    }
+}
+
+test "a worker that isn't there doesn't stop the supervisor" {
+    provide { std.sys.Host, OnlyLaptop, StopAfter(2) } {
+        supervise(std.sys.command("no-such-program-here"), .Null)
+        assert News.all() == [WorkerNews.CouldNotStart, WorkerNews.CouldNotStart]
+    }
+}

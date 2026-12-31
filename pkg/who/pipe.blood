@@ -1,0 +1,126 @@
+/// Tailscale's local service on Windows: HTTP over a named pipe.
+namespace remote.who
+
+/// Tailscale's own pipe. Windows lets only administrators make a pipe under this prefix, so no ordinary program can
+/// stand in for it while Tailscale is stopped.
+pub const TAILSCALE_PIPE: str = "\\\\.\\pipe\\ProtectedPrefix\\Administrators\\Tailscale\\tailscaled"
+
+/// How long one question may take in all. `admit` asks two.
+pub const ANSWER_MS: u64 = 1000
+/// The longest reply we take.
+pub const REPLY_LEN: u64 = 262_144
+
+/// Handles and addresses are plain numbers here: Windows returns -1 for a pipe that didn't open.
+pub shareable extern service Win {
+    fn heap() -> u64 = "GetProcessHeap"
+    fn heap_alloc(heap: u64, flags: u32, size: std.ffi.CSize) -> u64 = "HeapAlloc"
+    fn heap_free(heap: u64, flags: u32, block: u64) -> i32 = "HeapFree"
+    fn copy_in(to: u64, @ptr from: [u8], n: std.ffi.CSize) -> u64 = "memcpy"
+    fn copy_out(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    fn last_error() -> u32 = "GetLastError"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn sleep(ms: u32) = "Sleep"
+    fn open(name: std.ffi.CStr, access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileA"
+    fn close(file: u64) -> i32 = "CloseHandle"
+    fn wait_pipe(name: std.ffi.CStr, ms: u32) -> i32 = "WaitNamedPipeA"
+    fn read(file: u64, to: u64, n: u32, done: u64, overlapped: u64) -> i32 = "ReadFile"
+    fn write(file: u64, from: u64, n: u32, done: u64, overlapped: u64) -> i32 = "WriteFile"
+    fn finish(file: u64, overlapped: u64, mut n: u32, ms: u32, alertable: i32) -> i32 = "GetOverlappedResultEx"
+    fn cancel(file: u64, overlapped: u64) -> i32 = "CancelIoEx"
+}
+
+priv const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
+priv const FOREVER: u32 = 0xffff_ffff
+/// The block that Windows works on: its OVERLAPPED, then the data.
+priv const OVERLAPPED_LEN: u64 = 32
+priv const CHUNK: u64 = 16_384
+
+/// One connection. Windows may write into `block` until each call is finished, so it is memory that Blood never moves.
+@derive(Copy)
+priv struct Call { file: u64, block: u64, until: u64 }
+
+/// Asks through the pipe `name`: `TAILSCALE_PIPE`, or another one in a test.
+/// The program that puts the parts together provides `Win` too, and lists `allow_ffi: true` for this package.
+pub layer PipeApi(move name: str): LocalApi needs { Win } {
+    fn get(path: str) -> Vec<u8> fails { NoAnswer } { ask_pipe(name, path)? }
+}
+
+priv fn ask_pipe(name: str, path: str) -> Vec<u8> needs { Win } fails { NoAnswer } {
+    let until = Win.ticks() + ANSWER_MS
+    let file = open_pipe(name, until)?
+    defer close_file(file)
+    let block = Win.heap_alloc(Win.heap(), 8, std.ffi.CSize.from_u64(OVERLAPPED_LEN + CHUNK))
+    if block == 0 { fail .Broken { code: 8 } }
+    defer free_block(block)
+    let call = Call { file, block, until }
+    let request = std.bytes.of_str("GET ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n")
+    if request.len() > CHUNK { fail .TooLong }
+    let _ = Win.copy_in(block + OVERLAPPED_LEN, request, std.ffi.CSize.from_u64(request.len()))
+    let ok = Win.write(file, block + OVERLAPPED_LEN, request.len().to_u32(), 0, block)
+    let sent = finish(call, ok)?
+    if sent != request.len() { fail .Broken { code: 0 } }
+    let reply: Vec<u8> = []
+    while true {
+        let ok = Win.read(file, block + OVERLAPPED_LEN, CHUNK.to_u32(), 0, block)
+        let n = try { finish(call, ok)? } catch {
+            // The other end closed the pipe: the reply is over.
+            NoAnswer.Broken { code } if code == 109 || code == 233 => 0
+            _ => ?
+        }
+        if n == 0 { return reply }
+        if reply.len() + n > REPLY_LEN { fail .TooLong }
+        let part = Vec.filled<u8>(n, 0)
+        let _ = Win.copy_out(mut part, block + OVERLAPPED_LEN, std.ffi.CSize.from_u64(n))
+        reply.push_bytes(part)
+    }
+    reply
+}
+
+priv fn close_file(file: u64) needs { Win } { let _ = Win.close(file) }
+priv fn free_block(block: u64) needs { Win } { let _ = Win.heap_free(Win.heap(), 0, block) }
+
+priv fn left(until: u64) -> u32 needs { Win } {
+    let now = Win.ticks()
+    if now >= until { 0 } else { (until - now).to_u32() }
+}
+
+priv fn open_pipe(name: str, until: u64) -> u64 needs { Win } fails { NoAnswer } {
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(name)
+        let .Ok(c) = made else { fail .Missing }
+        while true {
+            // Read and write, only if it exists, overlapped. The other end may learn who we are but not act as us.
+            let file = Win.open(c, 0xc000_0000, 0, 0, 3, 0x4011_0000, 0)
+            if file != NO_FILE { return file }
+            match Win.last_error() {
+                2 | 3 => fail .Missing
+                5 => fail .Denied
+                // All its ends are taken for the moment.
+                231 => {
+                    let ms = left(until)
+                    if ms == 0 { fail .TooSlow }
+                    if Win.wait_pipe(c, ms) == 0 { fail .TooSlow }
+                }
+                code => fail .Broken { code }
+            }
+        }
+        NO_FILE
+    }
+}
+
+/// Waits for the read or write that was just begun, and gives its length. When it returns, Windows is done with the
+/// block, whatever happened.
+priv fn finish(call: Call, ok: i32) -> u64 needs { Win } fails { NoAnswer } {
+    if ok == 0 {
+        let code = Win.last_error()
+        if code != 997 { fail .Broken { code } }
+    }
+    let n: u32 = 0
+    if Win.finish(call.file, call.block, mut n, left(call.until), 0) != 0 { return n.to_u64() }
+    let code = Win.last_error()
+    // 258: time is up. 996: not done yet, when there was no time left to wait.
+    if code != 258 && code != 996 { fail .Broken { code } }
+    let _ = Win.cancel(call.file, call.block)
+    let _ = Win.finish(call.file, call.block, mut n, FOREVER, 0)
+    fail .TooSlow
+}

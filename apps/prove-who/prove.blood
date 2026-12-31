@@ -1,0 +1,147 @@
+/// Proof E. Addresses come in as LABEL=ADDRESS and never go out: the program prints labels and verdicts only.
+///
+///     prove-who door LABEL=ADDRESS...           asks Tailscale directly, and measures
+///     prove-who missing LABEL=ADDRESS...        the same with a pipe that isn't there
+///     prove-who supervised LABEL=ADDRESS...     a worker with few rights asks through the supervisor, crashes once, and is
+///                                               started again
+///     prove-who hold                            a supervisor with a worker that never ends, until somebody stops it
+namespace remote.who.prove
+
+shareable extern service Rights {
+    fn this_process() -> u64 = "GetCurrentProcess"
+    fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken"
+    fn get(token: u64, what: i32, to: u64, n: u32, mut needed: u32) -> i32 = "GetTokenInformation"
+    fn set(token: u64, what: i32, from: u64, n: u32) -> i32 = "SetTokenInformation"
+    fn adjust(token: u64, all_off: i32, new: u64, n: u32, old: u64, old_n: u64) -> i32 = "AdjustTokenPrivileges"
+    fn sid(text: std.ffi.CStr, mut sid: u64) -> i32 = "ConvertStringSidToSidA"
+    fn poke(to: u64, @ptr from: [u8], n: std.ffi.CSize) -> u64 = "memcpy"
+    fn peek(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+fn put(at: u64, bytes: [u8]) needs { Rights } { let _ = Rights.poke(at, bytes, std.ffi.CSize.from_u64(bytes.len())) }
+
+/// Takes every privilege away from this process for good and lowers it to Windows' low integrity level, where it can't
+/// open or change what belongs to normal programs. Pipes that are already open keep working.
+fn drop_rights() -> bool needs { Rights, remote.who.Win } {
+    let token: u64 = 0
+    // Query, adjust privileges, adjust default (which the level needs).
+    if Rights.open_token(Rights.this_process(), 0xa8, mut token) == 0 { return false }
+    let block = remote.who.Win.heap_alloc(remote.who.Win.heap(), 8, std.ffi.CSize.from_u64(4096))
+    let n: u32 = 0
+    // 3: the privileges, as a count and then 12 bytes each, the last 4 of which say what to do. 4: remove.
+    if Rights.get(token, 3, block, 4096, mut n) == 0 { return false }
+    let count: Vec<u8> = [0, 0, 0, 0]
+    let _ = Rights.peek(mut count, block, std.ffi.CSize.from_u64(4))
+    for i in 0..count[0].to_u64() { put(block + 4 + i * 12 + 8, [4, 0, 0, 0]) }
+    if Rights.adjust(token, 0, block, 0, 0, 0) == 0 { return false }
+    let sid: u64 = 0
+    if Rights.sid(c"S-1-16-4096", mut sid) == 0 { return false }
+    let label = std.bytes.Bytes.new()
+    label.push_u64_le(sid)
+    label.push_u64_le(0x20)
+    put(block, label)
+    // 25: the integrity level.
+    if Rights.set(token, 25, block, 16) == 0 { return false }
+    // The privileges must be gone now.
+    if Rights.get(token, 3, block, 4096, mut n) == 0 { return false }
+    let _ = Rights.peek(mut count, block, std.ffi.CSize.from_u64(4))
+    count[0] == 0
+}
+
+@derive(Eq)
+struct Caller { label: str, address: std.sys.IpAddr }
+
+fn callers(args: [str]) -> Vec<Caller> fails { std.Malformed } {
+    let out: Vec<Caller> = []
+    for a in args {
+        let parts = a.split("=")
+        if parts.len() != 2 { fail std.Malformed { at: 0 } }
+        out.push(Caller { label: parts[0].clone(), address: std.sys.IpAddr.parse(parts[1])? })
+    }
+    out
+}
+
+/// Without the device's ID.
+fn word(a: remote.seams.Admission) -> str {
+    match a {
+        .Allowed { .. } => "allowed"
+        .Refused(why) => "refused, ${why}"
+    }
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn door(list: Vec<Caller>) needs { remote.seams.Door, std.sys.Stdio, std.sys.Clock } {
+    for c in list { say("${c.label}: ${word(remote.seams.Door.admit(c.address))}") }
+    if list.is_empty() { return }
+    let us: Vec<u64> = []
+    for _ in 0..200u64 {
+        let began = std.sys.Clock.now()
+        let _ = remote.seams.Door.admit(list[0].address)
+        us.push((std.sys.Clock.now() - began) / 1000)
+    }
+    us.sort()
+    say("200 times ${list[0].label}: median ${us[100]} us, 95% ${us[190]} us, longest ${us[199]} us")
+}
+
+/// Tells what happens and stops after two workers. The first one is meant to crash.
+layer Tell: remote.who.Minder needs { std.sys.Stdio } {
+    let ends: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn hear(news: remote.who.WorkerNews) {
+        match news {
+            .Started { pid } => say("supervisor: worker started, pid ${pid}")
+            .CouldNotStart => say("supervisor: worker could not start")
+            .Answered(_) => ()
+            .Ended { why, ran_ms } => say("supervisor: worker ended after ${ran_ms} ms, ${why}")
+        }
+        if news is .Ended { .. } | .CouldNotStart { std.sync.Shared.with_mutex<u64, ()>(ends, { mut n => n += 1 }) }
+    }
+    fn should_stop() -> bool { std.sync.Shared.with_mutex<u64, bool>(ends, { mut n => n >= 2 }) }
+}
+
+fn worker_command(args: [str]) -> std.sys.Command needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, remote.who.Win, Rights } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let mode = args[0].clone()
+        let list = callers(if mode == "hold" || mode == "idle" { args[1..1] } else { args[1..] })?
+        if mode == "door" {
+            provide { remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()), remote.who.TailscaleDoor([]) } { door(list) }
+            return 0
+        }
+        if mode == "missing" {
+            provide { remote.who.PipeApi("\\\\.\\pipe\\remote-who-nobody"), remote.who.TailscaleDoor([]) } { door(list) }
+            return 0
+        }
+        if mode == "supervised" || mode == "hold" {
+            say("supervisor: pid ${std.sys.Process.pid()}")
+            let words: Vec<str> = if mode == "hold" { ["idle"] } else { ["work"] }
+            if mode == "supervised" { for a in args[1..] { words.push(a.clone()) } }
+            let worker = worker_command(words)?
+            provide { remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()), remote.who.TailscaleDoor([]), Tell } {
+                remote.who.supervise(worker, .Inherit)
+            }
+            return 0
+        }
+        if mode == "idle" {
+            std.sys.Clock.sleep(std.time.Duration { ns: 60_000_000_000 })
+            return 0
+        }
+        if mode != "work" { return 2 }
+        say("worker: rights dropped: ${drop_rights()}")
+        // What a worker with few rights gets when it goes to Tailscale by itself.
+        provide { remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()) } {
+            let alone: Result<Vec<u8>, remote.who.NoAnswer> = try remote.who.LocalApi.get("/localapi/v0/status?peers=false")
+            if alone is .Err(why) { say("worker: Tailscale directly: ${why}") } else { say("worker: Tailscale directly: ANSWERED") }
+        }
+        provide { remote.who.SupervisorDoor } { door(list) }
+        // A crash, so that the supervisor has to start it again.
+        9
+    }
+}

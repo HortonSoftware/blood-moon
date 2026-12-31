@@ -1,0 +1,86 @@
+/// The real pipe client on Windows, against no pipe at all and against a pretend Tailscale. The real one is not asked.
+namespace remote.who
+
+/// The other end of a pipe.
+priv shareable extern service WinServer {
+    fn create(name: std.ffi.CStr, mode: u32, kind: u32, most: u32, out: u32, into: u32, wait: u32, security: u64) -> u64 = "CreateNamedPipeA"
+    fn connect(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe"
+}
+
+/// Waits for one caller, reads its request, writes `reply` in pieces of `step` bytes with a pause after each, holds the
+/// line for `hold_ms`, and closes it.
+priv fn serve_once(pipe: u64, reply: [u8], step: u64, pause_ms: u32, hold_ms: u32) needs { Win, WinServer } {
+    let _ = WinServer.connect(pipe, 0)
+    let block = Win.heap_alloc(Win.heap(), 8, std.ffi.CSize.from_u64(8 + step))
+    let _ = Win.read(pipe, block + 8, 1, block, 0)
+    let at: u64 = 0
+    while at < reply.len() {
+        let end = std.num.min(at + step, reply.len())
+        let _ = Win.copy_in(block + 8, reply[at..end], std.ffi.CSize.from_u64(end - at))
+        if Win.write(pipe, block + 8, (end - at).to_u32(), block, 0) == 0 { break }
+        at = end
+        if pause_ms > 0 { Win.sleep(pause_ms) }
+    }
+    Win.sleep(hold_ms)
+    let _ = Win.close(pipe)
+    let _ = Win.heap_free(Win.heap(), 0, block)
+}
+
+/// Asks a pretend service, and tells how long that took.
+priv fn against(name: str, reply: [u8], step: u64, pause_ms: u32, hold_ms: u32) -> (Result<Vec<u8>, NoAnswer>, u64)
+    needs { Win, WinServer, std.tasks.Tasks } {
+    let full = "\\\\.\\pipe\\remote-who-test-${std.os.current_pid()}-${name}"
+    let pipe = provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(full)
+        // Both ways, first of its name, bytes, this computer only.
+        if made is .Ok(c) { WinServer.create(c, 0x0008_0003, 8, 1, 65_536, 65_536, 0, 0) } else { NO_FILE }
+    }
+    assert pipe != NO_FILE
+    let began = Win.ticks()
+    scope {
+        let other = fork { serve_once(pipe, reply, step, pause_ms, hold_ms) }
+        let got: Result<Vec<u8>, NoAnswer> = try ask_pipe(full, "/x")
+        let took = Win.ticks() - began
+        std.tasks.Task.join_ok(move other)
+        (got, took)
+    }
+}
+
+@target(os: "windows")
+test "no pipe means no answer, at once" {
+    provide { Win } {
+        let began = Win.ticks()
+        assert (try ask_pipe("\\\\.\\pipe\\remote-who-test-nobody", "/x")) == .Err(.Missing)
+        assert Win.ticks() - began < 200
+    }
+    provide { Win, PipeApi("\\\\.\\pipe\\remote-who-test-nobody"), TailscaleDoor([]) } {
+        assert remote.seams.Door.admit(std.sys.IpAddr.parse("100.64.0.2")?) == .Refused(.Unknown)
+    }
+}
+
+@target(os: "windows")
+test "a reply arrives whole, in one piece or in many" {
+    provide { Win, WinServer, std.tasks.PoolTasks } {
+        let long = Vec.filled<u8>(100_000, 65)
+        let (a, _) = against("one", long, 100_000, 0, 0)
+        assert a == .Ok(long.clone())
+        let (b, _) = against("many", long, 7001, 0, 0)
+        assert b == .Ok(long.clone())
+        let (c, _) = against("empty", [], 1, 0, 0)
+        assert c == .Ok([])
+    }
+}
+
+@target(os: "windows")
+test "silence, dripping and flooding end in time" {
+    provide { Win, WinServer, std.tasks.PoolTasks } {
+        let (a, silent_ms) = against("silent", [], 1, 0, 1500)
+        assert a == .Err(.TooSlow)
+        assert silent_ms >= ANSWER_MS - 50 && silent_ms < ANSWER_MS + 300
+        let (b, drip_ms) = against("drip", Vec.filled<u8>(30, 65), 1, 100, 0)
+        assert b == .Err(.TooSlow)
+        assert drip_ms >= ANSWER_MS - 50 && drip_ms < ANSWER_MS + 300
+        let (c, _) = against("flood", Vec.filled<u8>(REPLY_LEN + 1, 65), 60_000, 0, 0)
+        assert c == .Err(.TooLong)
+    }
+}

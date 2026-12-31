@@ -1,5 +1,25 @@
-/// Asks Tailscale on this computer who is calling, and decides who may come in.
+/// Asks Tailscale on this computer who is calling, decides who may come in, and keeps the worker process running.
 Package {
     name: "remote.who"
     deps: [Dep { name: "remote.seams" }]
+    ffi: Ffi {
+        symbols: [
+            "CancelIoEx",
+            "CloseHandle",
+            "ConnectNamedPipe",
+            "CreateFileA",
+            "CreateNamedPipeA",
+            "GetLastError",
+            "GetOverlappedResultEx",
+            "GetProcessHeap",
+            "GetTickCount64",
+            "HeapAlloc",
+            "HeapFree",
+            "ReadFile",
+            "Sleep",
+            "WaitNamedPipeA",
+            "WriteFile",
+            "memcpy",
+        ]
+    }
 }

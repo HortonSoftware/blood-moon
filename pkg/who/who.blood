@@ -1,3 +1,160 @@
 /// Asks Tailscale on this computer who is calling, and decides who may come in.
-/// Nothing is here yet.
+///
+/// Only a yes that is complete, well formed and about this very address lets a caller in. Everything else is a refusal.
 namespace remote.who
+
+/// Why Tailscale said nothing useful. For our own log only.
+@derive(Copy, Eq, Show)
+pub enum NoAnswer {
+    /// The service isn't there.
+    Missing,
+    /// It is there, but doesn't let this account ask.
+    Denied,
+    TooSlow,
+    TooLong,
+    /// The connection broke, with the system's number.
+    Broken { code: u32 },
+}
+
+/// Tailscale's local service. A layer opens a connection for each question.
+pub service LocalApi {
+    /// The whole HTTP reply to a GET of `path`, as it came.
+    fn get(path: str) -> Vec<u8> fails { NoAnswer };
+}
+
+/// Who this computer is, from `status`.
+priv struct Me { device: str, user: u64, addresses: Vec<std.sys.IpAddr> }
+
+/// Who may come in, by asking Tailscale each time. `blocked` holds the stable IDs of devices that the person blocked.
+/// Nothing is remembered between calls, so a removed device is refused the next time it is asked about.
+pub layer TailscaleDoor(move blocked: Vec<str>): remote.seams.Door needs { LocalApi } {
+    fn admit(caller: std.sys.IpAddr) -> remote.seams.Admission { decide(caller, blocked) }
+}
+
+fn decide(caller: std.sys.IpAddr, blocked: Vec<str>) -> remote.seams.Admission needs { LocalApi } {
+    if is_loopback(caller) { return .Refused(.ThisComputer) }
+    let .Some(me) = ask_me() else { return .Refused(.Unknown) }
+    if me.addresses.contains(caller) { return .Refused(.ThisComputer) }
+    let answer: Result<Vec<u8>, NoAnswer> = try LocalApi.get("/localapi/v0/whois?addr=${caller.text()}")
+    let .Ok(reply) = answer else { return .Refused(.Unknown) }
+    judge(caller, me, blocked, reply) ?? .Refused(.Unknown)
+}
+
+fn ask_me() -> Option<Me> needs { LocalApi } {
+    let answer: Result<Vec<u8>, NoAnswer> = try LocalApi.get("/localapi/v0/status?peers=false")
+    let .Ok(reply) = answer else { return .None }
+    read_me(reply)
+}
+
+fn is_loopback(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(a) => a.bits() >> 24 == 127
+        .V6(a) => a == std.sys.Ipv6Addr.LOCALHOST
+    }
+}
+
+/// `.None` unless Tailscale runs, is signed in, and this computer belongs to a person.
+priv fn read_me(reply: [u8]) -> Option<Me> {
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(body(reply)?)
+    let .Ok(doc) = parsed else { return .None }
+    let root = doc.root()
+    if root.get("BackendState")?.as_str()? != "Running" { return .None }
+    let me = root.get("Self")?
+    // A computer with a tag has no owner, so nobody can be "the same person".
+    if !is_unset(me.get("Tags")) { return .None }
+    let user = me.get("UserID")?.as_u64()?
+    if user == 0 { return .None }
+    let addresses = ips(me.get("TailscaleIPs")?)?
+    if addresses.is_empty() { return .None }
+    .Some(Me { device: stable_id(me.get("ID")?)?, user, addresses })
+}
+
+/// `.None` when the reply isn't a full and matching answer.
+priv fn judge(caller: std.sys.IpAddr, me: Me, blocked: Vec<str>, reply: [u8]) -> Option<remote.seams.Admission> {
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(body(reply)?)
+    let .Ok(doc) = parsed else { return .None }
+    let root = doc.root()
+    let node = root.get("Node")?
+    let device = stable_id(node.get("StableID")?)?
+    // Tailscale can also name the device behind a route or a proxy. Only a device's own address counts.
+    if !ips(node.get("Addresses")?)?.contains(caller) { return .None }
+    if device == me.device { return .Some(.Refused(.ThisComputer)) }
+    if !is_unset(node.get("Tags")) || !is_unset(node.get("Sharer")) { return .Some(.Refused(.NotPersonal)) }
+    let user = node.get("User")?.as_u64()?
+    if root.get("UserProfile")?.get("ID")?.as_u64()? != user { return .None }
+    if user != me.user { return .Some(.Refused(.OtherUser)) }
+    if blocked.contains(device) { return .Some(.Refused(.Blocked)) }
+    .Some(.Allowed { device })
+}
+
+/// Tailscale leaves out what is empty. Anything we don't expect counts as set, which refuses.
+priv fn is_unset(field: Option<std.json.DocNode>) -> bool {
+    let .Some(n) = field else { return true }
+    if n.is_null() { return true }
+    if n.is_array() { return n.len() == 0 }
+    if n.as_u64() is .Some(v) { v == 0 } else { false }
+}
+
+/// Addresses, each alone or as a network of one address.
+priv fn ips(list: std.json.DocNode) -> Option<Vec<std.sys.IpAddr>> {
+    if !list.is_array() { return .None }
+    let out: Vec<std.sys.IpAddr> = []
+    for i in 0..list.len() {
+        let text = list.at(i)?.as_str()?
+        let alone = if text.contains(":") { text.replace("/128", "") } else { text.replace("/32", "") }
+        let parsed: Result<std.sys.IpAddr, std.Malformed> = try std.sys.IpAddr.parse(alone)
+        let .Ok(ip) = parsed else { return .None }
+        out.push(ip)
+    }
+    .Some(out)
+}
+
+/// The longest stable ID that we take.
+pub const ID_LEN: u64 = 64
+
+priv fn stable_id(n: std.json.DocNode) -> Option<str> {
+    let id = n.as_str()?
+    if is_id(std.bytes.of_str(id)) { .Some(id) } else { .None }
+}
+
+/// Letters and digits only, so an ID can go into logs and fixed-size messages as it is.
+priv fn is_id(id: [u8]) -> bool {
+    if id.len() == 0 || id.len() > ID_LEN { return false }
+    for b in id {
+        let digit = b >= 48 && b <= 57
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !digit && !letter { return false }
+    }
+    true
+}
+
+/// What follows the head of a 200 reply. We ask in HTTP/1.0, so the body is never cut into chunks and ends with the
+/// connection.
+priv fn body(reply: [u8]) -> Option<[u8]> from { reply } {
+    let end = head_len(reply)?
+    let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(reply[..end])
+    let .Ok(head) = text else { return .None }
+    let lines = head.split("\r\n")
+    let first = lines.get_view(0)?
+    if !first.starts_with("HTTP/1.0 200 ") && !first.starts_with("HTTP/1.1 200 ") { return .None }
+    let rest = reply[end..]
+    for line in lines {
+        let low = std.text.ascii_lower_str(line)
+        if low.starts_with("transfer-encoding:") { return .None }
+        if low.starts_with("content-length:") {
+            let said = low.replace("content-length:", "").trim()
+            if (std.num.parse_u64(said) ?? std.u64.MAX) != rest.len() { return .None }
+        }
+    }
+    .Some(rest)
+}
+
+/// The length of the head with its empty line.
+priv fn head_len(reply: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i + 4 <= reply.len() {
+        if reply[i] == 13 && reply[i + 1] == 10 && reply[i + 2] == 13 && reply[i + 3] == 10 { return .Some(i + 4) }
+        i += 1
+    }
+    .None
+}

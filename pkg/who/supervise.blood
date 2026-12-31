@@ -1,0 +1,124 @@
+/// Starts one worker process, answers its questions about callers, and starts it again whenever it ends.
+namespace remote.who
+
+/// How long to wait before the next start. It never gives up: this program is the way back to the computer.
+@derive(Copy, Eq, Show)
+pub struct Restarts { priv next_ms: u64 }
+
+pub const FIRST_WAIT_MS: u64 = 250
+pub const LONGEST_WAIT_MS: u64 = 10_000
+/// A worker that ran this long was healthy, so the next wait is a short one again.
+pub const HEALTHY_MS: u64 = 30_000
+
+pub fn Restarts.new() -> Restarts { Restarts { next_ms: FIRST_WAIT_MS } }
+
+/// The wait after a worker that ran for `ran_ms`. Each one is twice the last, up to `LONGEST_WAIT_MS`.
+pub fn Restarts.wait_ms(mut r: Restarts, ran_ms: u64) -> u64 {
+    if ran_ms >= HEALTHY_MS { r.next_ms = FIRST_WAIT_MS }
+    let wait = r.next_ms
+    r.next_ms = std.num.min(wait * 2, LONGEST_WAIT_MS)
+    wait
+}
+
+/// Why a worker is gone.
+@derive(Copy, Eq, Show)
+pub enum Ended {
+    /// It ended by itself. The number is its exit code, or `.None` if something killed it.
+    Itself { code: Option<u8> },
+    /// It sent something that isn't a question, so the supervisor stopped it.
+    BadQuestion,
+    /// The supervisor was told to stop.
+    Told,
+    /// The pipes to it broke, or it closed them and went on running. The supervisor stopped it.
+    Lost,
+}
+
+@derive(Eq, Show)
+pub enum WorkerNews {
+    Started { pid: u32 },
+    CouldNotStart,
+    Answered(remote.seams.Admission),
+    Ended { why: Ended, ran_ms: u64 },
+}
+
+/// The program around the supervisor: it hears the news and says when to stop.
+pub service Minder {
+    fn hear(news: WorkerNews);
+    /// Asked about every 100 ms.
+    fn should_stop() -> bool;
+}
+
+priv const LOOK_NS: u64 = 100_000_000
+priv const MS: u64 = 1_000_000
+
+/// Runs `worker` until `Minder` says stop, and leaves no worker behind. The worker's standard input and output are the
+/// pipes for `SupervisorDoor`; `errors` says where its error output goes. On Windows the worker also dies with this
+/// process, because it is in a job that ends with it.
+pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream)
+    needs { remote.seams.Door, Minder, std.sys.Process, std.sys.Clock } {
+    let restarts = Restarts.new()
+    while !Minder.should_stop() {
+        let began = std.sys.Clock.now()
+        let ended = run_once(worker, errors)
+        let ran_ms = (std.sys.Clock.now() - began) / MS
+        match move ended {
+            .Some(.Told) => {
+                Minder.hear(.Ended { why: .Told, ran_ms })
+                return
+            }
+            .Some(why) => Minder.hear(.Ended { why, ran_ms })
+            .None => Minder.hear(.CouldNotStart)
+        }
+        let again = std.sys.Clock.now() + restarts.wait_ms(ran_ms) * MS
+        while std.sys.Clock.now() < again && !Minder.should_stop() {
+            let rest = std.num.min(again - std.sys.Clock.now(), LOOK_NS)
+            std.sys.Clock.sleep(std.time.Duration { ns: rest.to_i64() })
+        }
+    }
+}
+
+/// `.None` when it didn't start.
+priv fn run_once(worker: std.sys.Command, errors: std.sys.Stream) -> Option<Ended>
+    needs { remote.seams.Door, Minder, std.sys.Process } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: errors.clone(), own_group: true, reset_sigpipe: true }
+    let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(worker, options)
+    let .Ok(child) = move started else { return .None }
+    Minder.hear(.Started { pid: child.pid() })
+    let ended = try { serve(mut child)? } catch { std.sys.IoError { .. } => after_close(mut child) }
+    // Also ends anything that the worker started.
+    std.sys.IoChild.abort(move child)
+    .Some(ended)
+}
+
+priv fn serve(mut child: std.sys.IoChild) -> Ended needs { remote.seams.Door, Minder } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while !Minder.should_stop() {
+        let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                if child.try_wait()? is .Some(exit) { return .Itself { code: code_of(exit) } }
+                continue
+            }
+            _ => ?
+        }
+        if n == 0 { return after_close(mut child) }
+        // The worker waits for each answer, so there is never more than one question here.
+        if got.len() > QUESTION_LEN { return .BadQuestion }
+        if got.len() == QUESTION_LEN {
+            let asked: Result<std.sys.IpAddr, BadMessage> = try read_question(got)
+            let .Ok(caller) = asked else { return .BadQuestion }
+            got.clear()
+            let verdict = remote.seams.Door.admit(caller)
+            child.write_all(answer(verdict))?
+            Minder.hear(.Answered(verdict))
+        }
+    }
+    .Told
+}
+
+/// A closed pipe mostly means that the worker is ending. Give it a moment, to learn its exit code.
+priv fn after_close(mut child: std.sys.IoChild) -> Ended {
+    let waited: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(1000 * MS)
+    if waited is .Ok(.Some(exit)) { .Itself { code: code_of(exit) } } else { .Lost }
+}
+
+priv fn code_of(exit: std.sys.Exit) -> Option<u8> { if exit is .Code { code } { .Some(code) } else { .None } }
