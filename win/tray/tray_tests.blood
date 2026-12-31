@@ -32,3 +32,11 @@ test "off and quit are remembered, and quit only for this sign-in" {
         assert !has_quit("/f", 5)
     }
 }
+
+test "asking for a newer version says one of three things" {
+    assert answer(.None) == ("GitHub can't be reached.", false)
+    let own = bloodmoon.update.own()
+    assert answer(.Some(own)) == ("Version ${bloodmoon.product.VERSION} is up to date.", false)
+    assert answer(.Some(bloodmoon.update.Version { major: 0, minor: 0, patch: 1 })).1 == false
+    assert answer(.Some(bloodmoon.update.Version { major: own.major + 1, minor: 0, patch: 0 })) == ("Version ${own.major + 1}.0.0 is out. OK opens its page.", true)
+}

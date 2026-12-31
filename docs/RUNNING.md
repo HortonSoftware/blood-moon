@@ -63,7 +63,7 @@ the real screen and presses no key.
   them at once. Only when the supervisor itself is killed while a key is down, that key stays down until somebody presses it.
 - The supervisor shows the icon next to the clock. Off is the file `off` in the person's folder, and stays off after a restart. Quit is
   the file `quit` with the number of this sign-in: the task leaves the host alone until the next one, or until it is opened from the
-  Start menu.
+  Start menu. "Check for updates" in its menu asks GitHub once, on a thread of its own, and can open the download page.
 - A viewer's keys don't reach windows that run as an administrator, because the host has ordinary rights.
 - `bloodmoon-setup stop` ends both in order: the viewer is told, and keys are let go. The task brings it back within a minute.
 - A second supervisor ends at once with code 1.

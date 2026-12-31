@@ -42,6 +42,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if !s.has_screen() { corner(s, mut v) }
         if s.settings { settings(s, mut v) }
+        if s.adding { adding(s, mut v) }
     }
 }
 
@@ -88,17 +89,22 @@ priv fn way(mut v: ui.View<Msg>, p: Place, key: str, text: str, msg: Msg) {
 /// The list, under the Moon with the name across it.
 priv fn list(s: State, p: Place, mut v: ui.View<Msg>) {
     let moon = p.moon()
+    if s.menu_of is .Some(_) { v.key(ui.KeyIn.Escape, ui.Mods {}, .Close) }
     v.col("home", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        if s.menu_of is .Some(_) { v.on_click(.Close) }
         v.rect("above", ui.Box { h: .Fixed { pt: p.moon_top } })
         v.image("sky", ui.Size { w: (name_dots(p.dots) * p.dot).to_f32() / 2.0, h: moon }, s.art.sky)
         v.rect("air", ui.Box { h: .Fixed { pt: p.below_top - p.moon_top - moon } })
         if s.computers.is_empty() {
             match s.tailnet {
-                .Off => line(mut v, p, "Tailscale is off", "Open Tailscale", .Tailscale)
-                .SignedOut => line(mut v, p, "Signed out of Tailscale", "Sign in", .Tailscale)
-                .Missing => line(mut v, p, "Needs Tailscale", "Get Tailscale", .GetTailscale)
-                .Running => line(mut v, p, "No other computers", "Set up a computer", .Setup)
-                .Unknown => ()
+                .Off => line(mut v, p, "Tailscale is off", "Open Tailscale", .Visit(.Tailscale))
+                .SignedOut => line(mut v, p, "Signed out of Tailscale", "Sign in", .Visit(.Tailscale))
+                .Missing => line(mut v, p, "Needs Tailscale", "Get Tailscale", .Visit(.GetTailscale))
+                .Running => line(mut v, p, if s.all.is_empty() { "No other computers" } else { "No computers in the list" }, ADD_WORDS, .Add)
+                .Unknown => v.rect("line", ui.Box { h: .Fixed { pt: LINE * p.scale } })
+            }
+            if s.tailnet != .Running {
+                v.col("apart", ui.Box { h: .Fixed { pt: ADD * p.scale }, align: .Center, justify: .End }) { mut v => quiet(mut v, "add", ADD_WORDS, 15.0 * p.scale, .Add) }
             }
             return
         }
@@ -108,8 +114,8 @@ priv fn list(s: State, p: Place, mut v: ui.View<Msg>) {
                 for i in 0..s.computers.len() { row(s, p, mut v, i) }
                 if s.needs_setup() {
                     v.rect("apart", ui.Box { h: .Fixed { pt: 20.0 * p.scale } })
-                    line(mut v, p, "No computer is sharing", "Set up a computer", .Setup)
-                }
+                    line(mut v, p, "No computer is sharing", ADD_WORDS, .Add)
+                } else { add_row(p, mut v) }
             }
             // Below the last row is as much air as this is high, so it only hides rows when there are more of them.
             if p.long { v.col("end", ui.Box { h: .Fill, justify: .End }) { mut v => v.image("fade", ui.Size { w: p.wide, h: FADE }, s.art.fade) } }
@@ -118,11 +124,11 @@ priv fn list(s: State, p: Place, mut v: ui.View<Msg>) {
 }
 
 /// What is missing, and what to do about it.
-priv fn line(mut v: ui.View<Msg>, p: Place, what: str, help: str, to: Where) {
+priv fn line(mut v: ui.View<Msg>, p: Place, what: str, help: str, msg: Msg) {
     v.col("line", ui.Box { h: .Fixed { pt: LINE * p.scale }, align: .Center, gap: 20.0 * p.scale }) { mut v =>
         let look = v.style(words(18.0 * p.scale, PLAIN, INK))
         v.text("what", what, look)
-        way(mut v, p, "help", help, .Visit(to))
+        way(mut v, p, "help", help, msg)
     }
 }
 
@@ -133,15 +139,44 @@ priv fn row(s: State, p: Place, mut v: ui.View<Msg>, i: u64) {
     let name = v.style(words(18.0 * p.scale, PLAIN, match c.can { .Open => INK, .Silent => QUIET, .Offline => FAINT }))
     let note = v.style(words(14.0 * p.scale, PLAIN, FAINT))
     let small = (press.SMALL * p.small_dot()).to_f32() / 2.0
+    let open = s.menu_of == .Some(c.id.clone())
     v.row_ix(i, ui.Box { h: .Fixed { pt: ROW * p.scale }, gap: 16.0 * p.scale, align: .Center, style: plate }) { mut v =>
         if on { v.on_click(.Open { at: i }) }
+        v.on_right_click(.Menu { at: i })
         v.image("moon", ui.Size { w: small, h: small }, match c.can { .Open => s.art.open, .Silent => s.art.silent, .Offline => s.art.offline })
         v.text_box("name", c.name, .Fill, .Fixed { pt: 24.0 * p.scale }, name)
-        match c.can {
-            .Open => ()
-            .Silent => v.text("note", "Not sharing", note)
-            .Offline => v.text("note", "Offline", note)
+        if open {
+            button(mut v, "remove", "Remove from list", std.f32.ceil(16.0 * 8.4 * p.scale) + 22.0, std.f32.round(30.0 * p.scale), 14.0 * p.scale, false, .Remove)
+        } else {
+            match c.can {
+                .Open => ()
+                .Silent => v.text("note", "Not sharing", note)
+                .Offline => v.text("note", "Offline", note)
+            }
         }
+        quiet(mut v, "menu", "...", 14.0 * p.scale, .Menu { at: i })
+    }
+}
+
+priv const ADD_WORDS: str = "Add a computer"
+
+/// Words that can be clicked, without a plate.
+priv fn quiet(mut v: ui.View<Msg>, key: str, text: str, size: f32, msg: Msg) {
+    let none: Option<ui.Color> = .Some(ui.Color.clear())
+    let look = v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0), bg: none, hover_bg: none, pressed_bg: none, hover_color: .Some(color(INK)), pressed_color: .Some(color(HOT)), ..words(size, PLAIN, FAINT) })
+    v.button_styled(key, text, look, msg)
+}
+
+/// Below the last computer, and in line with the names.
+priv fn add_row(p: Place, mut v: ui.View<Msg>) {
+    let plate = v.style(ui.Style { pad: ui.Insets.xy(14.0 * p.scale, 0.0), hover_bg: .Some(color(LIFTED)), pressed_bg: .Some(color(PRESSED)) })
+    let look = v.style(words(16.0 * p.scale, PLAIN, FAINT))
+    let sign = v.style(ui.Style { text_align: .Some(.Center), ..words(16.0 * p.scale, PLAIN, FAINT) })
+    let small = (press.SMALL * p.small_dot()).to_f32() / 2.0
+    v.row("add", ui.Box { h: .Fixed { pt: ROW * p.scale }, gap: 16.0 * p.scale, align: .Center, style: plate }) { mut v =>
+        v.on_click(.Add)
+        v.text_box("sign", "+", .Fixed { pt: small }, .Hug, sign)
+        v.text("words", ADD_WORDS, look)
     }
 }
 
@@ -190,6 +225,7 @@ priv fn strip(s: State, mut v: ui.View<Msg>) {
     let name = v.style(words(14.0, PLAIN, INK))
     v.row("strip", ui.Box { h: .Fixed { pt: STRIP + above }, gap: APART, align: .Center, style: plate }) { mut v =>
         v.text_box("name", if s.target is .Some(c) { c.name } else { "" }, .Fill, .Fixed { pt: 20.0 }, name)
+        if s.answer != .Nothing { answer(s, mut v) }
         if s.looks { let look = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..words(14.0, PLAIN, HOT) }); v.text("looks", "Looking only", look) }
         button(mut v, "settings", "Settings", wide_of("Settings"), KEY, 14.0, s.settings, .Settings)
         button(mut v, "full", full_word(s), wide_of(full_word(s)), KEY, 14.0, false, .FullScreen)
@@ -197,10 +233,75 @@ priv fn strip(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// The way to the settings where there is no strip.
+/// One line after the person asked for a newer version.
+priv fn answer(s: State, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..words(14.0, PLAIN, QUIET) })
+    v.text("answer", s.answer_text(), look)
+}
+
+/// The way to the settings where there is no strip, and to a newer version when there is one.
 priv fn corner(s: State, mut v: ui.View<Msg>) {
-    v.row("corner", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+    v.row("corner", ui.Box { justify: .End, align: .Center, gap: APART, pad: ui.Insets { left: 0.0, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+        // The button says it already.
+        if s.answer is .UpToDate | .NoAnswer { answer(s, mut v) }
+        if s.newest is .Some(_) { button(mut v, "update", update_word(s), wide_of(update_word(s)), KEY, 14.0, false, .Update) }
         button(mut v, "settings", "Settings", wide_of("Settings"), KEY, 14.0, s.settings, .Settings)
+    }
+}
+
+/// How wide the panel is that says how a computer comes into the list, and how high each removed one is in it.
+priv const PANEL_WIDE: f32 = 480.0
+priv const PANEL_ROW: f32 = 34.0
+
+/// It lies in the middle. A click beside it closes it.
+priv fn adding(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Add)
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(GROUND, 0.7)), hover_bg: .Some(ui.Color.from_rgb(GROUND, 0.7)), pressed_bg: .Some(ui.Color.from_rgb(GROUND, 0.7)) })
+    let high = v.height()
+    v.col("around", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.on_click(.Add)
+        let sheet = v.style(ui.Style { bg: .Some(color(SHEET)), hover_bg: .Some(color(SHEET)), pressed_bg: .Some(color(SHEET)), border_w: 1.0, border: .Some(color(RIM)), pad: ui.Insets.all(16.0) })
+        v.col("panel", ui.Box { w: .Fixed { pt: PANEL_WIDE }, gap: 12.0, style: sheet }) { mut v =>
+            v.on_click(.Nothing)
+            let title = v.style(words(18.0, PLAIN, INK))
+            v.text("title", ADD_WORDS, title)
+            number_line(mut v, "1", "On that PC, install Tailscale with your account.")
+            number_line(mut v, "2", "Install ${bloodmoon.product.NAME} on it, from this page:")
+            v.row("site", ui.Box { gap: APART, align: .Center, pad: ui.Insets { left: NUMBER_WIDE, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let look = v.style(words(13.0, PLAIN, INK))
+                let shown = bloodmoon.product.SITE.replace("https://", "")
+                v.text_box("address", shown[..shown.len() - 1], .Fill, .Hug, look)
+                button(mut v, "copy", if s.copied { "Copied" } else { "Copy" }, wide_of("Copied"), KEY, 14.0, false, .CopySite)
+            }
+            number_line(mut v, "3", "It appears in the list by itself.")
+            let gone = s.hidden()
+            if !gone.is_empty() {
+                let quiet = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }, ..words(14.0, PLAIN, QUIET) })
+                v.text("removed", "Removed from the list", quiet)
+                // At most as high as the window has room for, and then half a row shows that there are more.
+                let most = std.f32.max(std.f32.floor((high - 330.0) / PANEL_ROW), 3.0) - 0.5
+                let rows = gone.len().to_f32()
+                v.scroll("gone", ui.Box { h: .Fixed { pt: (if rows > most { most } else { rows }) * PANEL_ROW } }) { mut v =>
+                    for i in 0..gone.len() {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: PANEL_ROW }, gap: APART, align: .Center }) { mut v =>
+                            let name = v.style(words(15.0, PLAIN, INK))
+                            v.text_box("name", gone[i].name, .Fill, .Fixed { pt: 22.0 }, name)
+                            button(mut v, "back", "Bring back", wide_of("Bring back"), KEY, 14.0, false, .Back { at: i })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv const NUMBER_WIDE: f32 = 24.0
+priv fn number_line(mut v: ui.View<Msg>, number: str, text: str) {
+    v.row(number, ui.Box {}) { mut v =>
+        let faint = v.style(words(14.0, PLAIN, FAINT))
+        let look = v.style(words(14.0, PLAIN, QUIET))
+        v.text_box("number", number, .Fixed { pt: NUMBER_WIDE }, .Hug, faint)
+        v.text_box("words", text, .Fill, .Hug, look)
     }
 }
 

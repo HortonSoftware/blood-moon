@@ -65,15 +65,17 @@ pub fn place(wide: f32, high: f32, below: f32) -> Place {
 priv const ROW: f32 = 54.0
 /// One line and one button.
 priv const LINE: f32 = 104.0
+/// The way to add a computer, where the line has another button.
+priv const ADD: f32 = 58.0
 /// A computer's name, what happens, and the buttons.
 priv const ONE: f32 = 152.0
 
 /// True when the person needs to be told how a computer comes into the list.
-pub fn State.needs_setup(s: State) -> bool { s.tailnet == .Running && s.asked && !s.computers.any({ c => c.can == .Open }) }
+pub fn State.needs_setup(s: State) -> bool { s.tailnet == .Running && s.asked && !s.all.any({ c => c.can == .Open }) }
 
 pub fn State.place(s: State, wide: f32, high: f32) -> Place {
-    let below = if s.stage != .List { ONE } else if s.computers.is_empty() { LINE } else {
-        s.computers.len().to_f32() * ROW + (if s.needs_setup() { LINE + 20.0 } else { 0.0 })
+    let below = if s.stage != .List { ONE } else if s.computers.is_empty() { if s.tailnet == .Running { LINE } else { LINE + ADD } } else {
+        s.computers.len().to_f32() * ROW + (if s.needs_setup() { LINE + 20.0 } else { ROW })
     }
     place(wide, high, below)
 }
@@ -96,11 +98,14 @@ priv const APART: f32 = 6.0
 
 /// How wide a button with this word is. Fixed, because `bar` has to know it without drawing. All letters are equally wide.
 priv fn wide_of(word: str) -> f32 { std.f32.ceil(word.len().to_f32() * 8.4) + 22.0 }
+/// The button for a newer version, or nothing.
+priv fn update_word(s: State) -> str { if s.newest is .Some(v) { "Update to ${v.text()}" } else { "" } }
 priv fn full_word(s: State) -> str { if s.full { "Exit full screen" } else { "Full screen" } }
 
 pub fn State.bar(s: State) -> Bar {
     let one = wide_of("Settings")
-    if !s.has_screen() { return Bar { high: if s.full { 0.0 } else { BAR }, near: EDGE, far: EDGE + one, top: EDGE, foot: EDGE + KEY } }
+    let update = if s.newest is .Some(_) { wide_of(update_word(s)) + APART } else { 0.0 }
+    if !s.has_screen() { return Bar { high: if s.full { 0.0 } else { BAR }, near: EDGE, far: EDGE + one + update, top: EDGE, foot: EDGE + KEY } }
     let all = one + APART + wide_of(full_word(s)) + APART + wide_of("Disconnect")
     Bar { high: if s.full { 0.0 } else { STRIP }, near: EDGE, far: EDGE + all, top: 4.0, foot: 4.0 + KEY }
 }

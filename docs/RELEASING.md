@@ -24,6 +24,7 @@ The names never change: the website links to `releases/latest/download/NAME`.
 3. `scripts/release.sh`. It stops when Apple, Gatekeeper or the trial on the PC says no.
 4. Tag, push, and `gh release create vVERSION out/release/* --notes-file docs/release-notes/VERSION.md`. Don't mark it as a
    pre-release: GitHub leaves those out of `latest`, and the website's links would lead nowhere.
+   The tag has to be `v` and three numbers: older apps read it to find out that there is a new version.
 5. `scripts/website.sh branch`, then push `gh-pages`. After the release, or the links are dead for a while.
 
 ## The website

@@ -1,0 +1,78 @@
+/// Whether there is a newer version. Nothing is downloaded or installed: the person gets the website's page, whose address is ours and
+/// never comes from the answer.
+namespace bloodmoon.update
+
+/// A release has three numbers.
+@derive(Copy, Eq, Show)
+pub struct Version { pub major: u64, pub minor: u64, pub patch: u64 }
+
+pub fn Version.text(v: Version) -> str { "${v.major}.${v.minor}.${v.patch}" }
+
+pub fn Version.is_newer(v: Version, than: Version) -> bool {
+    if v.major != than.major { return v.major > than.major }
+    if v.minor != than.minor { return v.minor > than.minor }
+    v.patch > than.patch
+}
+
+/// `0.2.0` or `v0.2.0`. `.None` for anything else, such as `v0.2.0-beta`.
+pub fn version(text: str) -> Option<Version> {
+    let parts = (if text.starts_with("v") { text[1..].clone() } else { text.clone() }).split(".")
+    if parts.len() != 3 { return .None }
+    .Some(Version { major: number(parts[0])?, minor: number(parts[1])?, patch: number(parts[2])? })
+}
+
+priv fn number(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 4 { return .None }
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// This program's own.
+pub fn own() -> Version { version(bloodmoon.product.VERSION) ?? Version { major: 0, minor: 0, patch: 0 } }
+
+/// The version in what GitHub says about the latest release.
+pub fn read(answer: str) -> Option<Version> {
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(std.bytes.of_str(answer))
+    let .Ok(doc) = parsed else { return .None }
+    version(doc.root().get("tag_name")?.as_str()?)
+}
+
+/// The newest version, or `.None` when GitHub can't be reached or says something else. It takes up to 10 seconds, so call it on a
+/// thread that nobody waits for. `curl` is the full path of the system's own.
+pub fn ask(curl: str) -> Option<Version> needs { std.sys.Process } {
+    let c = std.sys.command(curl)
+    // First of all: no settings file of the person's, which may hold a name or a password.
+    for a in ["-q", "--silent", "--fail", "--proto", "=https", "--max-time", "10", "--max-filesize", "1000000", "--user-agent", bloodmoon.product.SLUG, bloodmoon.product.NEWEST] {
+        std.sys.arg(mut c, a)
+    }
+    c.stderr = .Null
+    std.sys.timeout(mut c, 12_000_000_000)
+    let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
+    let .Ok(o) = ran else { return .None }
+    if o.timed_out || o.status != .Code(0) { return .None }
+    read(o.stdout)
+}
+
+/// What is remembered between two starts: when GitHub was last asked, in seconds since 1970, and the newest version it ever named.
+@derive(Copy, Eq, Show)
+pub struct Last { pub at: u64 = 0, pub newest: Option<Version> = .None }
+
+priv const DAY: u64 = 86_400
+
+/// Once a day at most. A time in the future means that the clock was wrong.
+pub fn Last.is_due(l: Last, now: u64) -> bool { now < l.at || now - l.at >= DAY }
+
+/// One line for a file.
+pub fn Last.text(l: Last) -> str { "1 ${l.at} ${if l.newest is .Some(v) { v.text() } else { "-" }}" }
+
+/// Reads such a line. Anything else counts as never asked.
+pub fn last(line: str) -> Last {
+    let parts = std.text.trim(line).split(" ")
+    if parts.len() != 3 || parts[0] != "1" { return Last {} }
+    let at = try { Option.Some(std.num.parse_u64(parts[1])?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None }
+    Last { at: at ?? 0, newest: version(parts[2]) }
+}

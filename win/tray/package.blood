@@ -1,8 +1,8 @@
-/// Windows: the small icon next to the clock. It says who is connected, turns sharing on and off, and quits.
+/// Windows: the small icon next to the clock. It says who is connected, turns sharing on and off, looks for a newer version, and quits.
 Package {
     name: "bloodmoon.win.tray"
     deps: [
-        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.update" }, Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
         Dep { name: "bloodmoon.win.door", allow_ffi: true },
     ]
     ffi: Ffi {
@@ -10,8 +10,8 @@ Package {
             "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "GetMessageW", "DispatchMessageW", "PostQuitMessage",
             "PostMessageW", "GetWindowLongPtrW", "SetWindowLongPtrW", "RegisterWindowMessageW", "SetTimer", "GetModuleHandleW", "LoadImageW",
             "LoadIconW", "DestroyIcon", "GetSystemMetrics", "SetThreadDpiAwarenessContext", "Shell_NotifyIconW", "CreatePopupMenu", "AppendMenuW",
-            "TrackPopupMenu", "DestroyMenu", "SetForegroundWindow", "GetCursorPos", "MessageBoxW", "ResetEvent",
-            "bloodmoon_win_tray_thread", "bloodmoon_win_tray_window",
+            "TrackPopupMenu", "DestroyMenu", "SetForegroundWindow", "GetCursorPos", "MessageBoxW", "ResetEvent", "ShellExecuteW",
+            "bloodmoon_win_tray_thread", "bloodmoon_win_tray_check", "bloodmoon_win_tray_window",
         ]
         windows: Link { libs: ["user32", "shell32"] }
     }

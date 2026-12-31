@@ -14,6 +14,7 @@ pub extern service Classes {
     fn set_field(o: Event, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
     fn get_field(o: Event, name: std.ffi.CStr, mut out: u64) -> u64 = "object_getInstanceVariable"
     fn add_action(c: Event, name: Event, call: std.ffi.CFn<fn(Event, Event, Option<Event>) -> ()>, about: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("bloodmoon_mac_check") fn on_check() -> std.ffi.CFn<fn(Event, Event, Option<Event>) -> ()>
     @c_symbol("bloodmoon_mac_settings") fn on_settings() -> std.ffi.CFn<fn(Event, Event, Option<Event>) -> ()>
     @c_symbol("bloodmoon_mac_next_event") fn on_next() -> std.ffi.CFn<fn(Event, Event, u64, Option<Event>, Option<Event>, bool) -> Option<Event>>
     @objc("sharedApplication") fn app(c: Event) -> Event
@@ -30,6 +31,8 @@ pub enum Ask {
     FullScreen,
     /// From the menu.
     Settings,
+    /// From the menu too: for a newer version.
+    Check,
     /// In full screen the pointer reached the top edge, or left what is shown there.
     Top(bool),
 }
@@ -52,6 +55,7 @@ pub fn Catcher.begin(bell: i32, quiet: bool) -> Option<u64> needs { std.Unsafe, 
     let good = Classes.add_field(class, c"catcher", 8, 3, c"Q")
         && Classes.add_method(class, Classes.selector(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), Classes.on_next(), c"@@:Q@@B")
         && Classes.add_action(class, Classes.selector(c"bloodmoonSettings:"), Classes.on_settings(), c"v@:@")
+        && Classes.add_action(class, Classes.selector(c"bloodmoonCheck:"), Classes.on_check(), c"v@:@")
     Classes.finish(class)
     let app = Classes.app(class)
     if !good { return .None }

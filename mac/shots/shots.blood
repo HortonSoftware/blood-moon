@@ -15,7 +15,7 @@ priv fn state(name: str) -> bloodmoon.app.State {
     let some: Vec<bloodmoon.app.Computer> = [
         computer(1, "Studio", .Open), computer(2, "Workshop PC", .Open), computer(3, "Living room", .Silent), computer(4, "Old laptop", .Offline),
     ]
-    let without = ["list-empty", "list-off", "list-signed-out", "list-missing"].to_vec()
+    let without = ["list-empty", "list-off", "list-signed-out", "list-missing", "list-removed-all"].to_vec()
     if !without.contains(name) { s.computers = some.clone() }
     match name {
         "list-off" => s.tailnet = .Off
@@ -32,12 +32,28 @@ priv fn state(name: str) -> bloodmoon.app.State {
         let more = ["Attic", "Garage", "Kitchen", "Library", "Observatory", "Reading corner with a very long name of it", "Summer house"]
         for i in 0..more.len() { s.computers.push(computer(10 + i.to_u8(), more[i], if i < 4 { .Silent } else { .Offline })) }
     }
+    s.all = s.computers.clone()
+    match name {
+        "list-menu-remove-click" => s.menu_of = .Some("Workshop PC")
+        "list-add" | "list-add-copied" => s.adding = true
+        "list-add-removed" | "list-add-back-click" => { s.adding = true; s.removed = ["Living room", "Old laptop"] }
+        "list-add-many" => { s.adding = true; for i in 0..14u8 { let c = computer(30 + i, "Old PC number ${i + 1}", .Offline); s.removed.push(c.id.clone()); s.all.push(c) } }
+        "list-removed-all" => { s.all = some.clone(); s.removed = some.map({ c => c.id.clone() }) }
+        _ => ()
+    }
+    if name == "list-add-copied" { s.copied = true }
+    if s.removed.len() > 0 { let all = s.all.clone(); let _ = bloodmoon.app.hear(mut s, .Found(all)) }
+    if name.contains("update") { s.newest = bloodmoon.update.version("10.20.30") }
+    if name == "list-update" { s.newest = bloodmoon.update.version("0.3.0") }
+    if name.ends_with("up-to-date") { s.answer = .UpToDate }
+    if name.ends_with("no-answer") { s.answer = .NoAnswer }
+    if name == "connected-update" { s.answer = .Newer }
     if !name.starts_with("list") { s.target = .Some(some[0].clone()) }
     match name {
         "connecting" => s.stage = .Connecting
         "connecting-later" => { s.stage = .Connecting; s.beats = 22 }
         "connecting-locked" => { s.stage = .Connecting; s.beats = 60; s.status = .Locked }
-        "connected" => s.stage = .Live { lost: false }
+        "connected" | "connected-update" => s.stage = .Live { lost: false }
         "locked" => { s.stage = .Live { lost: false }; s.status = .Locked }
         "connected-looks" => { s.stage = .Live { lost: false }; s.looks = true }
         "connected-settings" => s.stage = .Live { lost: false }
@@ -60,7 +76,9 @@ priv fn state(name: str) -> bloodmoon.app.State {
     s
 }
 
-priv const NAMES: [str; 31] = [
+priv const NAMES: [str; 47] = [
+    "list-menu-right-click", "list-menu-dots-click", "list-menu-remove-click", "list-silent-click", "list-add-row-click", "list-add", "list-add-copied", "list-add-removed", "list-add-back-click",
+    "list-add-many", "list-removed-all", "list-update", "list-update-long-click", "list-up-to-date", "list-no-answer", "connected-update",
     "list", "list-one", "list-long", "list-long-end", "list-empty", "list-off", "list-signed-out", "list-missing", "list-none-sharing", "list-pointer", "list-row-click",
     "list-corner-click", "list-settings", "list-settings-advanced", "list-settings-low-click", "list-settings-beside-click", "connecting", "connecting-later",
     "connecting-locked", "connected", "connected-looks", "connected-settings", "connected-settings-advanced", "connected-settings-old", "locked", "reconnecting", "full-screen-top",
@@ -75,6 +93,14 @@ priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<
     match name {
         "list-pointer" | "list-row-click" => .Some((wide / 2.0, p.below_top + 81.0 * p.scale))
         "list-corner-click" => .Some((wide - (b.near + b.far) / 2.0, (b.top + b.foot) / 2.0))
+        "list-menu-right-click" => .Some((wide / 2.0, p.below_top + 81.0 * p.scale))
+        // From the row's right edge: its own edge, then the three dots, then what the menu holds.
+        "list-menu-dots-click" => .Some(((wide + p.wide) / 2.0 - 30.0 * p.scale, p.below_top + 81.0 * p.scale))
+        "list-menu-remove-click" => .Some(((wide + p.wide) / 2.0 - 130.0 * p.scale, p.below_top + 81.0 * p.scale))
+        "list-silent-click" => .Some((wide / 2.0, p.below_top + 135.0 * p.scale))
+        "list-add-row-click" => .Some((wide / 2.0, p.below_top + 243.0 * p.scale))
+        "list-add-back-click" => .Some((wide / 2.0 + 170.0, high / 2.0 + 82.0))
+        "list-update-long-click" => .Some((wide - b.far + 20.0, (b.top + b.foot) / 2.0))
         "list-settings-low-click" => .Some((wide - 330.0, 95.0))
         "list-settings-beside-click" => .Some((wide / 4.0, high / 2.0))
         "list-long-end" => .Some((wide / 2.0, p.below_top + p.below_high / 2.0))
@@ -86,6 +112,10 @@ priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<
 priv fn is_done(name: str, s: bloodmoon.app.State) -> bool {
     match name {
         "list-row-click" => s.stage == .Connecting && s.target is .Some(c) && c.name == "Workshop PC"
+        "list-menu-right-click" | "list-menu-dots-click" => s.menu_of == .Some("Workshop PC") && s.stage == .List
+        "list-menu-remove-click" => s.removed == ["Workshop PC"] && s.computers.len() == 3 && s.stage == .List
+        "list-silent-click" | "list-add-row-click" => s.adding && s.stage == .List
+        "list-add-back-click" => s.adding && s.removed.len() == 1 && s.computers.len() == 3
         "list-corner-click" => s.settings && s.stage == .List
         "list-settings-low-click" => s.settings && s.choice.preset == .Low
         "list-settings-beside-click" => !s.settings && s.stage == .List
@@ -113,9 +143,9 @@ priv fn screen(wide: u64, high: u64) -> Vec<u8> {
     out
 }
 
-/// A pointer event for a window that nobody sees: 3 moves, 4 presses and 5 lets go.
-priv fn point(mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, kind: u32, x: f32, y: f32) needs { ui.WindowHost } {
-    let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } })
+/// A pointer event for a window that nobody sees: 3 moves, 4 presses and 5 lets go. `right` is the right button.
+priv fn point(mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, kind: u32, x: f32, y: f32, right: bool = false) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.post_event(kind, if right { 1 << 16 } else { 0 }, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } })
 }
 
 priv fn upload(mut w: ui.Window, p: bloodmoon.app.Pixels) -> ui.ImageId needs { ui.WindowHost } { w.upload_image(p.rgba, p.wide, p.high) }
@@ -158,8 +188,8 @@ priv fn shot(name: str, path: str, fonts: str, wide: f32, high: f32) -> bool nee
         }
         let .Some((x, y)) = spot(name, state(name), wide, high) else { continue }
         if turns == 3 { point(mut r, 3, x, y) }
-        if turns == 4 && name.ends_with("-click") { point(mut r, 4, x, y) }
-        if turns == 5 && name.ends_with("-click") { point(mut r, 5, x, y) }
+        if turns == 4 && name.ends_with("-click") { point(mut r, 4, x, y, name.ends_with("right-click")) }
+        if turns == 5 && name.ends_with("-click") { point(mut r, 5, x, y, name.ends_with("right-click")) }
         if turns == 4 && name.ends_with("-end") { let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.post_event(6, 0, 0, -160_000) } }) }
     }
     let good = false

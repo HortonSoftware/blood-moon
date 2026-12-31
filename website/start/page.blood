@@ -36,7 +36,7 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.div(class: "state") { v =>
                 v.p { v => plate(mut v, "#download", "Download") }
                 v.p { v =>
-                    v.text("version 0.1.0, ")
+                    v.text("version 0.2.0, ")
                     hot(mut v, "an early one.")
                     v.text(" free, and open source.")
                 }
@@ -66,7 +66,7 @@ fn page(wasm: str, mut v: web.View<()>) {
                         v.text(" on both, and sign in to the same account.")
                     } }
                     v.li { v => v.span { v => v.text("run the setup on the PC.") } }
-                    v.li { v => v.span { v => v.text("open Blood Moon on the Mac, and click the PC.") } }
+                    v.li { v => v.span { v => v.text("open Blood Moon on the Mac. the PC is in the list by itself: click it.") } }
                 }
                 v.p(class: "more") { v =>
                     hot(mut v, "Windows will warn you,")
@@ -109,6 +109,7 @@ fn page(wasm: str, mut v: web.View<()>) {
                     v.text(" to carry from one screen to the other.")
                 }
                 v.p(class: "more") { v => v.text("Tailscale is a private network you sign in to. it already knows which computers are yours, and everybody else is refused.") }
+                v.p(class: "more") { v => v.text("a computer is shared only if someone installs Blood Moon for Windows on it, and it is open only to devices of its own Tailscale user. other people in the same tailnet don't see it in their list and can't get in.") }
                 v.p(class: "more") { v => v.text("it checks whose computer is asking, not who is sitting at it.") }
             }
         }
@@ -164,7 +165,7 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.section(id: "today") { v =>
             v.div { v =>
                 v.h2 { v => v.text("Where it stands") }
-                v.p(class: "day") { v => v.text("version 0.1.0, on December 31, 2026.") }
+                v.p(class: "day") { v => v.text("version 0.2.0, on December 31, 2026.") }
             }
             v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li { v =>
                 picture(mut v, "phase-${STAND[i].0}", "", press.phase(press.LIT[STAND[i].0]), 2, "")

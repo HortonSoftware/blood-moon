@@ -15,20 +15,51 @@ pub extern service Defaults {
     @objc("UTF8String") fn utf8(s: Thing) -> std.ffi.CStr
     @objc("stringForKey:") fn read(d: Thing, key: Thing) -> Option<Thing>
     @objc("setObject:forKey:") fn write(d: Thing, value: Thing, key: Thing)
+    @objc_class("NSPasteboard") fn board_class() -> Thing
+    @objc("generalPasteboard") fn general(c: Thing) -> Thing
+    @objc("pasteboardWithName:") fn board(c: Thing, name: Thing) -> Thing
+    @objc("clearContents") fn clear(b: Thing) -> i64
+    @objc("setString:forType:") fn put(b: Thing, text: Thing, kind: Thing) -> bool
+    @objc("stringForType:") fn look(b: Thing, kind: Thing) -> Option<Thing>
+    @objc("releaseGlobally") fn drop_board(b: Thing)
 }
 
-priv fn key() -> Thing needs { Defaults } { Defaults.string(Defaults.string_class(), c"picture") }
+priv fn string(s: std.ffi.CStr) -> Thing needs { Defaults } { Defaults.string(Defaults.string_class(), s) }
+
+/// A line that was kept under this name, or nothing.
+priv fn line_of(d: Thing, key: std.ffi.CStr) -> str needs { Defaults } {
+    if Defaults.read(d, string(key)) is .Some(line) { Defaults.utf8(line).to_str() ?? "" } else { "" }
+}
+
+priv fn keep_line(d: Thing, key: std.ffi.CStr, text: str) needs { Defaults } {
+    provide { std.mem.Arena } {
+        // Only a zero byte in it could fail, and our lines are words and numbers.
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(text)
+        if made is .Ok(line) { Defaults.write(d, string(line), string(key)) }
+    }
+}
 
 /// The choice as it was left, or the usual one. A line from a newer program counts as none.
 pub fn kept(d: Thing) -> bloodmoon.choice.Choice needs { Defaults } {
-    let .Some(line) = Defaults.read(d, key()) else { return bloodmoon.choice.Choice {} }
-    bloodmoon.choice.from_text(Defaults.utf8(line).to_str() ?? "") ?? bloodmoon.choice.Choice {}
+    bloodmoon.choice.from_text(line_of(d, c"picture")) ?? bloodmoon.choice.Choice {}
 }
 
-pub fn keep(d: Thing, c: bloodmoon.choice.Choice) needs { Defaults } {
+pub fn keep(d: Thing, c: bloodmoon.choice.Choice) needs { Defaults } { keep_line(d, c"picture", c.text()) }
+
+/// The stable IDs of the computers that the person took out of the list.
+pub fn kept_removed(d: Thing) -> Vec<str> needs { Defaults } { bloodmoon.app.removed_from(line_of(d, c"removed")) }
+pub fn keep_removed(d: Thing, ids: Vec<str>) needs { Defaults } { keep_line(d, c"removed", bloodmoon.app.removed_text(ids)) }
+
+/// When GitHub was asked for a newer version, and what it said.
+pub fn kept_last(d: Thing) -> bloodmoon.update.Last needs { Defaults } { bloodmoon.update.last(line_of(d, c"update")) }
+pub fn keep_last(d: Thing, l: bloodmoon.update.Last) needs { Defaults } { keep_line(d, c"update", l.text()) }
+
+/// Puts the website's address on this clipboard.
+pub fn copy_site(board: Thing) needs { Defaults } {
     provide { std.mem.Arena } {
-        // Only a zero byte in it could fail, and the choice's line is words and numbers.
-        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(c.text())
-        if made is .Ok(line) { Defaults.write(d, Defaults.string(Defaults.string_class(), line), key()) }
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(bloodmoon.product.SITE)
+        let .Ok(site) = made else { return }
+        let _ = Defaults.clear(board)
+        let _ = Defaults.put(board, string(site), string(c"public.utf8-plain-text"))
     }
 }

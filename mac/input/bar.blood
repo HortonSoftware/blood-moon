@@ -99,25 +99,32 @@ fn act(p: Pressed, app: Event, event: Event) -> bool needs { Bars } {
 /// The window's top as it is now.
 pub fn catch_bar(catcher: u64, bar: Bar) { std.hot.with_box_mut<Catcher, ()>(catcher, { mut c => c.bar = bar }) }
 
-/// Puts "Settings…" with Command-comma where every Mac app has it. Once, after the program made its menu.
-pub fn add_settings() -> bool needs { Classes, Bars } {
+/// Puts "Check for Updates…", and "Settings…" with Command-comma, where every Mac app has them. Once, after the program made its menu.
+pub fn add_items() -> bool needs { Classes, Bars } {
     let app = Classes.app(Classes.app_class())
     let .Some(all) = Bars.menu(app) else { return false }
     let .Some(first) = Bars.item(all, 0) else { return false }
     let .Some(menu) = Bars.below(first) else { return false }
-    let title = Bars.string(Bars.string_class(), c"Settings…")
-    let item = Bars.new_item(Bars.alloc(Bars.item_class()), title, Classes.selector(c"bloodmoonSettings:"), Bars.string(Bars.string_class(), c","))
-    Bars.set_target(item, app)
-    Bars.put(menu, item, 0)
-    Bars.release(item)
+    add_item(app, menu, c"Settings…", c"bloodmoonSettings:", c",")
+    add_item(app, menu, c"Check for Updates…", c"bloodmoonCheck:", c"")
     true
 }
 
+/// At the top of the menu.
+priv fn add_item(app: Event, menu: Event, title: std.ffi.CStr, call: std.ffi.CStr, key: std.ffi.CStr) needs { Classes, Bars } {
+    let item = Bars.new_item(Bars.alloc(Bars.item_class()), Bars.string(Bars.string_class(), title), Classes.selector(call), Bars.string(Bars.string_class(), key))
+    Bars.set_target(item, app)
+    Bars.put(menu, item, 0)
+    Bars.release(item)
+}
+
 @c_fn("bloodmoon_mac_settings")
-pub fn on_settings(app: Event, _name: Event, _sender: Option<Event>) {
-    provide { Classes } {
-        let catcher: u64 = 0
-        let _ = Classes.get_field(app, c"catcher", mut catcher)
-        let _ = std.hot.try_with_box_mut<Catcher, ()>(catcher, { mut c => c.ask(.Settings) })
-    }
+pub fn on_settings(app: Event, _name: Event, _sender: Option<Event>) { provide { Classes } { chosen(app, .Settings) } }
+@c_fn("bloodmoon_mac_check")
+pub fn on_check(app: Event, _name: Event, _sender: Option<Event>) { provide { Classes } { chosen(app, .Check) } }
+
+priv fn chosen(app: Event, what: Ask) needs { Classes } {
+    let catcher: u64 = 0
+    let _ = Classes.get_field(app, c"catcher", mut catcher)
+    let _ = std.hot.try_with_box_mut<Catcher, ()>(catcher, { mut c => c.ask(what) })
 }

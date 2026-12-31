@@ -78,3 +78,13 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
   anything moves; a real drag of a window was never made.
 - The choice is the key `picture` in the app's preferences, `com.hortonsoftware.bloodmoon`. A check neither reads nor writes it.
 - A lost computer counts as gone after 30 seconds. Only tested with made-up news.
+
+## Adding, removing and updates, December 31, 2026
+
+- `mac/shots` draws 47 states in the three sizes, and clicks: the right button and the three dots open the menu of the right computer, "Remove from list"
+  removes it, "Bring back" brings it back, "Not sharing" and "Add a computer" open the panel.
+- `check` of the packaged 0.2.0 against GitHub, where 0.1.0 was the latest: no newer version. The same app built as 0.0.9 named 0.1.0 after 0.28 s, and with
+  GitHub out of reach nothing, while the list came as before.
+- On the AI PC a program without a console asked GitHub the way the icon's menu does: 1.4 s, "up to date"; and "can't be reached" without a way out.
+- Removed computers are the key `removed` in the app's preferences, IDs only. `update` holds when GitHub was asked, and the newest version it named.
+- **Not tried:** the menu entries clicked by a person, on either computer; the box that Windows shows; the browser opening; the button in a window that somebody sees.

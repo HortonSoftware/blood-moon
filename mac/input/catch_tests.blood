@@ -86,6 +86,8 @@ test "events for the other computer never reach the window's own code, and all o
         catch_bar(catcher, Bar {})
         on_settings(app, app, .None)
         assert next_ask(catcher) == .Some(.Settings)
+        on_check(app, app, .None)
+        assert next_ask(catcher) == .Some(.Check)
 
         let .Some(pane) = bloodmoon.mac.show.Pane.open(true) else { assert false; return () }
         let board = pane.board()

@@ -80,10 +80,19 @@ priv fn read_peer(p: std.json.DocNode, user: u64) -> Option<Computer> {
         if parsed is .Ok(a) && address is .None { address = .Some(a) }
     }
     let on = p.get("Online")?.as_bool() ?? false
+    let id = p.get("ID")?.as_str()?
+    if !is_id(id) { return .None }
     Option.Some(Computer {
-        id: p.get("ID")?.as_str()?, name: name_of(p.get("HostName")?.as_str()?, p.get("DNSName")?.as_str()?), address: address?,
+        id, name: name_of(p.get("HostName")?.as_str()?, p.get("DNSName")?.as_str()?), address: address?,
         can: if on { .Silent } else { .Offline },
     })
+}
+
+/// Letters and digits, as the host wants them too, so that a line can hold several.
+priv fn is_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for b in std.bytes.of_str(id) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return false } }
+    true
 }
 
 priv fn is_empty(field: Option<std.json.DocNode>) -> bool {

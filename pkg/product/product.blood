@@ -10,8 +10,12 @@ pub const SLUG: str = "bloodmoon"
 /// The app's identifier on the Mac.
 pub const BUNDLE_ID: str = "com.hortonsoftware.bloodmoon"
 /// The version of the app, the host and the release. It is written nowhere else: scripts ask `scripts/version.sh`.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 /// The UDP port that the host listens on, only at its Tailscale address.
 pub const PORT: u16 = 24_870
 /// The website, which says how a computer is set up.
 pub const SITE: str = "https://hortonsoftware.github.io/blood-moon/"
+/// Where it offers the newest version.
+pub const DOWNLOAD: str = "https://hortonsoftware.github.io/blood-moon/#download"
+/// What GitHub says about the latest release. See `bloodmoon.update`.
+pub const NEWEST: str = "https://api.github.com/repos/HortonSoftware/blood-moon/releases/latest"

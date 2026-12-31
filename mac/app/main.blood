@@ -72,13 +72,19 @@ priv fn run_app(check: Option<Check>, how: u32) -> u8 needs {
     }
     // A check neither reads nor changes what the person chose.
     if !unseen {
-        a.s.choice = kept(Defaults.standard(Defaults.class()))
+        let d = Defaults.standard(Defaults.class())
+        a.s.choice = kept(d)
         a.s.more = a.s.choice.advanced
+        a.s.removed = kept_removed(d)
+        let _ = bloodmoon.app.hear(mut a.s, .Newest { version: kept_last(d).newest, asked: false })
     }
     let job = std.ffi.MutPtr.from_raw<Job>(bloodmoon.mac.show.Metal.new_memory(1, std.mem.size_of<Job>()))
     job.write(Job { mail: a.mail, layer: 0, board: 0, inbox: 0, news: 0, session: 0, address: 0, how })
     let finder: u64 = 0
     if Threads.start(mut finder, 0, Threads.find(), job) != 0 { return 1 }
+    // Without this thread everything else still works.
+    let updater: u64 = 0
+    let _ = Threads.start(mut updater, 0, Threads.updates(), job)
 
     let r = ui.app.Runner.open<ui.app.Main, bloodmoon.app.Msg>()
     let fonts = fonts_folder()
@@ -93,11 +99,11 @@ priv fn run_app(check: Option<Check>, how: u32) -> u8 needs {
     while r.next(mut a, shell, { _, a, mut v => bloodmoon.app.draw(a.s, mut v) }, update) {
         round(mut a, mut r)
         if !menu {
-            menu = bloodmoon.mac.input.add_settings()
-            if unseen { std.sys.Stdio.eprintln("settings in the menu: $menu") }
+            menu = bloodmoon.mac.input.add_items()
+            if unseen { std.sys.Stdio.eprintln("settings and updates in the menu: $menu") }
         }
         if check is .Some(c) {
-            let now = "${a.s.stage}; ${a.s.computers.len()} computers, ${a.s.computers.filter({ x => x.can == .Open }).len()} can be opened, tailnet ${a.s.tailnet}; used ${a.s.used}, else than chosen \"${a.s.differs()}\"; ${picture_text(a)}"
+            let now = "${a.s.stage}; ${a.s.computers.len()} computers, ${a.s.computers.filter({ x => x.can == .Open }).len()} can be opened, tailnet ${a.s.tailnet}; newer version ${a.s.newest}; used ${a.s.used}, else than chosen \"${a.s.differs()}\"; ${picture_text(a)}"
             if now != told { std.sys.Stdio.eprintln("${(std.sys.Clock.now() - began) / 1_000_000} ms: $now"); told = now }
             if !asked && c.name != "" && a.s.computers.find_index({ x => x.can == .Open && std.text.ascii_lower_str(x.name) == std.text.ascii_lower_str(c.name) }) is .Some(i) {
                 asked = true
@@ -167,11 +173,14 @@ priv fn update(mut a: App, move msg: bloodmoon.app.Msg, mut cmds: ui.Cmds<bloodm
     let into: [u8; 64] = [0; 64]
     while Threads.receive(a.wake, mut into, 0x80) > 0 {}
     while bloodmoon.mac.input.next_ask(a.catcher) is .Some(ask) {
-        let wish: bloodmoon.app.Msg = match ask { .Leave => .Leave, .FullScreen => .FullScreen, .Settings => .Settings, .Top(on) => .Top(on) }
+        let wish: bloodmoon.app.Msg = match ask { .Leave => .Leave, .FullScreen => .FullScreen, .Settings => .Settings, .Check => .Check, .Top(on) => .Top(on) }
         take(mut a, bloodmoon.app.step(mut a.s, wish), mut cmds)
     }
     let notes = in_mail<Vec<bloodmoon.app.Note>>(a.mail, { mut m => std.mem.replace(mut m.notes, []) })
-    for n in notes { take(mut a, bloodmoon.app.hear(mut a.s, n), mut cmds) }
+    for n in notes {
+        if n is .Newest { asked: true, .. } { cmds.after(std.time.millis(8000), .Hush) }
+        take(mut a, bloodmoon.app.hear(mut a.s, n), mut cmds)
+    }
 }
 
 priv fn take(mut a: App, act: Option<bloodmoon.app.Act>, mut cmds: ui.Cmds<bloodmoon.app.Msg>) {
@@ -193,6 +202,9 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
                 if !a.unseen { keep(Defaults.standard(Defaults.class()), a.s.choice) }
                 tell_wish(a)
             }
+            .Removed => if !a.unseen { keep_removed(Defaults.standard(Defaults.class()), a.s.removed) }
+            .CopySite => if !a.unseen { copy_site(Defaults.general(Defaults.board_class())) }
+            .Check => in_mail<()>(a.mail, { mut m => m.check = true })
             .Visit(to) => if !a.unseen { visit(to) }
             .FullScreen => ()
         }
@@ -237,7 +249,7 @@ priv fn tell_wish(a: App) {
 priv fn visit(to: bloodmoon.app.Where) needs { std.sys.Process } {
     let page = "https://tailscale.com/download"
     match to {
-        .Setup => { let _ = open(bloodmoon.product.SITE, false) }
+        .Download => { let _ = open(bloodmoon.product.DOWNLOAD, false) }
         .GetTailscale => { let _ = open(page, false) }
         // Without the app, only its command line is here, and the page says how to go on.
         .Tailscale => if !open("Tailscale", true) { let _ = open(page, false) }

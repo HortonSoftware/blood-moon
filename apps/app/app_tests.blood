@@ -9,7 +9,8 @@ priv const STATUS: str = """
 "e":{"ID":"n5","HostName":"Lent","DNSName":"lent.example.ts.net.","UserID":7,"ShareeNode":true,"TailscaleIPs":["100.64.0.5"],"Online":true},
 "f":{"ID":"n6","HostName":"DESKTOP-1","DNSName":"attic.example.ts.net.","UserID":7,"TailscaleIPs":["100.64.0.6"],"Online":true},
 "g":{"ID":"n7","HostName":"Studio","DNSName":"studio-1.example.ts.net.","UserID":7,"TailscaleIPs":["100.64.0.7"],"Online":true},
-"h":{"HostName":"Broken","UserID":7}
+"h":{"HostName":"Broken","UserID":7},
+"i":{"ID":"n 8","HostName":"Odd","DNSName":"odd.example.ts.net.","UserID":7,"TailscaleIPs":["100.64.0.8"],"Online":true}
 }}
 """
 
@@ -251,13 +252,118 @@ test "open settings take the keys back from the other computer" {
 
 test "an empty list says what is missing, and setting up is offered only after all had time to answer" {
     let s = some()
-    s.computers[0].can = .Silent
+    let all = s.all.clone()
+    all[0].can = .Silent
+    let _ = hear(mut s, .Found(all.clone()))
     assert !s.needs_setup()
     let _ = hear(mut s, .Asked)
     assert s.needs_setup()
-    s.computers[0].can = .Open
+    all[0].can = .Open
+    let _ = hear(mut s, .Found(all))
     assert !s.needs_setup()
     let _ = hear(mut s, .NoTailnet(.SignedOut))
     assert s.tailnet == .SignedOut && s.computers.is_empty()
     assert step(mut s, .Visit(.Tailscale)) == .Some(.Visit(.Tailscale))
+}
+
+test "a computer that doesn't share leads to how it can, but only after it had time to answer" {
+    let s = some()
+    let all = s.all.clone()
+    all[0].can = .Silent
+    let _ = hear(mut s, .Found(all))
+    let early = State { computers: s.computers.clone(), all: s.all.clone() }
+    assert step(mut early, .Open { at: 0 }) is .Some(.Begin { .. })
+    let _ = hear(mut s, .Asked)
+    assert step(mut s, .Open { at: 0 }) is .None
+    assert s.adding && s.stage == .List && s.session == 0
+    assert step(mut s, .CopySite) == .Some(.CopySite) && s.copied && s.adding
+    // The settings and this are never open together.
+    let _ = step(mut s, .Settings)
+    assert s.settings && !s.adding
+    let _ = step(mut s, .Add)
+    assert s.adding && !s.settings && !s.copied
+    let _ = step(mut s, .Add)
+    assert !s.adding
+}
+
+test "the menu closes with whatever comes next, and a click beside it opens nothing" {
+    let s = some()
+    let _ = step(mut s, .Menu { at: 0 })
+    assert s.menu_of == .Some("1")
+    let _ = step(mut s, .Beat)
+    assert s.menu_of is .Some(_)
+    assert step(mut s, .Open { at: 0 }) is .None && s.menu_of is .None && s.stage == .List
+    let _ = step(mut s, .Menu { at: 0 })
+    let _ = step(mut s, .Menu { at: 1 })
+    assert s.menu_of == .Some("2")
+    let _ = step(mut s, .Menu { at: 1 })
+    assert s.menu_of is .None
+    // Without a menu there is nothing to remove.
+    assert step(mut s, .Remove) is .None && s.computers.len() == 2
+}
+
+test "a removed computer stays away in new lists, the last one leaves an empty list, and each comes back" {
+    let s = some()
+    let all = s.all.clone()
+    let _ = step(mut s, .Menu { at: 1 })
+    // The list changes its order meanwhile, and still the right one goes.
+    let _ = hear(mut s, .Found([all[1].clone(), all[0].clone()]))
+    assert step(mut s, .Remove) == .Some(.Removed)
+    assert s.removed == ["2"] && s.computers.map({ c => c.name.clone() }) == ["Studio"]
+    // Another name, another address, and Tailscale stopped in between.
+    let _ = hear(mut s, .NoTailnet(.Off))
+    assert s.hidden().is_empty()
+    let _ = hear(mut s, .Found([all[0].clone(), Computer { id: "2", name: "Loft", address: std.sys.Ipv4Addr.from_octets([100, 64, 0, 9]), can: .Open }]))
+    assert s.computers.len() == 1 && s.hidden()[0].name == "Loft"
+
+    let _ = step(mut s, .Menu { at: 0 })
+    assert step(mut s, .Remove) == .Some(.Removed)
+    assert s.computers.is_empty() && s.hidden().len() == 2 && s.tailnet == .Running
+    let p = s.place(900.0, 600.0)
+    assert p.below_top + p.below_high <= 600.0
+
+    let _ = step(mut s, .Add)
+    assert step(mut s, .Back { at: 1 }) == .Some(.Removed)
+    assert s.computers.map({ c => c.name.clone() }) == ["Loft"] && s.removed == ["1"] && s.adding
+    assert step(mut s, .Back { at: 1 }) is .None
+    let _ = step(mut s, .Back { at: 0 })
+    assert s.removed.is_empty() && s.computers.len() == 2
+}
+
+test "the line with the removed ones is read back, and nonsense removes nobody" {
+    let ids = ["nOneCNTRL", "nTwoCNTRL"].to_vec()
+    assert removed_from(removed_text(ids)) == ids && removed_from(removed_text([])) == []
+    for bad in ["", "2 nOne", "nOne", "1  "] { assert removed_from(bad) == [] }
+    assert removed_from("1 nOne ../x nTwo") == ["nOne", "nTwo"]
+}
+
+test "a newer version gets a button, and only who asked hears the rest" {
+    let s = some()
+    let own = bloodmoon.update.own()
+    let newer = bloodmoon.update.Version { patch: own.patch + 1, ..own }
+    let plain = s.bar()
+    for found in [Option<bloodmoon.update.Version>.None, .Some(own)] {
+        let _ = hear(mut s, .Newest { version: found, asked: false })
+        assert s.newest is .None && s.answer == .Nothing && s.bar() == plain
+    }
+    assert step(mut s, .Check) == .Some(.Check)
+    let _ = hear(mut s, .Newest { version: .None, asked: true })
+    assert s.answer_text() == "GitHub can't be reached"
+    let _ = hear(mut s, .Newest { version: .Some(own), asked: true })
+    assert s.answer_text() == "Version ${own.text()} is up to date"
+    let _ = step(mut s, .Menu { at: 0 })
+    assert s.answer_text() == ""
+    let _ = hear(mut s, .Newest { version: .Some(own), asked: true })
+    let _ = step(mut s, .Hush)
+    assert s.answer_text() == "" && s.menu_of is .Some(_)
+    let _ = hear(mut s, .Newest { version: .Some(newer), asked: false })
+    assert s.newest == .Some(newer) && s.answer == .Nothing
+    // The button isn't part of what moves the window.
+    assert s.bar().far > plain.far && s.bar().near == plain.near
+    assert step(mut s, .Update) == .Some(.Visit(.Download))
+    // Without an answer later, what is known stays.
+    let _ = hear(mut s, .Newest { version: .None, asked: false })
+    assert s.newest == .Some(newer)
+    let _ = hear(mut s, .Newest { version: .Some(own), asked: false })
+    assert s.newest is .None
 }

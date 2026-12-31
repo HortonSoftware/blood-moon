@@ -36,8 +36,25 @@ pub enum Stage {
 
 @derive(Copy, Eq, Show)
 pub enum Msg {
-    /// A computer was clicked, by its place in the list.
+    /// A computer was clicked, by its place in the list. One that doesn't share leads to how it can.
     Open { at: u64 },
+    /// Opens how a computer comes into the list, or closes it.
+    Add,
+    CopySite,
+    /// Opens what can be done with a computer in the list, or closes it.
+    Menu { at: u64 },
+    /// Closes that.
+    Close,
+    /// Takes the computer whose menu is open out of the list.
+    Remove,
+    /// Brings one back, by its place in `State.hidden`.
+    Back { at: u64 },
+    /// The person asks for a newer version.
+    Check,
+    /// Opens the page that has it.
+    Update,
+    /// The answer to `Check` was there long enough.
+    Hush,
     /// The same computer once more.
     Again,
     /// Back to the list.
@@ -67,7 +84,7 @@ pub enum Msg {
 
 /// What is opened outside of this app.
 @derive(Copy, Eq, Show)
-pub enum Where { Tailscale, GetTailscale, Setup }
+pub enum Where { Tailscale, GetTailscale, Download }
 
 /// What the threads outside report.
 @derive(Eq, Show)
@@ -82,7 +99,13 @@ pub enum Note {
     /// The first picture of this session can be drawn.
     Picture { session: u64 },
     Wants(Msg),
+    /// What GitHub names as the newest version, or `.None` when it didn't say. `asked` when the person wanted to know.
+    Newest { version: Option<bloodmoon.update.Version>, asked: bool },
 }
+
+/// The answer to the person's question for a newer version.
+@derive(Copy, Eq, Show)
+pub enum Answer { Nothing, UpToDate, Newer, NoAnswer }
 
 /// What the program around has to do.
 @derive(Copy, Eq, Show)
@@ -94,6 +117,12 @@ pub enum Act {
     /// `State.choice` is another one: keep it, and tell the session.
     Chosen,
     Visit(Where),
+    /// `State.removed` is another one: keep it.
+    Removed,
+    /// Puts the website's address on the clipboard.
+    CopySite,
+    /// Asks GitHub for the newest version.
+    Check,
 }
 
 /// The pictures, once the window has them.
@@ -113,7 +142,19 @@ pub struct Art {
 }
 
 pub struct State {
+    /// All that Tailscale names, and those of them that the person sees in the list.
+    pub all: Vec<Computer> = [],
     pub computers: Vec<Computer> = [],
+    /// The stable IDs of those that the person took out of the list.
+    pub removed: Vec<str> = [],
+    /// The ID of the computer whose menu is open.
+    pub menu_of: Option<str> = .None,
+    /// How a computer is added is to be seen, and its address was copied.
+    pub adding: bool = false,
+    pub copied: bool = false,
+    /// A version that is newer than this one.
+    pub newest: Option<bloodmoon.update.Version> = .None,
+    pub answer: Answer = .Nothing,
     pub tailnet: Tailnet = .Unknown,
     /// The computers in the list had time to answer.
     pub asked: bool = false,
@@ -154,10 +195,19 @@ pub const GONE: u64 = 450
 
 /// The person did something.
 pub fn step(mut s: State, msg: Msg) -> Option<Act> {
+    let menu = s.menu_of.clone()
+    // Whatever the person does next closes a menu, and has seen the answer. Leaving a computer comes back to the list, so it stays.
+    if !(msg is .Beat | .Mail | .Top(_) | .Hush) {
+        s.menu_of = .None
+        if msg != .Leave { s.answer = .Nothing }
+    }
     match msg {
         .Open { at } => {
             let .Some(c) = s.computers.get_cloned(at) else { return .None }
-            if s.stage != .List || c.can == .Offline { return .None }
+            // A click beside an open menu only closes it.
+            if s.stage != .List || c.can == .Offline || menu is .Some(_) { return .None }
+            // Before all had their time to answer, it may well share.
+            if c.can == .Silent && s.asked { return step(mut s, .Add) }
             s.target = .Some(c)
             begin(mut s)
         }
@@ -170,7 +220,29 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         }
         .FullScreen => .Some(.FullScreen)
         .Top(on) => { s.top = on; .None }
-        .Settings => { s.settings = !s.settings; .None }
+        .Settings => { s.settings = !s.settings; s.adding = false; .None }
+        .Add => { s.adding = !s.adding && s.stage == .List; s.settings = false; s.copied = false; .None }
+        .CopySite => { s.copied = true; .Some(.CopySite) }
+        .Menu { at } => {
+            if s.computers.get_cloned(at) is .Some(c) && menu != .Some(c.id.clone()) { s.menu_of = .Some(c.id) }
+            .None
+        }
+        .Close => .None
+        .Remove => {
+            let .Some(id) = menu else { return .None }
+            if !s.removed.contains(id) { s.removed.push(id) }
+            s.sift()
+            .Some(.Removed)
+        }
+        .Back { at } => {
+            let .Some(c) = s.hidden().get_cloned(at) else { return .None }
+            s.removed = s.removed.filter({ id => id != c.id })
+            s.sift()
+            .Some(.Removed)
+        }
+        .Check => .Some(.Check)
+        .Update => .Some(.Visit(.Download))
+        .Hush => { s.answer = .Nothing; .None }
         .More => { s.more = !s.more; .None }
         .Pick(p) => choose(mut s, bloodmoon.choice.Choice { advanced: false, preset: p, ..s.choice })
         .Bits { up } => { let n = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { megabits: next_bits(n.megabits, up), ..n }) }
@@ -192,6 +264,35 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
             .Some(.End)
         }
         .Mail => .None
+    }
+}
+
+/// The list is all without those that were removed.
+priv fn State.sift(mut s: State) {
+    let gone = s.removed.clone()
+    s.computers = s.all.filter({ c => !gone.contains(c.id) })
+}
+
+/// Those that the person removed and Tailscale still names, by the names that they have now.
+pub fn State.hidden(s: State) -> Vec<Computer> { s.all.filter({ c => s.removed.contains(c.id) }) }
+
+/// One line for a file, with the IDs only.
+pub fn removed_text(ids: Vec<str>) -> str { if ids.is_empty() { "1" } else { "1 ${std.text.join(ids, " ")}" } }
+
+/// Reads such a line. Anything else, also from a newer program, counts as none removed.
+pub fn removed_from(line: str) -> Vec<str> {
+    let parts = std.text.trim(line).split(" ")
+    if parts[0] != "1" { return [] }
+    parts[1..].to_vec().filter({ id => is_id(id) })
+}
+
+/// What the person hears after asking for a newer version.
+pub fn State.answer_text(s: State) -> str {
+    match s.answer {
+        .Nothing => ""
+        .UpToDate => "Version ${bloodmoon.product.VERSION} is up to date"
+        .NoAnswer => "GitHub can't be reached"
+        .Newer => if s.newest is .Some(v) { "Version ${v.text()} is out" } else { "" }
     }
 }
 
@@ -258,6 +359,7 @@ priv fn begin(mut s: State) -> Option<Act> {
     s.screen = .None
     s.fixed = false
     s.settings = false
+    s.adding = false
     .Some(.Begin { session: s.session, address })
 }
 
@@ -274,10 +376,15 @@ priv fn leave(mut s: State, to: Stage) {
 /// Something came from outside.
 pub fn hear(mut s: State, note: Note) -> Option<Act> {
     match note {
-        .Found(all) => { s.tailnet = .Running; s.computers = all.clone(); .None }
+        .Found(all) => { s.tailnet = .Running; s.all = all.clone(); s.sift(); .None }
         .Asked => { s.asked = true; .None }
-        .NoTailnet(why) => { s.tailnet = why; s.asked = false; s.computers.clear(); .None }
+        .NoTailnet(why) => { s.tailnet = why; s.asked = false; s.all.clear(); s.sift(); .None }
         .Wants(msg) => step(mut s, msg)
+        .Newest { version, asked } => {
+            if version is .Some(v) { s.newest = if v.is_newer(bloodmoon.update.own()) { .Some(v) } else { .None } }
+            if asked { s.answer = if version is .None { .NoAnswer } else if s.newest is .Some(_) { .Newer } else { .UpToDate } }
+            .None
+        }
         .Picture { session } => { if session == s.session && s.stage == .Connecting { s.stage = .Live { lost: false } }; .None }
         .NoNetwork { session } => if session == s.session { stop(mut s, .Failed(.NoNetwork)) } else { .None }
         .News { session, news } => if session == s.session { news_of(mut s, news) } else { .None }

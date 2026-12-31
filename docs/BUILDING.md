@@ -70,6 +70,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/picture` | `bloodmoon.picture` | `Picture`: a picture on the graphics card | done |
 | `pkg/wire` | `bloodmoon.wire` | Every message and its parser | done |
 | `pkg/choice` | `bloodmoon.choice` | Low, Medium, High, and each number of the picture | done |
+| `pkg/update` | `bloodmoon.update` | Asks GitHub for the latest version, and compares | done |
 | `pkg/seams` | `bloodmoon.seams` | The interfaces between the parts | done |
 | `pkg/sim` | `bloodmoon.sim` | Simulated clock, network, screen and window | done |
 | `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |
@@ -84,7 +85,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |
 | `mac/plain`, `win/plain` | `bloodmoon.mac.plain`, `bloodmoon.win.plain` | Plain UDP between the two computers, to compare with | done |
 | `win/host` | `bloodmoon.win.host` | The host as it is installed: supervisor and worker | done, no real key pressed yet |
-| `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, quit | done, never clicked |
+| `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, a newer version, quit | done, never clicked |
 | `win/door` | `bloodmoon.win.door` | The thread that asks who is calling | done |
 | `win/setup` | `bloodmoon.win.setup` | The one file to download: installs, updates, removes, blocks a device | done |
 | `win/pack` | `bloodmoon.win.pack` | Not shipped: puts the icon and the files into the programs for Windows | done |

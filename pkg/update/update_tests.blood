@@ -1,0 +1,55 @@
+namespace bloodmoon.update
+
+priv fn is_newer(a: str, b: str) -> bool { if version(a) is .Some(x) && version(b) is .Some(y) { x.is_newer(y) } else { false } }
+
+test "versions are compared number by number" {
+    for (new, old) in [("0.2.0", "0.1.0"), ("v0.1.1", "0.1.0"), ("0.10.0", "0.9.9"), ("1.0.0", "0.99.99"), ("0.2.10", "v0.2.9")] {
+        assert is_newer(new, old) && !is_newer(old, new)
+    }
+    assert !is_newer("0.2.0", "v0.2.0")
+    assert version("v0.2.0") == .Some(Version { major: 0, minor: 2, patch: 0 })
+    assert own().text() == bloodmoon.product.VERSION
+}
+
+test "what isn't a plain version is none" {
+    for bad in ["", "v", "0.2", "0.2.0.1", "0.2.0-beta", "v0.2.x", "0..1", "+1.0.0", " 0.2.0", "vv0.2.0", "0.2.99999", "latest", "0.2.0\n", "0.2.0 https://example.com"] {
+        assert version(bad) is .None
+    }
+}
+
+/// A `curl` that ends like this. It also looks at how it was called.
+priv layer Pretend(out: str, code: u8, late: bool): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == "/curl" && cmd.args[0] == "-q" && cmd.args[cmd.args.len() - 1] == bloodmoon.product.NEWEST
+        std.sys.Output { status: .Code(code), stdout: out.clone(), stderr: "", timed_out: late }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+priv fn asked(out: str, code: u8, late: bool) -> Option<Version> { provide { Pretend(out.clone(), code, late) } { ask("/curl") } }
+
+priv const GOOD: str = r#"{"url":"https://example.com/x","html_url":"https://example.com/evil","tag_name":"v0.3.1","name":"9.9.9","body":"tag_name: v8.0.0","assets":[{"tag_name":"v7.0.0"}]}"#
+
+test "only the version of the latest release is taken from the answer" { assert asked(GOOD, 0, false) == .Some(Version { major: 0, minor: 3, patch: 1 }) }
+
+test "a bad answer or none is no version" {
+    for bad in [
+        "", "null", "[]", "{}", "<html>rate limit</html>", r#"{"message":"Not Found","status":"404"}"#, r#"{"tag_name":null}"#, r#"{"tag_name":3}"#,
+        r#"{"tag_name":["v0.3.1"]}"#, r#"{"tag_name":"v0.3.1; open x"}"#, r#"{"tag_name":"v0.3.1""#, r#"["tag_name","v0.3.1"]"#,
+    ] { assert asked(bad, 0, false) is .None }
+    // 22 is curl's word for an error of the server, 6 and 28 are no network and too late.
+    for code in [6u8, 22, 28] { assert asked(GOOD, code, false) is .None }
+    assert asked(GOOD, 0, true) is .None
+}
+
+test "GitHub is asked once a day at most, also after a restart" {
+    let l = Last { at: 1_000_000, newest: version("0.3.1") }
+    assert last(l.text()) == l && last(Last { at: 5 }.text()) == Last { at: 5 }
+    assert !l.is_due(1_000_000) && !l.is_due(1_086_399) && l.is_due(1_086_400) && l.is_due(999_999)
+    assert Last {}.is_due(1_000_000)
+    for bad in ["", "2 5 0.3.1", "1 5", "1 5 0.3.1 x"] { assert last(bad) == Last {} }
+    assert last("1 x 0.3.1").at == 0 && last("1 5 evil").newest is .None
+}

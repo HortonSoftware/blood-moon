@@ -1,0 +1,40 @@
+/// The thread that asks whether there is a newer version. It is one of its own, so that neither the list nor a session ever waits for it.
+namespace bloodmoon.mac.app
+
+/// The system's own, which checks GitHub's certificate as the rest of the Mac does.
+priv const CURL: str = "/usr/bin/curl"
+
+@c_fn("bloodmoon_mac_app_updates")
+pub fn updates_entry(job: std.ffi.MutPtr<Job>) -> u64 {
+    provide { std.Unsafe } {
+        let j = job.read()
+        provide { std.sys.SystemProcess, std.sys.Clock.Live, Threads, Defaults } { updates(j.mail, j.how == MEASURE || j.how == MEASURE_420) }
+    }
+    0
+}
+
+/// Once at the start and once a day at most, and whenever the person asks. A check asks once, and neither reads nor changes what is kept.
+priv fn updates(mail: u64, unseen: bool) needs { std.sys.Process, std.sys.Clock, Threads, Defaults } {
+    let d = Defaults.standard(Defaults.class())
+    let last = if unseen { bloodmoon.update.Last {} } else { kept_last(d) }
+    loop {
+        let (asked, busy, closing) = in_mail<(bool, bool, bool)>(mail, { mut m => (std.mem.replace(mut m.check, false), m.busy, m.closing) })
+        if closing { return }
+        let now = seconds()
+        if asked || (!busy && last.is_due(now)) {
+            // Before asking, so that one without an answer counts too.
+            last.at = now
+            if !unseen { keep_last(d, last) }
+            let version = bloodmoon.update.ask(CURL)
+            if version is .Some(_) {
+                last.newest = version
+                if !unseen { keep_last(d, last) }
+            }
+            post(mail, .Newest { version, asked })
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+/// Since 1970.
+priv fn seconds() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64() }

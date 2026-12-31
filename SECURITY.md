@@ -8,7 +8,7 @@ would be a disaster.
 - **Tailscale does the encryption.** Blood Moon adds none of its own. It listens only at the PC's Tailscale address, UDP port 24870, and
   without one it doesn't listen.
 - **Tailscale says whose computer is calling.** A device gets in only if it belongs to the same Tailscale user as the PC. Other users' devices,
-  shared devices and tagged devices are refused. There is no password and no PIN.
+  shared devices and tagged devices are refused. Other people in the same tailnet don't see the PC in their list either. There is no password and no PIN.
 - So whoever controls your Tailscale account, or one of your devices in it, controls the PC.
 
 ## What it does not do
@@ -19,7 +19,9 @@ would be a disaster.
 - The host runs with your ordinary rights. The part that reads network packets has the same rights.
 - The Windows setup isn't signed by a known publisher. `SHA256SUMS.txt` beside it finds a damaged download, not a forged release. The
   Mac app is signed and notarized.
-- It doesn't update itself. Look for new versions yourself.
+- It doesn't update itself. The Mac app asks GitHub at its start, at most once a day, for the number of the latest release, and says when it
+  is newer; the PC asks only when you click **Check for updates** in the menu of its icon. GitHub sees your internet address and the
+  name `bloodmoon`, and nothing else is sent. You download and install it yourself.
 
 ## If a device is lost
 

@@ -9,6 +9,11 @@ State on December 31, 2026. Its owner used the app with picture, mouse and keybo
 fills at every size, a top that works like a title bar, one setup file for Windows and the release files. What was tried with those very
 files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and published by hand: [docs/RELEASING.md](docs/RELEASING.md).
 
+## Version 0.2.0
+
+Built, not published. Add a computer, remove one from the list, and check for updates, on both computers. What was tried:
+[docs/proofs/app.md](docs/proofs/app.md). The texts are in [docs/release-notes/0.2.0.md](docs/release-notes/0.2.0.md).
+
 ## Milestone 1a: the picture and the keys
 
 State on December 31, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.md), and

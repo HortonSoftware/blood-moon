@@ -5,7 +5,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.seams" },
-        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.choice" },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.update" },
         Dep { name: "moon" }, Dep { name: "press" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
     ]

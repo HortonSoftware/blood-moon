@@ -31,6 +31,8 @@ pub shareable extern service Shell {
     fn reset(event: u64) -> i32 = "ResetEvent";
     fn say(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
     @c_symbol("bloodmoon_win_tray_thread") fn thread() -> std.ffi.CFn<fn(u64) -> u32>;
+    fn open(window: u64, verb: u64, @ptr what: [u16], arguments: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW";
+    @c_symbol("bloodmoon_win_tray_check") fn check() -> std.ffi.CFn<fn(u64) -> u32>;
     @c_symbol("bloodmoon_win_tray_window") fn answer() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
 }
 
@@ -57,6 +59,8 @@ priv struct Desk {
     icons: [u64; 2],
     words: u64,
     data: u64,
+    /// Set while GitHub is asked for a newer version, or the answer is on the screen.
+    checking: u64,
 }
 
 /// `NOTIFYICONDATAW` and what is said with it.
@@ -75,6 +79,7 @@ priv const FROM_ICON: u32 = 0x8001
 pub const CHOSEN: u32 = 0x8002
 pub const TOGGLE: u64 = 1
 pub const QUIT: u64 = 2
+pub const CHECK: u64 = 3
 priv const TICK_MS: u32 = 300
 
 /// Shows the icon until `hide`. `stop` and `off` are Windows events without automatic reset: the menu sets them. 0 when there is
@@ -87,6 +92,7 @@ pub fn show(stop: u64, off: u64, board: bloodmoon.win.door.Board, folder: str, s
     let desk = Desk {
         stop, off, board, session, done: bloodmoon.win.capture.Win.create_event(0, 1, 0, 0), thread: 0, folder: std.hot.box_new_shared<str>(folder.clone())
         words: std.hot.box_new_shared<Words>(Words { device: "", name: .None, line: "" }), anew: 0, is_there: 0, rest: 0, said: 0, icons: [0, 0], data: at + std.mem.size_of<Desk>(),
+        checking: bloodmoon.win.capture.Win.create_event(0, 1, 0, 0),
     }
     place.write(desk)
     let id: u32 = 0
@@ -302,6 +308,7 @@ priv fn open_menu(window: u64, at: u64) needs { std.sys.Fs, std.Unsafe, Shell, b
     let _ = Shell.add_line(menu, 0x3, 0, menu_text(status(off, d.board.doing(), words(d.words, { w => w.name.clone() }))))
     let _ = Shell.add_line(menu, 0x800, 0, [0u16])
     let _ = Shell.add_line(menu, if off { 0 } else { 0x8 }, TOGGLE, menu_text("Share this computer"))
+    let _ = Shell.add_line(menu, if is_set(d.checking) { 0x3 } else { 0 }, CHECK, menu_text("Check for updates"))
     let _ = Shell.add_line(menu, 0, QUIT, menu_text("Quit"))
     let point = bloodmoon.win.capture.block(8)
     if point == 0 { return }
@@ -324,5 +331,32 @@ priv fn choose(at: u64, what: u64) needs { std.sys.Fs, std.Unsafe, Shell, bloodm
     } else if what == QUIT {
         quit(folder, d.session)
         let _ = bloodmoon.win.capture.Win.set_event(d.stop)
+    } else if what == CHECK && d.checking != 0 && !is_set(d.checking) {
+        // On a thread of its own: the icon goes on, and quitting doesn't wait. It gets the event only, which stays as long as the program.
+        let _ = bloodmoon.win.capture.Win.set_event(d.checking)
+        let id: u32 = 0
+        let thread = bloodmoon.win.capture.Win.create_thread(0, 0, Shell.check(), d.checking, 0, mut id)
+        if thread == 0 { let _ = Shell.reset(d.checking) } else { let _ = bloodmoon.win.capture.Win.close(thread) }
+    }
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_tray_check")
+priv fn check_entry(checking: u64) -> u32 {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, Shell } {
+        check()
+        let _ = Shell.reset(checking)
+    }
+    0
+}
+
+/// Asks GitHub, and says what came of it. A newer version is only shown: its page opens when the person wants it.
+priv fn check() needs { std.sys.Process, std.sys.Env, Shell } {
+    let found = bloodmoon.update.ask("${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe")
+    let (text, is_newer) = answer(found)
+    if !is_newer { tell(text); return }
+    // The same box with OK and Cancel.
+    if Shell.say(0, std.sys.utf8_to_utf16_nul(text), std.sys.utf8_to_utf16_nul(bloodmoon.product.NAME), 0x4_0041) == 1 {
+        let _ = Shell.open(0, 0, std.sys.utf8_to_utf16_nul(bloodmoon.product.DOWNLOAD), 0, 0, 1)
     }
 }

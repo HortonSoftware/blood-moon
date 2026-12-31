@@ -16,6 +16,7 @@ const MEASURE_420: u32 = 3
 pub shareable extern service Threads {
     @c_symbol("bloodmoon_mac_app_session") fn session() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
     @c_symbol("bloodmoon_mac_app_find") fn find() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
+    @c_symbol("bloodmoon_mac_app_updates") fn updates() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
     fn start(mut thread: u64, options: u64, call: std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>, job: std.ffi.MutPtr<Job>) -> i32 = "pthread_create"
     fn join(thread: u64, result: u64) -> i32 = "pthread_join"
     fn pair(family: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
@@ -34,11 +35,13 @@ pub struct Mail {
     wish: Option<(u64, bloodmoon.wire.PictureWish)>,
     /// The list isn't to be seen, so nobody needs to look for computers.
     busy: bool,
+    /// The person asked for a newer version.
+    check: bool,
     /// The program ends.
     closing: bool,
 }
 
-pub fn open_mail(bell: i32) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, wish: .None, busy: false, closing: false }) }
+pub fn open_mail(bell: i32) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, wish: .None, busy: false, check: false, closing: false }) }
 
 /// Works on the mailbox. Another thread holds it for a moment at most, so this tries until it is free.
 fn in_mail<R>(mail: u64, f: (mut Mail) -> R) -> R {

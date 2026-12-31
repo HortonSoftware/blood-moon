@@ -1,0 +1,7 @@
+/// Whether there is a newer version. It asks GitHub for this project's latest release, through the system's own `curl`, and takes
+/// nothing from the answer but the version.
+Package {
+    name: "bloodmoon.update"
+    caps: []
+    deps: [Dep { name: "bloodmoon.product" }]
+}
