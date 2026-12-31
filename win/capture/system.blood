@@ -1,0 +1,136 @@
+/// The calls into Windows, Direct3D and NVENC, by hand and without C. Direct3D and NVENC are reached by address, so nothing
+/// has to be there when the program starts.
+namespace remote.win.capture
+
+/// Every number is an address, a handle or a plain value. Threads may use all of it.
+pub shareable extern service Win {
+    fn heap() -> u64 = "GetProcessHeap";
+    fn heap_alloc(heap: u64, flags: u32, size: u64) -> u64 = "HeapAlloc";
+    fn heap_free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree";
+    fn load(name: std.ffi.CStr, reserved: u64, flags: u32) -> u64 = "LoadLibraryExA";
+    fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    fn counter(mut ticks: i64) -> i32 = "QueryPerformanceCounter";
+    fn frequency(mut ticks: i64) -> i32 = "QueryPerformanceFrequency";
+    fn lock(srw: u64) = "AcquireSRWLockExclusive";
+    fn unlock(srw: u64) = "ReleaseSRWLockExclusive";
+    fn create_event(security: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW";
+    fn set_event(event: u64) -> i32 = "SetEvent";
+    fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject";
+    fn wait_any(count: u32, @ptr handles: [u64], all: i32, milliseconds: u32) -> u32 = "WaitForMultipleObjects";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn create_timer(security: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW";
+    fn set_timer(timer: u64, mut due: i64, period: i32, routine: u64, argument: u64, resume: i32) -> i32 = "SetWaitableTimer";
+    fn create_thread(security: u64, stack: u64, entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64, flags: u32, mut id: u32) -> u64 = "CreateThread";
+    fn this_thread() -> u64 = "GetCurrentThread";
+    fn set_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
+    fn open_input_desktop(flags: u32, inherit: i32, access: u32) -> u64 = "OpenInputDesktop";
+    fn close_desktop(desktop: u64) -> i32 = "CloseDesktop";
+    fn copy_out(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+    fn copy_in(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy";
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy";
+}
+
+/// A call by address. On 64-bit Windows each whole number or pointer fills one 8-byte place, so one shape for each count of
+/// arguments serves every COM method and every NVENC function that takes no fractions.
+pub extern service Call {
+    @indirect fn c1(f: u64, a: u64) -> i32;
+    @indirect fn c2(f: u64, a: u64, b: u64) -> i32;
+    @indirect fn c3(f: u64, a: u64, b: u64, c: u64) -> i32;
+    @indirect fn c4(f: u64, a: u64, b: u64, c: u64, d: u64) -> i32;
+    @indirect fn c5(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32;
+    @indirect fn c9(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64) -> i32;
+    @indirect fn c10(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64) -> i32;
+}
+
+/// What failed, and the system's own number for it.
+@derive(Copy, Eq, Show)
+pub struct Fault {
+    pub step: Step,
+    pub code: i64,
+}
+
+@derive(Copy, Eq, Show)
+@repr(u32)
+pub enum Step {
+    None, Memory, Library, Factory, Adapter, NotNvidia, Output, Device, Duplicate, DesktopFormat, Texture, Acquire, Shape, Thread,
+    NvencVersion, NvencSession, NvencPreset, NvencStart, NvencBuffer, NvencRegister, NvencMap, NvencEncode, NvencLock,
+    NvencRate, FrameSize, TooLarge,
+}
+
+/// A COM or NVENC identifier, as two little-endian halves.
+@derive(Copy)
+pub struct Guid { pub low: u64, pub high: u64 }
+
+pub fn get32(at: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).read() }
+pub fn get64(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
+pub fn put32(at: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).write(v) }
+pub fn put64(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+pub fn put_guid(at: u64, g: Guid) needs { std.Unsafe } {
+    put64(at, g.low)
+    put64(at + 8, g.high)
+}
+
+/// Zeroed memory outside Blood, for `give_back`. 0 when there is none.
+pub fn block(size: u64) -> u64 needs { Win } { Win.heap_alloc(Win.heap(), 8, size) }
+/// Frees what `block` gave. 0 is fine.
+pub fn give_back(at: u64) needs { Win } { if at != 0 { let _ = Win.heap_free(Win.heap(), 0, at) } }
+
+/// The address of method `slot` of a COM object.
+pub fn method(object: u64, slot: u64) -> u64 needs { std.Unsafe } { get64(get64(object) + slot * 8) }
+/// Gives one reference back. 0 is fine.
+pub fn release(object: u64) needs { Call, std.Unsafe } { if object != 0 { let _ = Call.c1(method(object, RELEASE), object) } }
+
+/// Fails when `code` isn't success.
+pub fn need(code: i32, step: Step) fails { Fault } { if code < 0 || code > 0 { fail Fault { step, code: code.to_i64() } } }
+
+/// The address of `name` in a library of Windows' own folder. The library stays loaded.
+pub fn address(library: std.ffi.CStr, name: std.ffi.CStr) -> u64 needs { Win } fails { Fault } {
+    // 0x800: only from System32.
+    let module = Win.load(library, 0, 0x800)
+    if module == 0 { fail Fault { step: .Library, code: 1 } }
+    let f = Win.symbol(module, name)
+    if f == 0 { fail Fault { step: .Library, code: 2 } }
+    f
+}
+
+/// Microseconds from a counter with `hz` ticks a second, without running over after weeks.
+pub fn ticks_to_us(ticks: u64, hz: u64) -> u64 { ticks / hz * 1_000_000 + ticks % hz * 1_000_000 / hz }
+
+/// Windows' performance counter in microseconds. `Frame.shown_us` and `Frame.encoded_us` are on this clock.
+pub fn now_us() -> u64 needs { Win } {
+    let t: i64 = 0
+    let _ = Win.counter(mut t)
+    counter_us(t.to_u64())
+}
+priv fn counter_us(ticks: u64) -> u64 needs { Win } {
+    let hz: i64 = 1
+    let _ = Win.frequency(mut hz)
+    ticks_to_us(ticks, hz.to_u64())
+}
+
+/// The host's clock, the same one that stamps the frames.
+pub layer WinClock: remote.seams.PacketClock needs { Win } {
+    fn now_us() -> u64 { remote.win.capture.now_us() }
+}
+
+/// A timer that is exact to less than a millisecond, where `Win.wait` alone is up to 16 late. 0 when there is none.
+pub fn new_timer() -> u64 needs { Win } { Win.create_timer(0, 0, 2, 0x1F_0003) }
+/// Lets the timer go off once, `us` from now.
+pub fn set_timer(timer: u64, us: u64) needs { Win } {
+    let due = (us * 10).to_i64() * -1
+    let _ = Win.set_timer(timer, mut due, 0, 0, 0, 0)
+}
+
+/// Above ordinary programs, so that a busy processor doesn't hold the picture up. This thread only.
+pub fn raise_this_thread() needs { Win } { let _ = Win.set_priority(Win.this_thread(), 2) }
+
+/// True when Windows shows a desktop that this program may not see: the lock screen or an administrator's question.
+pub fn is_locked() -> bool needs { Win } {
+    let desktop = Win.open_input_desktop(0, 0, 1)
+    if desktop == 0 { return true }
+    let _ = Win.close_desktop(desktop)
+    false
+}
+
+/// Takes one more reference to a COM object.
+pub fn add_reference(object: u64) needs { Call, std.Unsafe } { let _ = Call.c1(method(object, ADD_REF), object) }

@@ -1,3 +1,277 @@
 /// Windows: pictures into HEVC or H.264 with NVENC, and the whole `HostSource`.
-/// Nothing is here yet.
+/// This file is the encoder alone. NVENC reads the captured picture on the card and converts it itself.
 namespace remote.win.encode
+
+/// One NVENC session for one size and codec. One thread at a time. Every number is an address.
+pub struct Encoder {
+    api: u64,
+    session: u64,
+    size: remote.picture.Size,
+    codec: remote.wire.Codec,
+    rate: u16,
+    config: u64,
+    init: u64,
+    reconfig: u64,
+    bits: u64,
+    map: u64,
+    pic: u64,
+    lock: u64,
+}
+
+/// One texture that NVENC knows.
+@derive(Copy)
+pub struct Input { slot: remote.win.capture.Slot, registered: u64 }
+priv const NO_INPUT: Input = Input { slot: remote.win.capture.NO_SLOT, registered: 0 }
+
+/// One compressed picture, in a block of `len` bytes for `give_back`.
+@derive(Copy)
+pub struct Coded { data: u64, len: u64, submitted_us: u64, encoded_us: u64, qp: u32 }
+
+/// What NVENC makes of red, green and blue, and what the stream says about it. `docs/proofs/host.md` has the measurement.
+pub const STREAM_COLOR: remote.picture.Color = remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
+
+/// The smallest quantizer. 51 is the coarsest.
+priv const FINEST_QP: u32 = 14
+
+priv fn nv(e: Encoder, function: u64) -> u64 needs { std.Unsafe } { remote.win.capture.get64(e.api + function) }
+
+/// The bits of one picture at a fixed bitrate. No picture is larger, so each leaves within its own time.
+pub fn picture_bits(bits_per_second: u32, rate: u16) -> u32 { bits_per_second / std.num.max(rate, 1).to_u32() }
+
+/// Opens an encoder on the Direct3D device `device`, or fails with `.NvencStart` when the card can't make `codec`.
+pub fn Encoder.open(device: u64, size: remote.picture.Size, rate: u16, codec: remote.wire.Codec, bits_per_second: u32) -> Encoder
+    needs { remote.win.capture.Win, remote.win.capture.Call, std.Unsafe } fails { remote.win.capture.Fault } {
+    let create = remote.win.capture.address(c"nvEncodeAPI64.dll", c"NvEncodeAPICreateInstance")?
+    let api = memory(API_SIZE)?
+    errdefer remote.win.capture.give_back(api)
+    remote.win.capture.put32(api, API_VER)
+    remote.win.capture.need(remote.win.capture.Call.c1(create, api), .NvencVersion)?
+    let open = memory(OPEN_SIZE + 8)?
+    defer remote.win.capture.give_back(open)
+    remote.win.capture.put32(open, OPEN_VER)
+    remote.win.capture.put32(open + 4, 0)
+    remote.win.capture.put64(open + OPEN_DEVICE, device)
+    remote.win.capture.put32(open + OPEN_API, NVENC_VERSION)
+    let out = open + OPEN_SIZE
+    remote.win.capture.need(remote.win.capture.Call.c2(remote.win.capture.get64(api + FN_OPEN), open, out), .NvencSession)?
+    let session = remote.win.capture.get64(out)
+    errdefer close_session(api, session)
+
+    let hevc = codec != .H264
+    let ids = memory(32)?
+    defer remote.win.capture.give_back(ids)
+    remote.win.capture.put_guid(ids, if hevc { CODEC_HEVC } else { CODEC_H264 })
+    remote.win.capture.put_guid(ids + 16, PRESET_P1)
+    if codec == .Hevc444 && cap(api, session, ids, CAP_444)? == 0 { fail remote.win.capture.Fault { step: .NvencStart, code: 0 } }
+    let preset = memory(PRESET_SIZE)?
+    errdefer remote.win.capture.give_back(preset)
+    remote.win.capture.put32(preset, PRESET_VER)
+    remote.win.capture.put32(preset + PRESET_CONFIG, CONFIG_VER)
+    // Identifiers go by address here: Windows passes 16-byte values so.
+    remote.win.capture.need(remote.win.capture.Call.c5(remote.win.capture.get64(api + FN_PRESET), session, ids, ids + 16, TUNING_ULTRA_LOW_LATENCY.to_u64(), preset), .NvencPreset)?
+    let config = preset + PRESET_CONFIG
+    remote.win.capture.put_guid(config + CONFIG_PROFILE, match codec { .H264 => PROFILE_H264_HIGH, .Hevc420 => PROFILE_HEVC_MAIN, .Hevc444 => PROFILE_HEVC_444 })
+    // A complete picture only when asked for, and no picture waits for a later one.
+    remote.win.capture.put32(config + CONFIG_GOP, INFINITE)
+    remote.win.capture.put32(config + CONFIG_P_INTERVAL, 1)
+    remote.win.capture.put32(config + CONFIG_RC_MODE, RC_CBR)
+    put_rate(config, bits_per_second, rate)
+    // No finer than this, or a still picture would use the whole bitrate for differences that nobody can see.
+    remote.win.capture.put32(config + CONFIG_MIN_QP_ON_AT, remote.win.capture.get32(config + CONFIG_MIN_QP_ON_AT) | CONFIG_MIN_QP_ON)
+    for i in 0..3u64 { remote.win.capture.put32(config + CONFIG_MIN_QP + i * 4, FINEST_QP) }
+    let vui = config + (if hevc { HEVC_VUI } else { H264_VUI })
+    if hevc {
+        remote.win.capture.put32(config + HEVC_IDR, INFINITE)
+        let flags = remote.win.capture.get32(config + HEVC_REPEAT_AT) & (std.u32.MAX ^ HEVC_CHROMA_444)
+        remote.win.capture.put32(config + HEVC_REPEAT_AT, flags | HEVC_REPEAT | (if codec == .Hevc444 { HEVC_CHROMA_444 } else { HEVC_CHROMA_420 }))
+    } else {
+        remote.win.capture.put32(config + H264_IDR, INFINITE)
+        remote.win.capture.put32(config + H264_REPEAT_AT, remote.win.capture.get32(config + H264_REPEAT_AT) | H264_REPEAT)
+        remote.win.capture.put32(config + H264_CHROMA, 1)
+    }
+    // The numbers of ITU-T H.273, as in `StreamConfig`: BT.709 primaries, sRGB curve, and the matrix.
+    remote.win.capture.put32(vui + VUI_SIGNAL, 1)
+    remote.win.capture.put32(vui + VUI_FORMAT, 5)
+    remote.win.capture.put32(vui + VUI_FULL_RANGE, if STREAM_COLOR.range == .Full { 1u32 } else { 0u32 })
+    remote.win.capture.put32(vui + VUI_DESCRIBED, 1)
+    remote.win.capture.put32(vui + VUI_PRIMARIES, 1)
+    remote.win.capture.put32(vui + VUI_TRANSFER, 13)
+    remote.win.capture.put32(vui + VUI_MATRIX, if STREAM_COLOR.matrix == .Bt601 { 6u32 } else { 1u32 })
+    // Says that no picture is reordered, so that a decoder shows each one at once.
+    remote.win.capture.put32(vui + VUI_RESTRICTED, 1)
+
+    let reconfig = memory(RECONFIG_SIZE)?
+    errdefer remote.win.capture.give_back(reconfig)
+    remote.win.capture.put32(reconfig, RECONFIG_VER)
+    let init = reconfig + RECONFIG_INIT
+    remote.win.capture.put32(init, INIT_VER)
+    remote.win.capture.put_guid(init + INIT_CODEC, if hevc { CODEC_HEVC } else { CODEC_H264 })
+    remote.win.capture.put_guid(init + INIT_PRESET, PRESET_P1)
+    remote.win.capture.put32(init + INIT_WIDTH, size.width)
+    remote.win.capture.put32(init + INIT_HEIGHT, size.height)
+    remote.win.capture.put32(init + INIT_DAR_WIDTH, size.width)
+    remote.win.capture.put32(init + INIT_DAR_HEIGHT, size.height)
+    remote.win.capture.put32(init + INIT_RATE_NUM, rate.to_u32())
+    remote.win.capture.put32(init + INIT_RATE_DEN, 1)
+    remote.win.capture.put32(init + INIT_PTD, 1)
+    remote.win.capture.put64(init + INIT_CONFIG, config)
+    remote.win.capture.put32(init + INIT_TUNING, TUNING_ULTRA_LOW_LATENCY)
+    remote.win.capture.need(remote.win.capture.Call.c2(remote.win.capture.get64(api + FN_INIT), session, init), .NvencStart)?
+
+    // Four structures that every picture uses again.
+    let work = memory(BITS_SIZE + MAP_SIZE + PIC_SIZE + LOCK_SIZE)?
+    errdefer remote.win.capture.give_back(work)
+    remote.win.capture.put32(work, BITS_VER)
+    remote.win.capture.need(remote.win.capture.Call.c2(remote.win.capture.get64(api + FN_CREATE_BITS), session, work), .NvencBuffer)?
+    let map = work + BITS_SIZE
+    let pic = map + MAP_SIZE
+    Encoder { api, session, size, codec, rate, config: preset, init, reconfig, bits: work, map, pic, lock: pic + PIC_SIZE }
+}
+
+priv fn memory(size: u64) -> u64 needs { remote.win.capture.Win } fails { remote.win.capture.Fault } {
+    let at = remote.win.capture.block(size)
+    if at == 0 { fail remote.win.capture.Fault { step: .Memory, code: 0 } }
+    at
+}
+
+priv fn close_session(api: u64, session: u64) needs { remote.win.capture.Call, std.Unsafe } {
+    let _ = remote.win.capture.Call.c1(remote.win.capture.get64(api + FN_DESTROY), session)
+}
+
+/// What the card says about one ability.
+priv fn cap(api: u64, session: u64, codec: u64, which: u32) -> u32
+    needs { remote.win.capture.Win, remote.win.capture.Call, std.Unsafe } fails { remote.win.capture.Fault } {
+    let at = memory(CAPS_SIZE + 8)?
+    defer remote.win.capture.give_back(at)
+    remote.win.capture.put32(at, CAPS_VER)
+    remote.win.capture.put32(at + CAPS_QUERY, which)
+    remote.win.capture.need(remote.win.capture.Call.c4(remote.win.capture.get64(api + FN_GET_CAPS), session, codec, at, at + CAPS_SIZE), .NvencPreset)?
+    remote.win.capture.get32(at + CAPS_SIZE)
+}
+
+priv fn put_rate(config: u64, bits_per_second: u32, rate: u16) needs { std.Unsafe } {
+    let one = picture_bits(bits_per_second, rate)
+    remote.win.capture.put32(config + CONFIG_RATE, bits_per_second)
+    remote.win.capture.put32(config + CONFIG_RATE_MAX, bits_per_second)
+    remote.win.capture.put32(config + CONFIG_VBV, one)
+    remote.win.capture.put32(config + CONFIG_VBV_DELAY, one)
+}
+
+/// Another bitrate from the next picture on. The stream goes on without a complete picture.
+pub fn Encoder.set_bitrate(e: Encoder, bits_per_second: u32)
+    needs { remote.win.capture.Call, std.Unsafe } fails { remote.win.capture.Fault } {
+    put_rate(e.config + PRESET_CONFIG, bits_per_second, e.rate)
+    remote.win.capture.need(remote.win.capture.Call.c2(nv(e, FN_RECONFIGURE), e.session, e.reconfig), .NvencRate)?
+}
+
+pub fn Encoder.register(e: Encoder, slot: remote.win.capture.Slot) -> Input
+    needs { remote.win.capture.Win, remote.win.capture.Call, std.Unsafe } fails { remote.win.capture.Fault } {
+    let reg = memory(REG_SIZE)?
+    defer remote.win.capture.give_back(reg)
+    remote.win.capture.put32(reg, REG_VER)
+    remote.win.capture.put32(reg + REG_WIDTH, e.size.width)
+    remote.win.capture.put32(reg + REG_HEIGHT, e.size.height)
+    remote.win.capture.put64(reg + REG_RESOURCE, slot.encoder)
+    remote.win.capture.put32(reg + REG_FORMAT, FORMAT_ARGB)
+    remote.win.capture.need(remote.win.capture.Call.c2(nv(e, FN_REGISTER), e.session, reg), .NvencRegister)?
+    Input { slot, registered: remote.win.capture.get64(reg + REG_REGISTERED) }
+}
+pub fn Encoder.unregister(e: Encoder, input: Input) needs { remote.win.capture.Call, std.Unsafe } {
+    if input.registered != 0 { let _ = remote.win.capture.Call.c2(nv(e, FN_UNREGISTER), e.session, input.registered) }
+}
+
+/// Encodes one picture and waits for the bytes. `complete` makes it build on nothing.
+pub fn Encoder.encode(e: Encoder, input: Input, stamps: remote.picture.Stamps, complete: bool) -> Coded
+    needs { remote.win.capture.Win, remote.win.capture.Call, std.Unsafe } fails { remote.win.capture.Fault } {
+    remote.win.capture.put32(e.map, MAP_VER)
+    remote.win.capture.put64(e.map + MAP_REGISTERED, input.registered)
+    remote.win.capture.need(remote.win.capture.Call.c2(nv(e, FN_MAP), e.session, e.map), .NvencMap)?
+    let mapped = remote.win.capture.get64(e.map + MAP_MAPPED)
+    defer unmap(e, mapped)
+    let output = remote.win.capture.get64(e.bits + BITS_BUFFER)
+    remote.win.capture.put32(e.pic, PIC_VER)
+    remote.win.capture.put32(e.pic + PIC_WIDTH, e.size.width)
+    remote.win.capture.put32(e.pic + PIC_HEIGHT, e.size.height)
+    remote.win.capture.put32(e.pic + PIC_PITCH, e.size.width)
+    remote.win.capture.put32(e.pic + PIC_FLAGS, if complete { FLAG_IDR | FLAG_HEADERS } else { 0u32 })
+    remote.win.capture.put32(e.pic + PIC_INDEX, stamps.frame)
+    remote.win.capture.put64(e.pic + PIC_TIME, stamps.frame.to_u64())
+    remote.win.capture.put64(e.pic + PIC_INPUT, mapped)
+    remote.win.capture.put64(e.pic + PIC_OUTPUT, output)
+    remote.win.capture.put32(e.pic + PIC_FORMAT, remote.win.capture.get32(e.map + MAP_FORMAT))
+    remote.win.capture.put32(e.pic + PIC_STRUCT, STRUCT_FRAME)
+    remote.win.capture.need(remote.win.capture.Call.c2(nv(e, FN_ENCODE), e.session, e.pic), .NvencEncode)?
+    let submitted_us = remote.win.capture.now_us()
+    remote.win.capture.put32(e.lock, LOCK_VER)
+    remote.win.capture.put64(e.lock + LOCK_OUTPUT, output)
+    remote.win.capture.need(remote.win.capture.Call.c2(nv(e, FN_LOCK), e.session, e.lock), .NvencLock)?
+    let len = remote.win.capture.get32(e.lock + LOCK_LEN).to_u64()
+    let is_idr = remote.win.capture.get32(e.lock + LOCK_TYPE) == TYPE_IDR
+    let qp = remote.win.capture.get32(e.lock + LOCK_QP)
+    let data = if len >= 1 && len <= remote.wire.MAX_FRAME { remote.win.capture.block(len) } else { 0u64 }
+    if data != 0 { let _ = remote.win.capture.Win.copy(data, remote.win.capture.get64(e.lock + LOCK_DATA), len) }
+    let encoded_us = remote.win.capture.now_us()
+    let _ = remote.win.capture.Call.c2(nv(e, FN_UNLOCK), e.session, output)
+    // `base` says what a picture builds on, so NVENC must do exactly what it was told.
+    if data == 0 || is_idr != complete {
+        remote.win.capture.give_back(data)
+        fail remote.win.capture.Fault { step: .FrameSize, code: len.to_i64() }
+    }
+    Coded { data, len, submitted_us, encoded_us, qp }
+}
+priv fn unmap(e: Encoder, mapped: u64) needs { remote.win.capture.Call, std.Unsafe } {
+    let _ = remote.win.capture.Call.c2(nv(e, FN_UNMAP), e.session, mapped)
+}
+
+/// Ends the session and gives its memory back. Its inputs must be unregistered before.
+pub fn Encoder.close(e: Encoder) needs { remote.win.capture.Win, remote.win.capture.Call, std.Unsafe } {
+    remote.win.capture.put32(e.pic, PIC_VER)
+    remote.win.capture.put32(e.pic + PIC_FLAGS, FLAG_EOS)
+    remote.win.capture.put64(e.pic + PIC_INPUT, 0)
+    remote.win.capture.put64(e.pic + PIC_OUTPUT, 0)
+    let _ = remote.win.capture.Call.c2(nv(e, FN_ENCODE), e.session, e.pic)
+    let _ = remote.win.capture.Call.c2(nv(e, FN_DESTROY_BITS), e.session, remote.win.capture.get64(e.bits + BITS_BUFFER))
+    close_session(e.api, e.session)
+    remote.win.capture.give_back(e.bits)
+    remote.win.capture.give_back(e.reconfig)
+    remote.win.capture.give_back(e.config)
+    remote.win.capture.give_back(e.api)
+}
+
+/// Helps to keep the card at its working speed. NVENC alone is too light a load: on a quiet desktop the card slows down, and
+/// then a 4K picture takes several times as long. An open CUDA context that now and then clears a little memory on the card
+/// raises the clocks, without changing any setting. It takes about 27 watts more while the screen changes, and it helps only
+/// partly: see docs/proofs/host.md. All zero when it isn't there, and then the encoder is only slower.
+@derive(Copy)
+priv struct Waker { context: u64, clear: u64, memory: u64 }
+
+/// How often `nudge` is needed, for how long after the last change, and how many bytes it clears.
+priv const NUDGE_US: u64 = 8000
+priv const AWAKE_US: u64 = 3_000_000
+priv const NUDGE_BYTES: u64 = 65_536
+
+/// `nudge` and `close` must come from the same thread.
+priv fn open_waker() -> Waker needs { remote.win.capture.Win, remote.win.capture.Call, std.Unsafe } {
+    let w = Waker { context: 0, clear: 0, memory: 0 }
+    let at = remote.win.capture.block(16)
+    if at == 0 { return w }
+    defer remote.win.capture.give_back(at)
+    try {
+        remote.win.capture.need(remote.win.capture.Call.c1(remote.win.capture.address(c"nvcuda.dll", c"cuInit")?, 0), .Device)?
+        remote.win.capture.need(remote.win.capture.Call.c2(remote.win.capture.address(c"nvcuda.dll", c"cuDeviceGet")?, at, 0), .Device)?
+        let create = remote.win.capture.address(c"nvcuda.dll", c"cuCtxCreate_v2")?
+        remote.win.capture.need(remote.win.capture.Call.c3(create, at + 8, 0, remote.win.capture.get32(at).to_u64()), .Device)?
+        w.context = remote.win.capture.get64(at + 8)
+        remote.win.capture.need(remote.win.capture.Call.c2(remote.win.capture.address(c"nvcuda.dll", c"cuMemAlloc_v2")?, at, NUDGE_BYTES), .Device)?
+        w.memory = remote.win.capture.get64(at)
+        w.clear = remote.win.capture.address(c"nvcuda.dll", c"cuMemsetD8_v2")?
+        w
+    } catch { remote.win.capture.Fault { .. } => Waker { clear: 0, ..w } }
+}
+priv fn nudge(w: Waker) needs { remote.win.capture.Call } { if w.clear != 0 { let _ = remote.win.capture.Call.c3(w.clear, w.memory, 0, NUDGE_BYTES) } }
+/// Ends the context, and its memory with it.
+priv fn close_waker(w: Waker) needs { remote.win.capture.Win, remote.win.capture.Call } {
+    if w.context == 0 { return }
+    let destroy = remote.win.capture.address(c"nvcuda.dll", c"cuCtxDestroy_v2") catch { remote.win.capture.Fault { .. } => 0u64 }
+    if destroy != 0 { let _ = remote.win.capture.Call.c1(destroy, w.context) }
+}

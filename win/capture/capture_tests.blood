@@ -1,0 +1,70 @@
+/// What can be checked without Windows: the pointer's three forms, the clock's arithmetic and the test card.
+namespace remote.win.capture
+
+priv fn raw(kind: ShapeKind, width: u32, rows: u32, pitch: u32, data: [u8]) -> RawShape {
+    RawShape { kind, width, rows, pitch, hot_x: 1, hot_y: 0, data }
+}
+
+test "a one-bit pointer that inverts nothing becomes plain alpha" {
+    // Two pixels in a row: black, then see-through.
+    let data: Vec<u8> = [0b0100_0000, 0, 0b0000_0000, 0]
+    let .Some(p) = raw(.Monochrome, 2, 2, 2, data).image(7) else { assert false; return }
+    assert p.shape == 7
+    assert p.blend == .Alpha
+    assert p.width == 2 && p.height == 1 && p.hot_x == 1
+    assert p.data == [0, 0, 0, 255, 0, 0, 0, 0]
+}
+
+test "a one-bit pointer that inverts keeps all four meanings" {
+    // Black, white, see-through, inverted.
+    let data: Vec<u8> = [0b0011_0000, 0b0101_0000]
+    let .Some(p) = raw(.Monochrome, 4, 2, 1, data).image(1) else { assert false; return }
+    assert p.blend == .Invert
+    assert p.data == [0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255]
+}
+
+test "a colour pointer loses the gaps between its rows" {
+    let data: Vec<u8> = [1, 2, 3, 4, 9, 9, 9, 9, 5, 6, 7, 8, 9, 9, 9, 9]
+    let .Some(p) = raw(.Color, 1, 2, 8, data).image(1) else { assert false; return }
+    assert p.blend == .Alpha
+    assert p.data == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert p.hot_x == 0
+    let .Some(m) = raw(.MaskedColor, 1, 2, 8, data).image(1) else { assert false; return }
+    assert m.blend == .Invert
+}
+
+test "a large pointer is shrunk to what the wire takes, and every image goes through the wire" {
+    let data: Vec<u8> = Vec.filled(600 * 300 * 4, 200u8)
+    let .Some(p) = RawShape { kind: .Color, width: 600, rows: 300, pitch: 2400, hot_x: 599, hot_y: 299, data }.image(3) else { assert false; return }
+    assert p.width == 200 && p.height == 100
+    assert p.hot_x == 199 && p.hot_y == 99
+    let packet: Vec<u8> = []
+    for i in 0..remote.wire.shape_parts(p.data.len()) {
+        remote.wire.write(mut packet, .Host, remote.wire.Packet { session: 1, number: i + 1, message: .Shape(p.part(i)?) })?
+    }
+}
+
+test "a pointer whose sizes don't fit its bytes is refused" {
+    let data: Vec<u8> = Vec.filled(16, 0u8)
+    assert raw(.Color, 4, 2, 16, data).image(1) is .None
+    assert raw(.Color, 4, 1, 8, data).image(1) is .None
+    assert raw(.Color, 0, 1, 16, data).image(1) is .None
+    assert raw(.Monochrome, 8, 1, 1, data).image(1) is .None
+    assert raw(.Color, 100_000, 1, 400_000, data).image(1) is .None
+}
+
+test "the clock doesn't run over after years" {
+    assert ticks_to_us(10_000_000, 10_000_000) == 1_000_000
+    assert ticks_to_us(15, 10_000_000) == 1
+    // Ten years at 10 MHz.
+    assert ticks_to_us(3_153_600_000_000_000, 10_000_000) == 315_360_000_000_000
+}
+
+test "the test card has its fields and its one-pixel lines" {
+    assert card(64, 64) == (0, 0, 255)
+    assert card(3, 200) == (0, 0, 255)
+    assert card(11, 200) == (0, 255, 0)
+    assert card(4, 200) == (0, 0, 0)
+    assert card(4, 300) == (255, 255, 255)
+    assert card(50, 512 + 3) == (0, 0, 255)
+}

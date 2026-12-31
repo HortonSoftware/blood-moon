@@ -1,5 +1,15 @@
-/// Windows: the desktop as pictures on the graphics card, and the pointer.
+/// Windows: the desktop as pictures on the graphics card, and the pointer. Also the few calls into Windows that both this
+/// package and the encoder need.
 Package {
     name: "remote.win.capture"
     deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "AcquireSRWLockExclusive", "CloseDesktop", "CloseHandle", "CreateEventW", "CreateThread",
+            "CreateWaitableTimerExW", "GetCurrentThread", "GetProcAddress", "GetProcessHeap", "HeapAlloc", "HeapFree",
+            "LoadLibraryExA", "OpenInputDesktop", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+            "ReleaseSRWLockExclusive", "SetEvent", "SetThreadPriority", "SetWaitableTimer", "WaitForMultipleObjects", "WaitForSingleObject", "memcpy",
+        ]
+        windows: Link { libs: ["user32"] }
+    }
 }

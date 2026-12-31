@@ -1,0 +1,257 @@
+/// Measures the Windows host source: proof B of the design. It shows nothing, and its report holds numbers only.
+namespace remote.win.hostproof
+
+extern service Own {
+    fn process() -> u64 = "GetCurrentProcess";
+    fn times(p: u64, mut born: u64, mut died: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes";
+}
+
+/// Processor time so far, in microseconds.
+fn cpu_us() -> u64 needs { Own } {
+    let born: u64 = 0
+    let died: u64 = 0
+    let kernel: u64 = 0
+    let user: u64 = 0
+    let _ = Own.times(Own.process(), mut born, mut died, mut kernel, mut user)
+    (kernel + user) / 10
+}
+
+struct Order {
+    content: remote.win.encode.Content,
+    codec: remote.wire.Codec,
+    seconds: u64,
+    bits: u32,
+    /// Ask for a complete picture this often, in milliseconds. 0 for never.
+    renew_ms: u64,
+    /// The bitrate for the second half, or 0 for the same.
+    later_bits: u32,
+    report: str,
+    /// Where the stream goes, or nothing.
+    video: str,
+}
+
+fn whole(s: str) -> Option<u64> { (try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None }) }
+fn order(args: Vec<str>) -> Option<Order> {
+    if args.len() < 7 || args.len() > 8 { return .None }
+    let numbers: Vec<u64> = []
+    for i in 2..6u64 { numbers.push(whole(args[i])?) }
+    // KIND or KIND@RATE: a rate means test pictures at that pace.
+    let parts = args[0].split("@")
+    let content: remote.win.encode.Content = if parts[0] == "desktop" { .Desktop } else {
+        let picture: remote.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
+        if parts.len() == 2 { .Test { picture, rate: whole(parts[1])?.to_u16() } } else { .Over { picture } }
+    }
+    .Some(Order {
+        content,
+        codec: match args[1] { "h264" => .H264, "420" => .Hevc420, "444" => .Hevc444, _ => return .None },
+        seconds: std.num.clamp(numbers[0], 1, 600),
+        bits: (numbers[1] * 1_000_000).to_u32(),
+        renew_ms: numbers[2],
+        later_bits: (numbers[3] * 1_000_000).to_u32(),
+        report: args[6].clone(),
+        video: if args.len() == 8 { args[7].clone() } else { "" },
+    })
+}
+
+/// Count, median, 95th percentile and worst, of microseconds, in milliseconds.
+fn line(name: str, times: Vec<u64>) -> str {
+    let n = times.len()
+    if n == 0 { return "${name}: none\n" }
+    let t = times.clone()
+    t.sort()
+    "${name}: n=${n} median=${ms(t[n / 2])} p95=${ms(t[(n * 95 - 1) / 100])} p99=${ms(t[(n * 99 - 1) / 100])} worst=${ms(t[n - 1])} ms\n"
+}
+fn ms(us: u64) -> str {
+    let hundredths = (us + 5) / 10
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}${rest}"
+}
+/// `later - earlier`, never below nothing.
+fn gap(later: u64, earlier: u64) -> u64 { if later > earlier { later - earlier } else { 0 } }
+
+/// What is wrong with a part of `f` after its way through the wire, or nothing.
+fn wire_trouble(f: remote.wire.Frame, mut packet: Vec<u8>, mut number: u64) -> str {
+    let count = remote.wire.frame_parts(f.data.len())
+    for i in 0..count {
+        number += 1
+        let trouble = try {
+            let part = f.part(i)?
+            remote.wire.write(mut packet, .Host, remote.wire.Packet { session: 1, number, message: .Video(part) })?
+            let back = remote.wire.parse(packet, .Host)?
+            if back.message is .Video(p) {
+                if p.frame == f.frame && p.base == f.base && p.data == part.data { "" } else { "changed" }
+            } else { "another message" }
+        } catch { e => "${e}" }
+        if trouble.len() > 0 { return trouble }
+    }
+    ""
+}
+
+fn measure(o: Order) -> str needs { remote.seams.HostSource, remote.win.encode.SourceMeter, remote.win.capture.Win, Own, std.sys.Fs } fails { remote.seams.SourceError, std.sys.IoError } {
+    let before_us = remote.win.capture.now_us()
+    remote.seams.HostSource.start(remote.seams.Wanted {
+        codecs: remote.wire.CodecSet.new().with(o.codec), largest: remote.picture.Size { width: 8192, height: 8192 }, bits_per_second: o.bits,
+    })?
+    let begin_us = remote.win.capture.now_us()
+    let end_us = begin_us + o.seconds * 1_000_000
+    let half_us = begin_us + o.seconds * 500_000
+    let cpu_before = cpu_us()
+    let film: Vec<u8> = []
+    // The card takes up to three seconds to reach its working speed, so the first ones are counted apart.
+    let settled_us = begin_us + 3_000_000
+    let early: Vec<u64> = []
+    let total: Vec<u64> = []
+    let wait: Vec<u64> = []
+    let queue: Vec<u64> = []
+    let submit: Vec<u64> = []
+    let card: Vec<u64> = []
+    let handed: Vec<u64> = []
+    let again: Vec<u64> = []
+    let complete: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let complete_sizes: Vec<u64> = []
+    let per_second: Vec<u64> = Vec.filled(o.seconds + 1, 0u64)
+    let first_half: u64 = 0
+    let second_half: u64 = 0
+    let qp: u64 = 0
+    let facts = ""
+    let streams: u64 = 0
+    let shapes: u64 = 0
+    let places: u64 = 0
+    let statuses: u64 = 0
+    let frames: u64 = 0
+    let last: u32 = 0
+    let last_encoded_us: u64 = 0
+    let overlapped: u64 = 0
+    let wrong: u64 = 0
+    let last_trouble = ""
+    let packet: Vec<u8> = []
+    let number: u64 = 0
+    let asked: u64 = 0
+    let answered: u64 = 0
+    let open_ask: u32 = 0
+    let renew_us = begin_us + o.renew_ms * 1000
+    let last_qp: u32 = 0
+    let complete_qp: u32 = 0
+    let slowed = false
+    while remote.win.capture.now_us() < end_us {
+        let now = remote.win.capture.now_us()
+        if o.renew_ms != 0 && now >= renew_us && last > 3 && open_ask == 0 {
+            renew_us = now + o.renew_ms * 1000
+            asked += 1
+            open_ask = last
+            remote.seams.HostSource.build_on(last - 3)
+        }
+        if o.later_bits != 0 && now >= half_us && !slowed {
+            slowed = true
+            remote.seams.HostSource.set_bitrate(o.later_bits)
+        }
+        let event = remote.seams.HostSource.next(100_000)?
+        match move event {
+            .None => ()
+            .Some(.Stream(s)) => {
+                streams += 1
+                facts = "${s}"
+            }
+            .Some(.Shape(_)) => shapes += 1
+            .Some(.Pointer(_)) => places += 1
+            .Some(.Status(_)) => statuses += 1
+            .Some(.Frame(f)) => {
+                let got_us = remote.win.capture.now_us()
+                let t = remote.win.encode.SourceMeter.times()
+                frames += 1
+                // In order, without a gap, and each on the one before or on nothing.
+                if f.frame != last + 1 || (f.base != 0 && f.base != last) { wrong += 1 }
+                let trouble = wire_trouble(f, mut packet, mut number)
+                if trouble.len() > 0 {
+                    wrong += 1
+                    last_trouble = trouble
+                }
+                last = f.frame
+                if t.captured_us < last_encoded_us { overlapped += 1 }
+                last_encoded_us = t.encoded_us
+                let all = gap(t.encoded_us, t.shown_us)
+                if f.base == 0 {
+                    complete.push(all)
+                    complete_sizes.push(f.data.len())
+                    if open_ask != 0 {
+                        open_ask = 0
+                        answered += 1
+                    }
+                } else if got_us < settled_us { early.push(all) } else {
+                    sizes.push(f.data.len())
+                    if t.repeated == 0 {
+                        total.push(all)
+                        wait.push(gap(t.captured_us, t.shown_us))
+                        queue.push(gap(t.taken_us, t.captured_us))
+                        submit.push(gap(t.submitted_us, t.taken_us))
+                        card.push(gap(t.encoded_us, t.submitted_us))
+                    } else { again.push(all) }
+                }
+                handed.push(gap(got_us, t.encoded_us))
+                per_second[std.num.min(gap(got_us, begin_us) / 1_000_000, o.seconds)] += 1
+                qp += t.qp.to_u64()
+                last_qp = t.qp
+                if f.base == 0 { complete_qp = std.num.max(complete_qp, t.qp) }
+                if got_us < half_us { first_half += f.data.len() } else { second_half += f.data.len() }
+                if o.video.len() > 0 && film.len() < 400_000_000 { film.push_bytes(f.data) }
+            }
+        }
+    }
+    let wall = remote.win.capture.now_us() - begin_us
+    let used = cpu_us() - cpu_before
+    let counts = remote.win.encode.SourceMeter.counts()
+    let fault = remote.win.encode.SourceMeter.fault()
+    remote.seams.HostSource.stop()
+    if o.video.len() > 0 { std.sys.Fs.write(o.video, film)? }
+    per_second.sort()
+    let out = "${facts}\nopened in ${ms(begin_us - before_us)} ms, times opened ${counts.opened}, last fault ${fault}\n"
+    out.push("frames ${frames} in ${ms(wall)} ms = ${frames * 100_000_000 / wall} hundredths a second; new ${total.len()}, repeated ${again.len()}, complete ${complete.len()}\n")
+    out.push("frames in each whole second, slowest first: ${std.text.join([std.text.show(x) for x in per_second], " ")}\n")
+    out.push("captured ${counts.captured}, replaced before encoding ${counts.replaced}, joined by Windows ${counts.joined}\n")
+    out.push("captured while the one before was still encoding: ${overlapped}\n")
+    out.push(line("first 3 seconds, shown -> encoded", early))
+    out.push(line("new picture, shown -> encoded", total))
+    out.push(line("  shown -> in our texture", wait))
+    out.push(line("  waited for the encoder", queue))
+    out.push(line("  handed to NVENC", submit))
+    out.push(line("  NVENC until bytes in memory", card))
+    out.push(line("complete picture, shown -> encoded", complete))
+    out.push(line("repeated picture, start -> encoded", again))
+    out.push(line("encoded -> given to the caller", handed))
+    out.push(bytes("bytes in a frame", sizes))
+    out.push(bytes("bytes in a complete frame", complete_sizes))
+    out.push("bits a second: first half ${first_half * 16 / o.seconds}, second half ${second_half * 16 / o.seconds}\n")
+    out.push("average quantizer ${qp / std.num.max(frames, 1)}, last ${last_qp}, coarsest of a complete frame ${complete_qp}\n")
+    out.push("complete pictures asked for ${asked}, given ${answered}\n")
+    out.push("frames against the contract: ${wrong} ${last_trouble}, packets tried ${number}\n")
+    out.push("events: stream ${streams}, status ${statuses}, pointer image ${shapes}, pointer place ${places}\n")
+    out.push("processor ${used * 1000 / wall} per mille of one core\n")
+    out
+}
+
+fn bytes(name: str, sizes: Vec<u64>) -> str {
+    if sizes.len() == 0 { return "${name}: none\n" }
+    let s = sizes.clone()
+    s.sort()
+    "${name}: median=${s[s.len() / 2]} most=${s[s.len() - 1]}\n"
+}
+
+/// hostproof CONTENT CODEC SECONDS MBIT RENEW_MS LATER_MBIT REPORT [VIDEO]
+/// CONTENT: desktop, or shuffle, scroll, card in place of what the desktop shows, or shuffle@60 and so on at a fixed pace.
+/// CODEC: h264, 420, 444.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } {
+        let args = std.os.args()
+        let .Some(o) = order(args) else { return 2 }
+        let text = provide { remote.win.capture.Win, remote.win.capture.Call, remote.win.encode.Entries, Own, remote.win.encode.WinSource(o.content) } {
+            try { measure(o)? } catch {
+                std.sys.IoError { .. } => "FAILED: could not write the video\n"
+                e => "FAILED: ${e} ${remote.win.encode.SourceMeter.fault()}\n"
+            }
+        }
+        let bad = text.starts_with("FAILED")
+        try { std.sys.write_text(o.report, text)? } catch { std.sys.IoError { .. } => { return 3 } }
+        if bad { 1 } else { 0 }
+    }
+}

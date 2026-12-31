@@ -1,0 +1,15 @@
+/// Measures the Windows host source: proof B of the design. A tool for development, never shipped.
+Package {
+    name: "remote.win.hostproof"
+    entry: "remote.win.hostproof.main"
+    deps: [
+        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" },
+        Dep { name: "remote.win.capture", allow_ffi: true },
+        Dep { name: "remote.win.encode", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["GetCurrentProcess", "GetProcessTimes"]
+        // No console window.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}
