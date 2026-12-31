@@ -61,18 +61,18 @@ fn person() -> Option<str> needs { bloodmoon.win.capture.Win, bloodmoon.win.capt
 }
 
 /// Windows' UTF-16 as text. A name with half a character is no name.
-priv fn name_of(units: [u16]) -> Option<str> {
+fn name_of(units: [u16]) -> Option<str> {
     if units.is_empty() { return .None }
     let .Ok(s) = try std.utf16.utf16_to_utf8_strict(units) else { return .None }
     .Some(s)
 }
 
 /// Text for Windows in a block that stays where it is.
-priv struct Texts { priv at: u64, priv used: u64 }
+struct Texts { priv at: u64, priv used: u64 }
 priv const TEXTS_LEN: u64 = 16_384
-priv fn new_texts() -> Texts needs { bloodmoon.win.capture.Win } { Texts { at: bloodmoon.win.capture.block(TEXTS_LEN), used: 0 } }
+fn new_texts() -> Texts needs { bloodmoon.win.capture.Win } { Texts { at: bloodmoon.win.capture.block(TEXTS_LEN), used: 0 } }
 /// 0, which means "none" to Windows, when it is empty or there is no room.
-priv fn Texts.put(mut t: Texts, s: str) -> u64 needs { std.Unsafe } {
+pub fn Texts.put(mut t: Texts, s: str) -> u64 needs { std.Unsafe } {
     let units = std.sys.utf8_to_utf16_nul(s)
     if s.is_empty() || t.at == 0 || t.used + units.len() * 2 > TEXTS_LEN { return 0 }
     let at = t.at + t.used

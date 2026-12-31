@@ -1,19 +1,30 @@
-/// Windows: the host as it is installed. One program in two roles: the supervisor, which a person starts, and the worker,
-/// which the supervisor starts.
+/// Windows: the host as it is installed. One program in four roles: the service, the process that hears the network, the one that sees the
+/// screen, and the icon next to the clock.
 Package {
     name: "bloodmoon.win.host"
     entry: "bloodmoon.win.host.main"
     deps: [
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
-        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.sim" },
+        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.inner" },
         Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
         Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
         Dep { name: "bloodmoon.win.encode", allow_ffi: true }, Dep { name: "bloodmoon.win.input", allow_ffi: true },
         Dep { name: "bloodmoon.win.tray", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["timeBeginPeriod", "GetCurrentProcess", "OpenProcessToken", "GetTokenInformation"]
+        symbols: [
+            "bloodmoon_service", "bloodmoon_service_control", "bloodmoon_service_screen", "bloodmoon_service_icon", "bloodmoon_net_far",
+            "StartServiceCtrlDispatcherW", "RegisterServiceCtrlHandlerExW", "SetServiceStatus", "OpenProcessToken", "DuplicateTokenEx",
+            "SetTokenInformation", "GetTokenInformation", "CreateProcessAsUserW", "LogonUserW", "AdjustTokenPrivileges", "ConvertStringSidToSidA",
+            "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList", "ResumeThread",
+            "WTSGetActiveConsoleSessionId", "ProcessIdToSessionId", "GetCurrentProcess", "GetCurrentProcessId", "OpenProcess", "TerminateProcess",
+            "GetExitCodeProcess", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject", "CreateFileW", "CreateNamedPipeW",
+            "ConnectNamedPipe", "DisconnectNamedPipe", "GetNamedPipeClientProcessId", "GetNamedPipeServerProcessId", "CreatePipe", "ReadFile",
+            "WriteFile", "GetOverlappedResult", "CancelIoEx", "DuplicateHandle", "SetHandleInformation", "CreateFileMappingW", "OpenFileMappingW",
+            "MapViewOfFile", "UnmapViewOfFile", "ConvertStringSecurityDescriptorToSecurityDescriptorA", "LocalFree", "ResetEvent", "GetLastError",
+            "SetThreadExecutionState", "SetErrorMode", "WerSetFlags", "timeBeginPeriod",
+        ]
         // No console window.
-        windows: Link { libs: ["winmm", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        windows: Link { libs: ["winmm", "advapi32", "wtsapi32", "user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

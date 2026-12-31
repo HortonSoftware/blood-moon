@@ -157,3 +157,6 @@ priv fn along(spot: u16, screen_from: i32, screen_len: u32, desk_from: i32, desk
     let middle = (pixel * 2 + 1) * 32_768 / desk_len.to_i64()
     std.num.clamp(middle, 0, 65_535).to_i32()
 }
+
+/// A movement of nothing. It turns on a display that has gone off.
+pub const STILL: Stroke = .Mouse { x: 0, y: 0, data: 0, flags: MOVE }

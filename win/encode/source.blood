@@ -53,12 +53,16 @@ priv struct Caller { thread: u64, times: FrameTimes }
 
 /// Captures the first screen and encodes it with NVENC, on two threads made by Windows. When the screen goes away, it says
 /// so and comes back by itself. Only one may run in a process.
-pub layer WinSource(content: Content): bloodmoon.seams.HostSource, SourceMeter, SourceBell needs { Native, std.Unsafe } {
+///
+/// `guard` is the address of a `bloodmoon.win.capture.Guard`, or 0. With one, it follows the screen from desktop to desktop, shows only what
+/// may be shown, says `Showing`, `LockScreen` or `Locked` after each `Stream` and whenever that changes, and never fails because there is
+/// no screen: it goes on trying. `start` then returns at once, and `next` says what is wrong.
+pub layer WinSource(content: Content, guard: u64): bloodmoon.seams.HostSource, SourceMeter, SourceBell needs { Native, std.Unsafe } {
     let room: u64 = open_room()
     defer close_room(room)
     let caller: std.sync.Shared<std.sync.Mutex<Caller>> = std.sync.Shared.new_mutex<Caller>(Caller { thread: 0, times: no_times() })
     defer end(room, caller)
-    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { begin(room, caller, wanted, content)? }
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { begin(room, caller, wanted, content, guard)? }
     fn next(wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } { next_event(room, caller, wait_us)? }
     fn build_on(last_good: u32) {
         let r = read_room(room)
@@ -100,7 +104,7 @@ priv fn end(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>) needs { bl
     r.empty()
 }
 
-priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: bloodmoon.seams.Wanted, content: Content)
+priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: bloodmoon.seams.Wanted, content: Content, guard: u64)
     needs { Native, std.Unsafe } fails { bloodmoon.seams.SourceError } {
     if at == 0 { fail .System { code: 0 } }
     end(at, caller)
@@ -125,11 +129,15 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
         d.step = .None
         d.code = 0
         d.status = 0
-        d.status_now = 0
+        // Without a guard the caller takes it for shown until it hears otherwise.
+        d.status_now = if guard == 0 { 1 } else { 0 }
+        d.guard = guard
+        d.sight = 0
     }
     let thread = start_thread(Entries.capture(), at)
     if thread == 0 { fail .System { code: 0 } }
     std.sync.Shared.with_mutex<Caller, ()>(caller, { mut c => c.thread = thread })
+    if guard != 0 { return }
     // It is ready when the encoder has opened, or says what is wrong.
     loop {
         let (state, step, code) = r.with<(u32, bloodmoon.win.capture.Step, i64)>() { mut d => (d.state, d.step, d.code) }
@@ -146,7 +154,7 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
 priv fn source_error(f: bloodmoon.win.capture.Fault) -> bloodmoon.seams.SourceError {
     if f.is_no_screen() { return .NoScreen }
     match f.step {
-        .Library | .NotNvidia | .NvencVersion | .NvencSession => .NoEncoder
+        .Library | .NvencVersion | .NvencSession => .NoEncoder
         .NvencStart | .TooLarge => .NoCodec
         _ => .System { code: f.code }
     }

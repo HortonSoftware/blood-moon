@@ -11,17 +11,35 @@ pub enum Step {
     CopySelf { to: str },
     /// In the place of another file if there is one. Windows may keep that busy for a moment.
     Move { from: str, to: str },
+    /// The same, or nothing when `from` isn't there.
+    MoveIfThere { from: str, to: str },
     /// A line in the Start menu that runs `target` with `args`.
     Shortcut { path: str, target: str, args: str },
-    Write { path: str, text: str },
+    /// Writes a task for Windows, in the letters that it wants.
+    WriteTask { path: str, text: str },
+    /// Takes the blocked devices and the on/off choice of a version up to 0.2.0 from the person's folder into ours. Nothing when ours has a
+    /// `person` already, because then that has happened. Fails when a list is there that can't be read: a lost device may be on it.
+    TakeOver { from: str, kept: str },
+    /// Notes whose computer it is.
+    NotePerson { who: str, kept: str },
     /// Deletes one file. One that isn't there is fine.
     Remove(str),
-    /// Deletes a folder if nothing is left in it.
-    RemoveFolder(str),
+    /// The list of blocked devices, only when nobody is on it.
+    RemoveEmptyList(str),
+    /// Deletes a folder if nothing is left in it. With `may_stay` it is fine when something is.
+    RemoveFolder { path: str, may_stay: bool },
     /// Runs a program of Windows' own. With `may_fail` its answer doesn't count, because there may be nothing to remove.
     Run { program: str, args: Vec<str>, may_fail: bool },
-    /// Tells a running host to stop, and waits until it has.
+    /// Tells a running icon, or a host up to 0.2.0, to stop, and waits until it has.
     StopHost,
+    /// Makes Windows' service or changes the one that is there.
+    MakeService { program: str },
+    StartService,
+    /// Waits until it has stopped. Fine when there is none.
+    StopService,
+    RemoveService,
+    /// Waits until the service, and what it starts, answer.
+    WaitForHost,
 }
 
 pub struct Places {
@@ -31,14 +49,27 @@ pub struct Places {
     pub system: str,
     /// Whose screen it is, as COMPUTER\NAME.
     pub person: str,
+    /// That person's own folder of ours, where versions up to 0.2.0 kept everything.
+    pub data: str,
     /// The part of the Start menu that everybody on this computer sees.
     pub menu: str,
     /// What Windows lists as our size.
     pub kilobytes: u64,
 }
 
-/// The name of the firewall rule and of the task.
-pub fn rule_name() -> str { bloodmoon.win.door.task_name() }
+/// What is installed already.
+@derive(Copy, Eq, Show)
+pub struct Before {
+    /// Our program is in its folder.
+    pub files: bool,
+    /// Windows has our service.
+    pub service: bool,
+    /// Our folder says whose computer it is.
+    pub person: bool,
+}
+
+/// The name of the firewall rule. Up to 0.2.0 also of the task that started the host.
+pub fn rule_name() -> str { bloodmoon.win.door.rule_name() }
 pub const LICENSE_FILE: str = "LICENSE.txt"
 /// The notices of others' code have to go along.
 pub const NOTICES_FILE: str = "THIRD-PARTY-NOTICES.md"
@@ -46,39 +77,60 @@ pub const NOTICES_FILE: str = "THIRD-PARTY-NOTICES.md"
 pub const LOG_FILE: str = "setup.log"
 /// Until the old ones may go.
 priv const NEW: str = ".new"
+/// Until the new ones have shown that they work.
+priv const OLD: str = ".old"
 /// Where Windows keeps its list of installed apps.
 pub fn list_entry() -> str { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${bloodmoon.product.SLUG}" }
 
 /// Tailscale's IPv4 addresses. The host listens at one of them only; the rule says it once more.
 pub const TAILSCALE_RANGE: str = "100.64.0.0/10"
 
-/// In this order, so that a running host stands still only for a moment, the port is never open for a program that isn't ours,
-/// and nothing starts before it is all there. Doing it again over an older or the same version is fine.
+priv fn programs() -> Vec<str> { [bloodmoon.win.door.host_file(), bloodmoon.win.door.setup_file(), LICENSE_FILE.clone(), NOTICES_FILE.clone()] }
+
+/// Up to the moment when the new version answers. In this order, so that a running host stands still only for a moment, nothing is stopped
+/// before all is there and the old list was read, and the port is never open for a program that isn't ours. When one of them fails,
+/// `go_back_steps` undoes them. Doing it again over an older or the same version is fine.
 pub fn install_steps(p: Places) -> Vec<Step> {
     let host = "${p.to}\\${bloodmoon.win.door.host_file()}"
-    let setup = "${p.to}\\${bloodmoon.win.door.setup_file()}"
+    let kept = bloodmoon.win.door.kept_folder(p.to)
     let steps: Vec<Step> = [
         .MakeFolder(p.to.clone())
+        .MakeFolder(kept.clone())
         .Unpack { what: .Host, to: "${host}${NEW}" }
-        .CopySelf { to: "${setup}${NEW}" }
-        .Unpack { what: .License, to: "${p.to}\\${LICENSE_FILE}" }
-        .Unpack { what: .Notices, to: "${p.to}\\${NOTICES_FILE}" }
-        // Or it would start the old one again after a minute.
+        .CopySelf { to: "${p.to}\\${bloodmoon.win.door.setup_file()}${NEW}" }
+        .Unpack { what: .License, to: "${p.to}\\${LICENSE_FILE}${NEW}" }
+        .Unpack { what: .Notices, to: "${p.to}\\${NOTICES_FILE}${NEW}" }
+        .TakeOver { from: p.data.clone(), kept: kept.clone() }
+        // Or they would start again after a minute.
         tasks(p, ["/change", "/tn", rule_name(), "/disable"], true)
+        tasks(p, ["/change", "/tn", bloodmoon.win.door.icon_task(), "/disable"], true)
         .StopHost
-        .Move { from: "${host}${NEW}", to: host.clone() }
-        .Move { from: "${setup}${NEW}", to: setup.clone() }
-        remove_rule(p)
-        .Run { program: "${p.system}\\netsh.exe", may_fail: false, args: [
-            "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${host}",
-            "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
-            "edge=no", "enable=yes",
-        ] }
+        .StopService
     ]
+    for f in programs() { steps.push(.MoveIfThere { from: "${p.to}\\${f}", to: "${p.to}\\${f}${OLD}" }) }
+    for f in programs() { steps.push(.Move { from: "${p.to}\\${f}${NEW}", to: "${p.to}\\${f}" }) }
+    steps.push(remove_rule(p))
+    steps.push(.Run { program: "${p.system}\\netsh.exe", may_fail: false, args: [
+        "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${host}",
+        "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
+        "edge=no", "enable=yes",
+    ] })
+    steps.push(.NotePerson { who: p.person.clone(), kept: kept.clone() })
+    steps.push(.MakeService { program: host.clone() })
+    steps.push(.StartService)
     let task = "${p.to}\\task.xml"
-    steps.push(.Write { path: task.clone(), text: task_text(p) })
-    steps.push(tasks(p, ["/create", "/tn", rule_name(), "/xml", task.clone(), "/f"], false))
+    steps.push(.WriteTask { path: task.clone(), text: task_text(p) })
+    steps.push(tasks(p, ["/create", "/tn", bloodmoon.win.door.icon_task(), "/xml", task.clone(), "/f"], false))
     steps.push(.Remove(task.clone()))
+    steps.push(.WaitForHost)
+    steps
+}
+
+/// After that. The new version works, so none of these brings the old one back.
+pub fn finish_steps(p: Places) -> Vec<Step> {
+    let host = "${p.to}\\${bloodmoon.win.door.host_file()}"
+    let setup = "${p.to}\\${bloodmoon.win.door.setup_file()}"
+    let steps: Vec<Step> = [tasks(p, ["/delete", "/tn", rule_name(), "/f"], true)]
     for (name, value) in [
         ("DisplayName", bloodmoon.product.NAME.clone()), ("DisplayVersion", bloodmoon.product.VERSION.clone()), ("Publisher", bloodmoon.product.MAKER.clone()),
         ("DisplayIcon", host.clone()), ("InstallLocation", p.to.clone()), ("UninstallString", "\"${setup}\" remove"),
@@ -87,30 +139,65 @@ pub fn install_steps(p: Places) -> Vec<Step> {
     steps.push(note(p, "EstimatedSize", "REG_DWORD", "${p.kilobytes}"))
     for name in ["NoModify", "NoRepair"] { steps.push(note(p, name, "REG_DWORD", "1")) }
     steps.push(.Shortcut { path: shortcut(p), target: host.clone(), args: "open" })
+    for f in programs() { steps.push(.Remove("${p.to}\\${f}${OLD}")) }
     // Fails when the person isn't signed in now. Then it starts as soon as they are.
-    steps.push(tasks(p, ["/run", "/tn", rule_name()], true))
+    steps.push(tasks(p, ["/run", "/tn", bloodmoon.win.door.icon_task()], true))
     steps
 }
 
-/// After an installation that failed: the version from before, if there is one, goes on.
-pub fn go_back_steps(p: Places) -> Vec<Step> {
-    [tasks(p, ["/change", "/tn", rule_name(), "/enable"], true), tasks(p, ["/run", "/tn", rule_name()], true)]
+/// After an installation that failed: the version from before goes on, or nothing is left when there was none.
+pub fn go_back_steps(p: Places, b: Before) -> Vec<Step> {
+    if !b.files { return remove_steps(p) }
+    let kept = bloodmoon.win.door.kept_folder(p.to)
+    let steps: Vec<Step> = [.StopHost, .StopService]
+    for f in programs() {
+        steps.push(.MoveIfThere { from: "${p.to}\\${f}${OLD}", to: "${p.to}\\${f}" })
+        steps.push(.Remove("${p.to}\\${f}${NEW}"))
+    }
+    steps.push(.Remove("${p.to}\\task.xml"))
+    let task = if b.service { bloodmoon.win.door.icon_task() } else { rule_name() }
+    if b.service {
+        steps.push(.MakeService { program: "${p.to}\\${bloodmoon.win.door.host_file()}" })
+        steps.push(.StartService)
+    } else {
+        steps.push(.RemoveService)
+        steps.push(tasks(p, ["/delete", "/tn", bloodmoon.win.door.icon_task(), "/f"], true))
+    }
+    // The next try takes the choice and the list over again, because they may change until then.
+    if !b.person { for f in ["person", "off"] { steps.push(.Remove("${kept}\\${f}")) } }
+    steps.push(tasks(p, ["/change", "/tn", task.clone(), "/enable"], true))
+    steps.push(tasks(p, ["/run", "/tn", task], true))
+    steps
 }
 
-/// The list of blocked devices and the log stay, so that installing again doesn't let a lost phone in.
+/// All goes, except the list when a device is on it: installing again must not let a lost phone in.
 pub fn remove_steps(p: Places) -> Vec<Step> {
+    let kept = bloodmoon.win.door.kept_folder(p.to)
     let steps: Vec<Step> = [
-        // First the task, or it would start the host again.
+        // First the tasks, or they would start the icon or the old host again.
+        tasks(p, ["/delete", "/tn", bloodmoon.win.door.icon_task(), "/f"], true)
         tasks(p, ["/delete", "/tn", rule_name(), "/f"], true)
         .StopHost
+        .RemoveService
         remove_rule(p)
         .Remove(shortcut(p))
         .Run { program: "${p.system}\\reg.exe", args: ["delete", list_entry(), "/f"], may_fail: true }
     ]
-    for f in [
-        bloodmoon.win.door.host_file(), "${bloodmoon.win.door.host_file()}${NEW}", bloodmoon.win.door.setup_file(), "${bloodmoon.win.door.setup_file()}${NEW}", LICENSE_FILE.clone(), NOTICES_FILE.clone(), "task.xml", LOG_FILE.clone(),
-    ] { steps.push(.Remove("${p.to}\\${f}")) }
-    steps.push(.RemoveFolder(p.to.clone()))
+    for f in programs() { for end in [NEW, OLD, ""] { steps.push(.Remove("${p.to}\\${f}${end}")) } }
+    for f in ["task.xml", LOG_FILE.clone()] { steps.push(.Remove("${p.to}\\${f}")) }
+    for f in ["person", "off", "host.log", "host.log.old"] { steps.push(.Remove("${kept}\\${f}")) }
+    steps.push(.RemoveEmptyList(bloodmoon.win.door.blocks_file(kept)))
+    steps.push(.RemoveFolder { path: kept, may_stay: true })
+    steps.push(.RemoveFolder { path: p.to.clone(), may_stay: true })
+    steps
+}
+
+/// What the icon, and versions up to 0.2.0, left in the person's folder. The person's own part of setup does this, because an administrator's
+/// program shouldn't delete where others can put things in its way.
+pub fn forget_steps(data: str) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    for f in ["blocked.txt", "off", "quit", "host.log", "host.log.old"] { steps.push(.Remove("${data}\\${f}")) }
+    steps.push(.RemoveFolder { path: data.clone(), may_stay: true })
     steps
 }
 
@@ -125,9 +212,9 @@ priv fn remove_rule(p: Places) -> Step {
 
 priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
-/// The task: it starts the host when the person signs in, with the person's ordinary rights and in their session, because
-/// only there is a screen. It also looks every minute whether the host is there, which brings it back when it crashed: Windows'
-/// own "restart on failure" doesn't count a crash as one. Without a time limit, which would otherwise be three days.
+/// The task: it starts the icon when the person signs in, with the person's ordinary rights and in their session. It also looks every minute
+/// whether the icon is there, which brings it back when it crashed: Windows' own "restart on failure" doesn't count a crash as one.
+/// Without a time limit, which would otherwise be three days.
 pub fn task_text(p: Places) -> str {
     let who = escaped(p.person)
     let program = escaped("${p.to}\\${bloodmoon.win.door.host_file()}")
@@ -148,7 +235,7 @@ pub fn task_text(p: Places) -> str {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>4</Priority>
   </Settings>
-  <Actions Context="Person"><Exec><Command>@PROGRAM@</Command><WorkingDirectory>@FOLDER@</WorkingDirectory></Exec></Actions>
+  <Actions Context="Person"><Exec><Command>@PROGRAM@</Command><Arguments>icon</Arguments><WorkingDirectory>@FOLDER@</WorkingDirectory></Exec></Actions>
 </Task>
 "#.replace("@WHO@", who).replace("@PROGRAM@", program).replace("@FOLDER@", folder)
 }
@@ -160,11 +247,20 @@ pub fn describe(s: Step) -> str {
         .Unpack { what, to } => "write ${to}"
         .CopySelf { to } => "copy this program to ${to}"
         .Move { from, to } => "put ${from} in the place of ${to}"
+        .MoveIfThere { from, to } => "move ${from}, if it is there, to ${to}"
         .Shortcut { path, target, args } => "make ${path} for ${target} ${args}"
-        .Write { path, .. } => "write ${path}"
+        .WriteTask { path, .. } => "write ${path}"
+        .TakeOver { from, kept } => "take over what is blocked, and whether it is off, from ${from} to ${kept}"
+        .NotePerson { who, kept } => "note in ${kept} that this is ${who}'s computer"
         .Remove(p) => "delete ${p}"
-        .RemoveFolder(p) => "delete the folder ${p} if it is empty"
+        .RemoveEmptyList(p) => "delete ${p} if nobody is blocked"
+        .RemoveFolder { path, .. } => "delete the folder ${path} if it is empty"
         .Run { program, args, .. } => "run ${program} ${std.text.join(args, " ")}"
-        .StopHost => "tell a running host to stop"
+        .StopHost => "tell a running icon or an older host to stop"
+        .MakeService { program } => "make the service for ${program}"
+        .StartService => "start the service"
+        .StopService => "stop the service"
+        .RemoveService => "stop and remove the service"
+        .WaitForHost => "wait until the host answers"
     }
 }

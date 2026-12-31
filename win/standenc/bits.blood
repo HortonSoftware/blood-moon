@@ -1,0 +1,106 @@
+/// H.264 of the plainest kind: each block of 16x16 is either as it was in the picture before, or its samples as they are. The numbers of the
+/// sections are those of ITU-T H.264. The bytes go to an address, because a picture can be large.
+namespace bloodmoon.win.standenc
+
+/// Where the next bit goes. `zeros` counts the zero bytes before it: after two of them some bytes need a 3 in front (7.4.1).
+@derive(Copy)
+struct Bits { at: u64, len: u64, now: u32, count: u32, zeros: u32 }
+
+fn put8(at: u64, v: u8) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(at).write(v) }
+
+fn new_bits(at: u64) -> Bits { Bits { at, len: 0, now: 0, count: 0, zeros: 0 } }
+fn whole_byte(mut b: Bits, v: u8) needs { std.Unsafe } {
+    if b.zeros >= 2 && v <= 3 {
+        put8(b.at + b.len, 3)
+        b.len += 1
+        b.zeros = 0
+    }
+    put8(b.at + b.len, v)
+    b.len += 1
+    b.zeros = if v == 0 { b.zeros + 1 } else { 0u32 }
+}
+fn bit(mut b: Bits, v: u32) needs { std.Unsafe } {
+    b.now = (b.now << 1) | (v & 1)
+    b.count += 1
+    if b.count == 8 {
+        whole_byte(mut b, b.now.to_u8())
+        b.now = 0
+        b.count = 0
+    }
+}
+fn bits(mut b: Bits, v: u32, n: u32) needs { std.Unsafe } { for i in 0..n { bit(mut b, v >> (n - 1 - i).to_u8()) } }
+/// 9.1: as many zeros as there are digits after the first, then the number plus one.
+fn ue(mut b: Bits, v: u32) needs { std.Unsafe } {
+    let digits: u32 = 0
+    while (v + 1) >> (digits + 1).to_u8() != 0 { digits += 1 }
+    bits(mut b, 0, digits)
+    bits(mut b, v + 1, digits + 1)
+}
+fn align(mut b: Bits) needs { std.Unsafe } { while b.count != 0 { bit(mut b, 0) } }
+/// 7.3.2.11: a one, then zeros up to the byte's end.
+fn finish(mut b: Bits) needs { std.Unsafe } { bit(mut b, 1); align(mut b) }
+/// Four bytes in front of each unit, and its first byte. None of them is changed.
+fn begin(mut b: Bits, kind: u8) needs { std.Unsafe } {
+    for v in [0u8, 0, 0, 1, kind] { put8(b.at + b.len, v); b.len += 1 }
+    b.zeros = 0
+}
+
+/// 7.3.2.1 and 7.3.2.2: Baseline, one picture to build on, no order of its own, and the filter between blocks can be turned off.
+fn headers(mut b: Bits, width: u32, height: u32) needs { std.Unsafe } {
+    let (across, down) = ((width + 15) / 16, (height + 15) / 16)
+    begin(mut b, 0x67)
+    // Profile 66, no rules of a smaller one, level 5.1.
+    for v in [66u32, 0, 51] { bits(mut b, v, 8) }
+    ue(mut b, 0)
+    // Sixteen bits for a picture's number, and the order is the order of decoding.
+    ue(mut b, 12)
+    ue(mut b, 2)
+    ue(mut b, 1)
+    bit(mut b, 0)
+    ue(mut b, across - 1)
+    ue(mut b, down - 1)
+    bit(mut b, 1)
+    bit(mut b, 1)
+    let (right, bottom) = ((across * 16 - width) / 2, (down * 16 - height) / 2)
+    if right == 0 && bottom == 0 { bit(mut b, 0) } else {
+        bit(mut b, 1)
+        for v in [0u32, right, 0, bottom] { ue(mut b, v) }
+    }
+    bit(mut b, 0)
+    finish(mut b)
+    begin(mut b, 0x68)
+    ue(mut b, 0)
+    ue(mut b, 0)
+    bits(mut b, 0, 2)
+    // One group, one picture in each list, no weights, then three times "no difference" for the quantizer.
+    for v in [0u32, 0, 0] { ue(mut b, v) }
+    bits(mut b, 0, 3)
+    for v in [0u32, 0, 0] { ue(mut b, v) }
+    // The filter's switch is there, prediction isn't restricted, and no picture is sent twice.
+    bits(mut b, 4, 3)
+    finish(mut b)
+}
+
+/// 7.3.3. `number` is 0 for a complete picture.
+fn slice(mut b: Bits, number: u32, again: u32) needs { std.Unsafe } {
+    let complete = number == 0
+    begin(mut b, if complete { 0x65 } else { 0x61 })
+    ue(mut b, 0)
+    ue(mut b, if complete { 7 } else { 5 })
+    ue(mut b, 0)
+    bits(mut b, number & 0xFFFF, 16)
+    // A complete picture has another name than the one before it. A change says that it has one picture in its list, in the usual order.
+    if complete { ue(mut b, again & 1); bits(mut b, 0, 2) } else { bits(mut b, 0, 2); bit(mut b, 0) }
+    ue(mut b, 0)
+    ue(mut b, 1)
+}
+
+/// 7.3.5: a block with its samples as they are, 256 of light and twice 64 of colour. They lie at `from`, and none is under 16.
+fn plain_block(mut b: Bits, complete: bool, skipped: u32, from: u64) needs { std.Unsafe } {
+    if !complete { ue(mut b, skipped) }
+    ue(mut b, if complete { 25 } else { 30 })
+    align(mut b)
+    for i in 0..384u64 { put8(b.at + b.len + i, std.ffi.MutPtr.from_raw<u8>(from + i).read()) }
+    b.len += 384
+    b.zeros = 0
+}

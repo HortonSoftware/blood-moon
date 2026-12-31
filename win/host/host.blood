@@ -1,113 +1,48 @@
-/// host [look | pattern]
-/// host open
+/// The host as it is installed: one program in four roles. docs/LOCKSCREEN.md says why.
 ///
-/// Shares this computer's screen with the same person's own devices, at this computer's Tailscale address only, until it is
-/// told to stop. Such a device sees the screen and works the keyboard and the mouse. This process is the supervisor: it answers
-/// for Tailscale, shows the icon next to the clock, and keeps a worker running, which does everything else. When a worker
-/// crashes, the supervisor lets go of the keys that it held.
-///
-/// For tests: `look` shares the real screen and presses nothing. `pattern` shares made-up bytes that are no picture, which need
-/// neither a screen nor a card, and presses nothing either.
-/// `open` is what the Start menu calls: it starts the host's task, or says that the host runs already.
-/// The supervisor calls `host work [look | pattern]`; nobody else should.
+///     host                              the service. Only Windows starts it so.
+///     host net MEMORY EVENT MEMORY      hears the network. The service starts it.
+///     host screen PIPE MEMORY PERSON    sees the screen and presses keys. The service starts it.
+///     host icon                         the icon next to the clock. A task starts it when the person signs in.
+///     host open                         what the Start menu calls.
 namespace bloodmoon.win.host
 
-@target(os: "windows")
-pub shareable extern service Own {
-    fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod";
-    fn this_process() -> u64 = "GetCurrentProcess";
-    fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken";
-    fn token_facts(token: u64, which: i32, @ptr mut into: [u64], n: u32, mut needed: u32) -> i32 = "GetTokenInformation";
-}
-
-/// The most that the encoder makes of a second. A slower connection and the viewer's settings bring it down.
-priv const BITS: u32 = 40_000_000
-/// A worker that asks nothing for this long hangs. It asks every `LOOK_US`.
-priv const SILENT_MS: u64 = 30_000
-priv const LOOK_US: u64 = 2_000_000
-
-/// What is shared, and whether the viewer's keys are pressed.
-@derive(Copy, Eq, Show)
-priv enum Mode {
-    Real,
-    Look,
-    Pattern,
-}
-priv fn mode_word(m: Mode) -> Option<str> { match m { .Real => .None, .Look => .Some("look"), .Pattern => .Some("pattern") } }
-
-@derive(Copy, Eq, Show)
-priv enum Order { Supervise(Mode), Work(Mode), Open }
+@derive(Eq, Show)
+priv enum Order { Service, Net { given: u64, news: u64, board: u64 }, Screen { pipe: str, held: str, person: str }, Icon, Open }
 
 priv fn order(args: Vec<str>) -> Option<Order> {
-    if args == ["open"] { return .Some(.Open) }
-    let work = !args.is_empty() && args[0] == "work"
-    let rest = args[if work { 1u64 } else { 0u64 }..].to_vec()
-    let mode: Mode = if rest.is_empty() { .Real } else { match rest[0] { "look" => .Look, "pattern" => .Pattern, _ => return .None } }
-    if rest.len() > 1 { return .None }
-    .Some(if work { .Work(mode) } else { .Supervise(mode) })
-}
-
-/// The exit codes: 0 told to stop, 1 a supervisor runs already, 2 wrong arguments, 3 no folder, 4 Windows gave no random
-/// numbers, 5 it gave no socket to watch the addresses with.
-pub fn main() -> u8 {
-    provide {
-        std.sys.Host, std.Unsafe, Own, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.input.User,
-        bloodmoon.win.tray.Shell
-    } {
-        let .Some(o) = order(std.os.args()) else { return 2 }
-        match o {
-            .Open => open()
-            .Supervise(mode) => {
-                let board = bloodmoon.win.door.Board.open()
-                defer board.close()
-                match mode {
-                    .Real => provide { bloodmoon.win.input.RealInjector, bloodmoon.who.Win } { stand_by(mode, board) }
-                    _ => provide { bloodmoon.win.input.NotedInjector, bloodmoon.who.Win } { stand_by(mode, board) }
-                }
-            }
-            .Work(mode) => {
-                let _ = Own.exact_timers(1)
-                let .Some(seed) = random() else { return 4 }
-                let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444), bits_per_second: BITS }
-                let h = bloodmoon.session.Host.new(settings, seed)
-                let board = bloodmoon.win.door.Board.open()
-                defer board.close()
-                provide { bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, bloodmoon.win.door.Entry, bloodmoon.win.net.Sock } {
-                    try {
-                        // Three times nearly the same, because the source decides about the bell, and only `Real` may press keys.
-                        match mode {
-                            .Real => provide {
-                                bloodmoon.win.input.RealInjector, bloodmoon.win.input.KeptInjector(board.keys()), bloodmoon.win.input.WinHands
-                                bloodmoon.win.encode.WinSource(.Desktop)
-                            } {
-                                let bell = bloodmoon.win.encode.SourceBell.bell()
-                                provide { bloodmoon.win.door.DoorThread(bell, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board) } { work(mut h, bell, 100_000) }
-                            }
-                            .Look => provide {
-                                bloodmoon.win.input.NotedInjector, bloodmoon.win.input.KeptInjector(board.keys()), bloodmoon.win.input.WinHands
-                                bloodmoon.win.encode.WinSource(.Desktop)
-                            } {
-                                let bell = bloodmoon.win.encode.SourceBell.bell()
-                                provide { bloodmoon.win.door.DoorThread(bell, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board) } { work(mut h, bell, 100_000) }
-                            }
-                            .Pattern => provide {
-                                bloodmoon.win.input.NotedInjector, bloodmoon.win.input.KeptInjector(board.keys()), bloodmoon.win.input.WinHands
-                                bloodmoon.sim.SimSource, bloodmoon.win.door.DoorThread(0, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board)
-                            } { work(mut h, 0, 1000) }
-                        }
-                        0
-                    } catch {
-                        bloodmoon.win.net.NoSocket { code } => { say("no socket to watch the addresses with, Windows says ${code}"); 5 }
-                    }
-                }
-            }
-        }
+    if args.is_empty() { return .Some(.Service) }
+    match (args[0], args.len()) {
+        ("icon", 1) => .Some(.Icon)
+        ("open", 1) => .Some(.Open)
+        ("net", 4) => .Some(.Net { given: number(args[1])?, news: number(args[2])?, board: number(args[3])? })
+        ("screen", 4) => .Some(.Screen { pipe: args[1].clone(), held: args[2].clone(), person: args[3].clone() })
+        _ => .None
     }
 }
+priv fn number(s: str) -> Option<u64> {
+    try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None }
+}
 
-priv fn random() -> Option<u64> needs { std.sys.Random } {
-    let .Ok(b) = try std.sys.Random.bytes(8) else { return .None }
-    let n: u64 = 0
-    for x in b { n = (n << 8) | x.to_u64() }
-    .Some(n)
+/// The exit codes: 2 for wrong arguments, and else those of the role. As the service 0, or 1 when somebody else than Windows started it so.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, Os, bloodmoon.who.Win, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, bloodmoon.win.input.User
+        bloodmoon.win.door.Names, bloodmoon.win.door.Entry, bloodmoon.win.encode.Entries, bloodmoon.win.net.Sock, bloodmoon.win.tray.Shell
+    } {
+        match order(std.os.args()) {
+            .None => 2
+            .Some(.Service) => if serve() { 0 } else { 1 }
+            .Some(.Net { given, news, board }) => net(given, news, board)
+            .Some(.Screen { pipe, held, person }) => match take_post(pipe, held, person) {
+                .Err(code) => code
+                .Ok(post) => provide {
+                    bloodmoon.win.input.RealInjector, bloodmoon.win.input.KeptInjector(post.kept), bloodmoon.win.input.WinHands
+                    bloodmoon.win.encode.WinSource(.Desktop, post.guard)
+                } { follow_orders(post); 0 }
+            }
+            .Some(.Icon) => icon()
+            .Some(.Open) => open()
+        }
+    }
 }

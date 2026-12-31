@@ -210,10 +210,11 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let .Some(o) = order(args) else { return 2 }
         // A device that was blocked for the real host is blocked here too.
-        let .Some(folder) = bloodmoon.win.door.data_folder() else { return 2 }
-        let door: bloodmoon.win.door.Through = .Tailscale { blocks: bloodmoon.win.door.blocks_file(folder) }
+        let .Some(programs) = std.sys.Env.var("ProgramFiles") else { return 2 }
+        let kept = bloodmoon.win.door.kept_folder("${programs}\\${bloodmoon.product.NAME}")
+        let door: bloodmoon.win.door.Through = .Tailscale { blocks: bloodmoon.win.door.blocks_file(kept) }
         let text = provide {
-            bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, Clocks, bloodmoon.win.door.Entry, bloodmoon.who.Win,
+            bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, Clocks, bloodmoon.win.door.Entry, bloodmoon.who.Win,
             bloodmoon.win.net.Sock, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.win.door.Names
         } {
             let stop = bloodmoon.win.door.share_stop_event()
@@ -227,13 +228,13 @@ pub fn main() -> u8 {
                 // `RealInjector` is provided here and in `win/typeproof`, and nowhere else.
                 match (o.content, o.hands == .Inject) {
                     (.Some(content), true) => provide {
-                        bloodmoon.win.input.User, bloodmoon.win.input.RealInjector, bloodmoon.win.input.WinHands, Numbers, bloodmoon.win.encode.WinSource(content)
+                        bloodmoon.win.input.User, bloodmoon.win.input.RealInjector, bloodmoon.win.input.WinHands, Numbers, bloodmoon.win.encode.WinSource(content, 0)
                     } {
                         let bell = bloodmoon.win.encode.SourceBell.bell()
                         provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, ToldByEvent(stop), Limits(end_us) } { run_screen(o)? }
                     }
                     (.Some(content), false) => provide {
-                        bloodmoon.win.input.NotedInjector, bloodmoon.win.input.WinHands, Pretended(o.hands == .Name), bloodmoon.win.encode.WinSource(content)
+                        bloodmoon.win.input.NotedInjector, bloodmoon.win.input.WinHands, Pretended(o.hands == .Name), bloodmoon.win.encode.WinSource(content, 0)
                     } {
                         let bell = bloodmoon.win.encode.SourceBell.bell()
                         provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, ToldByEvent(stop), Limits(end_us) } { run_screen(o)? }

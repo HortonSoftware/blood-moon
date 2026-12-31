@@ -25,6 +25,9 @@ pub struct Desktop {
     priv scratch: u64,
 }
 
+/// What Windows says when it has taken the screen away.
+pub const SCREEN_LOST: Fault = Fault { step: .Acquire, code: 0x887a_0026 }
+
 /// The screen can't be captured now: it is locked, or Windows is changing it.
 pub fn Fault.is_no_screen(f: Fault) -> bool {
     f.step == .Output || f.step == .Duplicate || (f.step == .Acquire && f.code.to_u32() == ACCESS_LOST)
@@ -67,8 +70,6 @@ pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault }
     need(Call.c3(method(factory, FACTORY_ENUM_ADAPTERS1), factory, 0, out), .Adapter)?
     let adapter = get64(out)
     defer release(adapter)
-    need(Call.c2(method(adapter, ADAPTER_GET_DESC1), adapter, scratch), .Adapter)?
-    if get32(scratch + ADAPTER_VENDOR) != 0x10de { fail Fault { step: .NotNvidia, code: get32(scratch + ADAPTER_VENDOR).to_i64() } }
     need(Call.c3(method(adapter, ADAPTER_ENUM_OUTPUTS), adapter, 0, out), .Output)?
     let output = get64(out)
     defer release(output)
@@ -94,8 +95,10 @@ pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault }
     if get32(scratch + DUPL_DESC_FORMAT) != FORMAT_BGRA8 || get32(scratch + DUPL_DESC_ROTATION) > 1 || !size.is_usable() {
         fail Fault { step: .DesktopFormat, code: get32(scratch + DUPL_DESC_FORMAT).to_i64() }
     }
-    let per = std.num.max(get32(scratch + DUPL_DESC_RATE_DEN), 1)
-    let rate = std.num.clamp((get32(scratch + DUPL_DESC_RATE_NUM) + per / 2) / per, 1, 240).to_u16()
+    // A display that isn't real gives any numbers, for example none.
+    let per = std.num.max(get32(scratch + DUPL_DESC_RATE_DEN).to_u64(), 1)
+    let shown = (get32(scratch + DUPL_DESC_RATE_NUM).to_u64() + per / 2) / per
+    let rate = if shown < 20 { 60u16 } else { std.num.min(shown, 240).to_u16() }
     // The second part is for `finish`.
     let info = block(FRAME_INFO_SIZE + 32 + 64)
     if info == 0 { fail Fault { step: .Memory, code: 0 } }

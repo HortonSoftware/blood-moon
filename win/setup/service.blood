@@ -1,0 +1,144 @@
+/// Windows' list of services, and the one entry in it that is ours.
+namespace bloodmoon.win.setup
+
+@target(os: "windows")
+pub extern service Services {
+    fn list(computer: u64, base: u64, access: u32) -> u64 = "OpenSCManagerW";
+    fn open(list: u64, name: u64, access: u32) -> u64 = "OpenServiceW";
+    fn make(list: u64, name: u64, shown: u64, access: u32, kind: u32, start: u32, errors: u32, program: u64, group: u64, tag: u64, after: u64, account: u64, password: u64) -> u64 = "CreateServiceW";
+    fn change(service: u64, kind: u32, start: u32, errors: u32, program: u64, group: u64, tag: u64, after: u64, account: u64, password: u64, shown: u64) -> i32 = "ChangeServiceConfigW";
+    fn add(service: u64, what: u32, from: u64) -> i32 = "ChangeServiceConfig2W";
+    fn start(service: u64, count: u32, args: u64) -> i32 = "StartServiceW";
+    fn order(service: u64, what: u32, status: u64) -> i32 = "ControlService";
+    fn state(service: u64, what: i32, to: u64, n: u32, mut needed: u32) -> i32 = "QueryServiceStatusEx";
+    fn delete(service: u64) -> i32 = "DeleteService";
+    fn close(handle: u64) -> i32 = "CloseServiceHandle";
+    fn last_error() -> u32 = "GetLastError";
+    fn find_account(computer: u64, name: u64, sid: u64, mut sid_len: u32, domain: u64, mut domain_len: u32, mut kind: u32) -> i32 = "LookupAccountNameW";
+    fn write_sid(sid: u64, mut text: u64) -> i32 = "ConvertSidToStringSidW";
+    fn free(at: u64) -> u64 = "LocalFree";
+}
+priv bundle Work = { Services, bloodmoon.win.capture.Win, std.Unsafe }
+
+/// Stops, starts, changes and deletes; more isn't asked for.
+priv const RIGHTS: u32 = 0x1_0037
+
+/// Our service, or 0 and Windows' number.
+priv fn open_service(rights: u32) -> (u64, u32) needs { Work } {
+    let texts = new_texts()
+    defer bloodmoon.win.capture.give_back(texts.at)
+    let list = Services.list(0, 0, 1)
+    if list == 0 { return (0, Services.last_error()) }
+    let service = Services.open(list, texts.put(bloodmoon.product.SLUG), rights)
+    let code = Services.last_error()
+    let _ = Services.close(list)
+    (service, if service == 0 { code } else { 0 })
+}
+
+/// Windows' number for "there is no such service".
+priv const NO_SERVICE: u32 = 1060
+/// Whether it is there. Anybody may ask.
+fn has_service() -> bool needs { Work } {
+    let (service, code) = open_service(4)
+    if service != 0 { let _ = Services.close(service) }
+    service != 0 || code != NO_SERVICE
+}
+
+/// SYSTEM, started by Windows as soon as it runs, and again a second after a crash. The text says what went wrong.
+fn make_service(program: str) -> Option<str> needs { Work } {
+    let texts = new_texts()
+    defer bloodmoon.win.capture.give_back(texts.at)
+    let list = Services.list(0, 0, 3)
+    if list == 0 { return .Some("Windows doesn't show its services, ${Services.last_error()}") }
+    defer { let _ = Services.close(list) }
+    let (name, shown, command) = (texts.put(bloodmoon.product.SLUG), texts.put(bloodmoon.product.NAME), texts.put("\"${program}\""))
+    let service = Services.open(list, name, RIGHTS)
+    if service == 0 {
+        // A process of its own, started automatically, and an error is only noted.
+        service = Services.make(list, name, shown, RIGHTS, 0x10, 2, 1, command, 0, 0, 0, 0, 0)
+        if service == 0 { return .Some("Windows doesn't make the service, ${Services.last_error()}") }
+    } else if Services.change(service, 0x10, 2, 1, command, 0, 0, 0, texts.put("LocalSystem"), 0, shown) == 0 {
+        let code = Services.last_error()
+        let _ = Services.close(service)
+        return .Some("Windows doesn't change the service, ${code}")
+    }
+    defer { let _ = Services.close(service) }
+    let r = bloodmoon.win.capture.block(96)
+    defer bloodmoon.win.capture.give_back(r)
+    if r == 0 { return .Some("no memory") }
+    bloodmoon.win.capture.put64(r, texts.put("Shares this computer's screen with the same person's own devices in Tailscale."))
+    let ok = Services.add(service, 1, r) != 0
+    // Three times "restart, after a second". The last one counts for all that follow.
+    bloodmoon.win.capture.put32(r, 86_400)
+    bloodmoon.win.capture.put32(r + 24, 3)
+    bloodmoon.win.capture.put64(r + 32, r + 48)
+    for i in 0..3u64 {
+        bloodmoon.win.capture.put32(r + 48 + i * 8, 1)
+        bloodmoon.win.capture.put32(r + 52 + i * 8, 1000)
+    }
+    // The first word of the last record is a yes too: also when it ends by itself with an error.
+    ok = Services.add(service, 2, r) != 0 && Services.add(service, 4, r + 48) != 0 && ok
+    if ok { .None } else { .Some("Windows doesn't take the service's settings, ${Services.last_error()}") }
+}
+
+/// 1 has stopped, 2 starts, 3 stops, 4 runs. 0 when Windows doesn't say.
+priv fn state_of(service: u64) -> u32 needs { Work } {
+    let r = bloodmoon.win.capture.block(40)
+    defer bloodmoon.win.capture.give_back(r)
+    let n: u32 = 0
+    if r == 0 || Services.state(service, 0, r, 36, mut n) == 0 { 0 } else { bloodmoon.win.capture.get32(r + 4) }
+}
+
+fn start_service() -> Option<str> needs { Work } {
+    let (service, code) = open_service(RIGHTS)
+    if service == 0 { return .Some("the service isn't there, ${code}") }
+    defer { let _ = Services.close(service) }
+    // 1056: it runs already.
+    if Services.start(service, 0, 0) != 0 || Services.last_error() == 1056 { .None } else { .Some("Windows doesn't start the service, ${Services.last_error()}") }
+}
+
+/// Waits for up to 30 seconds. With `remove` it is gone from Windows' list afterwards.
+fn stop_service(remove: bool) -> Option<str> needs { Work, std.sys.Clock } {
+    let (service, code) = open_service(RIGHTS)
+    if service == 0 { return if code == NO_SERVICE { .None } else { .Some("Windows doesn't open the service, ${code}") } }
+    let r = bloodmoon.win.capture.block(32)
+    let left: u64 = 300
+    while state_of(service) != 1 && left > 0 {
+        // Again each time: one that only just starts doesn't listen yet.
+        if r != 0 && left % 10 == 0 { let _ = Services.order(service, 1, r) }
+        left -= 1
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+    bloodmoon.win.capture.give_back(r)
+    let gone = left != 0 && (!remove || Services.delete(service) != 0 || Services.last_error() == 1072)
+    let _ = Services.close(service)
+    if !gone { return .Some(if left == 0 { "the service doesn't stop" } else { "Windows doesn't remove the service" }) }
+    if remove {
+        for _ in 0..50u64 { if !has_service() { return .None }; std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 }) }
+        // Somebody looks at it, for example in Windows' own window for services. It goes when they close that.
+    }
+    .None
+}
+
+/// The number of an account, as Windows writes it: S-1-5-21-...
+fn sid_of(account: str) -> Option<str> needs { Work } {
+    let texts = new_texts()
+    let r = bloodmoon.win.capture.block(1024)
+    defer { bloodmoon.win.capture.give_back(r); bloodmoon.win.capture.give_back(texts.at) }
+    let name = texts.put(account)
+    if r == 0 || name == 0 { return .None }
+    let (sid_len, domain_len, kind): (u32, u32, u32) = (256, 256, 0)
+    if Services.find_account(0, name, r, mut sid_len, r + 256, mut domain_len, mut kind) == 0 { return .None }
+    // 1: a person, and not a group.
+    if kind != 1 { return .None }
+    let text: u64 = 0
+    if Services.write_sid(r, mut text) == 0 || text == 0 { return .None }
+    defer { let _ = Services.free(text) }
+    let units: Vec<u16> = []
+    for i in 0..200u64 {
+        let u = std.ffi.MutPtr.from_raw<u16>(text + i * 2).read()
+        if u == 0 { break }
+        units.push(u)
+    }
+    name_of(units)
+}

@@ -1,0 +1,17 @@
+/// For the virtual machine only, never part of the product: something that answers as Tailscale would, and a viewer without a window.
+Package {
+    name: "bloodmoon.win.standin"
+    entry: "bloodmoon.win.standin.main"
+    deps: [
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.win.net", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "CreateNamedPipeA", "ConnectNamedPipe", "DisconnectNamedPipe", "FlushFileBuffers", "ReadFile", "WriteFile", "GetLastError", "timeBeginPeriod",
+            "ConvertStringSecurityDescriptorToSecurityDescriptorA",
+        ]
+        windows: Link { libs: ["winmm", "advapi32"] }
+    }
+}

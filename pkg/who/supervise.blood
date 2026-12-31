@@ -55,16 +55,90 @@ priv const MS: u64 = 1_000_000
 /// A worker that is told to stop has this long to say goodbye to its viewer and to let go of all keys.
 priv const GOODBYE_MS: u64 = 5000
 
-/// Runs `worker` until `Minder` says stop, and leaves no worker behind. A worker has to ask something at least every
-/// `silent_ms`, or it counts as hanging: see `Home`. To stop it, its standard input is closed first. The worker's standard
-/// input and output are the pipes for `SupervisorDoor`; `errors` says where its error output goes. On Windows the worker also
-/// dies with this process, because it is in a job that ends with it.
+/// What came from the worker.
+@derive(Copy, Eq, Show)
+pub enum Heard { Nothing, Bytes, Closed, Ended { code: Option<u8> } }
+
+/// How a worker is started and spoken to. There is one at a time.
+pub service Staff {
+    /// Its process number, or `.None` when it didn't start.
+    fn begin() -> Option<u32>;
+    /// Waits up to `wait_ms` for what it says and adds that to `into`.
+    fn hear(mut into: std.bytes.Bytes, wait_ms: u64) -> Heard;
+    /// False when it can't be reached any more.
+    fn answer(bytes: [u8]) -> bool;
+    /// Closes its standard input, which tells it to end.
+    fn goodbye();
+    /// `.None` when it still runs after `wait_ms`, else its exit code, or `.None` in there when something killed it.
+    fn wait_end(wait_ms: u64) -> Option<Option<u8>>;
+    /// Ends it and all that it started, if anything is left, and forgets it.
+    fn end();
+}
+
+/// A plain program with pipes for its standard input and output. `errors` says where its error output goes. On Windows it also dies
+/// with this process, because it is in a job that ends with it.
+pub layer PlainStaff(move worker: std.sys.Command, move errors: std.sys.Stream): Staff needs { std.sys.Process } {
+    // The box that it lies in, or 0.
+    let box: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn begin() -> Option<u32> {
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: errors.clone(), own_group: true, reset_sigpipe: true }
+        let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(worker, options)
+        let .Ok(c) = move started else { return .None }
+        let pid = c.pid()
+        match std.hot.try_box_new<std.sys.IoChild>(move c) {
+            .Ok(at) => std.sync.Shared.with_mutex<u64, ()>(box, { mut b => b = at })
+            .Err(back) => { std.sys.IoChild.abort(move back); return .None }
+        }
+        .Some(pid)
+    }
+    fn hear(mut into: std.bytes.Bytes, wait_ms: u64) -> Heard {
+        let at = std.sync.Shared.with_mutex<u64, u64>(box, { mut b => b })
+        if at == 0 { .Closed } else { std.hot.with_box_mut<std.sys.IoChild, Heard>(at, { mut c => hear_child(mut c, mut into, wait_ms) }) }
+    }
+    fn answer(bytes: [u8]) -> bool {
+        let at = std.sync.Shared.with_mutex<u64, u64>(box, { mut b => b })
+        at != 0 && std.hot.with_box_mut<std.sys.IoChild, bool>(at, { mut c => (try c.write_all(bytes)) is .Ok(_) })
+    }
+    fn goodbye() {
+        let at = std.sync.Shared.with_mutex<u64, u64>(box, { mut b => b })
+        if at != 0 { std.hot.with_box_mut<std.sys.IoChild, ()>(at, { mut c => c.close_stdin() }) }
+    }
+    fn wait_end(wait_ms: u64) -> Option<Option<u8>> {
+        let at = std.sync.Shared.with_mutex<u64, u64>(box, { mut b => b })
+        if at == 0 { .None } else { std.hot.with_box_mut<std.sys.IoChild, Option<Option<u8>>>(at, { mut c => end_of_child(mut c, wait_ms) }) }
+    }
+    fn end() {
+        let at = std.sync.Shared.with_mutex<u64, u64>(box, { mut b => std.mem.replace(mut b, 0) })
+        if at != 0 { std.sys.IoChild.abort(std.hot.box_into_inner<std.sys.IoChild>(at)) }
+    }
+}
+priv fn hear_child(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, wait_ms: u64) -> Heard {
+    let n: Result<u64, std.sys.IoError> = try c.read_stdout_within(mut into, wait_ms * MS)
+    match n {
+        .Ok(0) => .Closed
+        .Ok(_) => .Bytes
+        .Err(e) => if e.kind != .TimedOut { .Closed } else if end_of_child(mut c, 0) is .Some(code) { .Ended { code } } else { .Nothing }
+    }
+}
+priv fn end_of_child(mut c: std.sys.IoChild, wait_ms: u64) -> Option<Option<u8>> {
+    let waited: Result<Option<std.sys.Exit>, std.sys.IoError> = try { if wait_ms == 0 { c.try_wait()? } else { c.wait_within(wait_ms * MS)? } }
+    if waited is .Ok(.Some(exit)) { .Some(code_of(exit)) } else { .None }
+}
+
+/// Runs `worker` with `PlainStaff`, as `supervise_staff` does.
 pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream, silent_ms: u64)
     needs { bloodmoon.seams.Door, Home, Minder, std.sys.Process, std.sys.Clock } {
+    provide { PlainStaff(worker.clone(), errors.clone()) } { supervise_staff(silent_ms) }
+}
+
+/// Keeps a worker running until `Minder` says stop, and leaves none behind. A worker has to ask something at least every
+/// `silent_ms`, or it counts as hanging: see `Home`. To stop it, its standard input is closed first. The worker's standard
+/// input and output are the pipes for `SupervisorDoor`.
+pub fn supervise_staff(silent_ms: u64) needs { bloodmoon.seams.Door, Home, Minder, Staff, std.sys.Clock } {
     let restarts = Restarts.new()
     while !Minder.should_stop() {
         let began = std.sys.Clock.now()
-        let ended = run_once(worker, errors, silent_ms)
+        let ended = run_once(silent_ms)
         let ran_ms = (std.sys.Clock.now() - began) / MS
         match move ended {
             .Some(.Told) => {
@@ -83,49 +157,43 @@ pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream, silent_ms: u64
 }
 
 /// `.None` when it didn't start.
-priv fn run_once(worker: std.sys.Command, errors: std.sys.Stream, silent_ms: u64) -> Option<Ended>
-    needs { bloodmoon.seams.Door, Home, Minder, std.sys.Process, std.sys.Clock } {
-    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: errors.clone(), own_group: true, reset_sigpipe: true }
-    let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(worker, options)
-    let .Ok(child) = move started else { return .None }
-    Minder.hear(.Started { pid: child.pid() })
-    let ended = try { serve(mut child, silent_ms)? } catch { std.sys.IoError { .. } => after_close(mut child) }
+priv fn run_once(silent_ms: u64) -> Option<Ended> needs { bloodmoon.seams.Door, Home, Minder, Staff, std.sys.Clock } {
+    let .Some(pid) = Staff.begin() else { return .None }
+    Minder.hear(.Started { pid })
+    let ended = serve(silent_ms)
     if ended == .Told {
-        child.close_stdin()
-        let _: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(GOODBYE_MS * MS)
+        Staff.goodbye()
+        let _ = Staff.wait_end(GOODBYE_MS)
     }
-    // Also ends anything that the worker started.
-    std.sys.IoChild.abort(move child)
+    Staff.end()
     .Some(ended)
 }
 
-priv fn serve(mut child: std.sys.IoChild, silent_ms: u64) -> Ended needs { bloodmoon.seams.Door, Home, Minder, std.sys.Clock } fails { std.sys.IoError } {
+priv fn serve(silent_ms: u64) -> Ended needs { bloodmoon.seams.Door, Home, Minder, Staff, std.sys.Clock } {
     let got = std.bytes.Bytes.new()
     let heard = std.sys.Clock.now()
     while !Minder.should_stop() {
         if std.sys.Clock.now() - heard > silent_ms * MS { return .Silent }
-        let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => {
-                if child.try_wait()? is .Some(exit) { return .Itself { code: code_of(exit) } }
-                continue
-            }
-            _ => ?
+        match Staff.hear(mut got, LOOK_NS / MS) {
+            .Nothing => continue
+            .Closed => return after_close()
+            .Ended { code } => return .Itself { code }
+            .Bytes => ()
         }
-        if n == 0 { return after_close(mut child) }
         // The worker waits for each answer, so there is never more than one question here.
         if got.len() > QUESTION_LEN { return .BadQuestion }
         if got.len() == QUESTION_LEN {
             heard = std.sys.Clock.now()
             if all_zero(got) {
                 got.clear()
-                child.write_all(home_answer(Home.address()))?
+                if !Staff.answer(home_answer(Home.address())) { return after_close() }
                 continue
             }
             let asked: Result<std.sys.IpAddr, BadMessage> = try read_question(got)
             let .Ok(caller) = asked else { return .BadQuestion }
             got.clear()
             let verdict = bloodmoon.seams.Door.admit(caller)
-            child.write_all(answer(verdict))?
+            if !Staff.answer(answer(verdict)) { return after_close() }
             Minder.hear(.Answered(verdict))
         }
     }
@@ -133,9 +201,6 @@ priv fn serve(mut child: std.sys.IoChild, silent_ms: u64) -> Ended needs { blood
 }
 
 /// A closed pipe mostly means that the worker is ending. Give it a moment, to learn its exit code.
-priv fn after_close(mut child: std.sys.IoChild) -> Ended {
-    let waited: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(1000 * MS)
-    if waited is .Ok(.Some(exit)) { .Itself { code: code_of(exit) } } else { .Lost }
-}
+priv fn after_close() -> Ended needs { Staff } { if Staff.wait_end(1000) is .Some(code) { .Itself { code } } else { .Lost } }
 
 priv fn code_of(exit: std.sys.Exit) -> Option<u8> { if exit is .Code { code } { .Some(code) } else { .None } }

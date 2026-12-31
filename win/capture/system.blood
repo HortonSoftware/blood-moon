@@ -55,7 +55,7 @@ pub struct Fault {
 @derive(Copy, Eq, Show)
 @repr(u32)
 pub enum Step {
-    None, Memory, Library, Factory, Adapter, NotNvidia, Output, Device, Duplicate, DesktopFormat, Texture, Shader, Acquire, Shape, Thread,
+    None, Memory, Library, Factory, Adapter, Output, Device, Duplicate, DesktopFormat, Texture, Shader, Acquire, Shape, Thread,
     NvencVersion, NvencSession, NvencPreset, NvencStart, NvencBuffer, NvencRegister, NvencMap, NvencEncode, NvencLock,
     NvencRate, FrameSize, TooLarge,
 }
@@ -137,3 +137,12 @@ pub fn is_locked() -> bool needs { Win } {
 
 /// Takes one more reference to a COM object.
 pub fn add_reference(object: u64) needs { Call, std.Unsafe } { let _ = Call.c1(method(object, ADD_REF), object) }
+
+priv const STEPS: [Step; 26] = [
+    .None, .Memory, .Library, .Factory, .Adapter, .Output, .Device, .Duplicate, .DesktopFormat, .Texture, .Shader, .Acquire, .Shape, .Thread,
+    .NvencVersion, .NvencSession, .NvencPreset, .NvencStart, .NvencBuffer, .NvencRegister, .NvencMap, .NvencEncode, .NvencLock,
+    .NvencRate, .FrameSize, .TooLarge,
+]
+/// A step as a number for another process, and back.
+pub fn step_number(s: Step) -> u64 { STEPS.find_index({ x => x == s }) ?? 0 }
+pub fn step_of(n: u64) -> Step { if n < STEPS.len() { STEPS[n] } else { .None } }

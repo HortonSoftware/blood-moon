@@ -1,0 +1,353 @@
+/// The service: Windows starts it at boot, as SYSTEM, where no screen is. It keeps Net and Screen running and hands each new Screen's pipe to
+/// Net, asks Tailscale who may come in, reads the block list, and answers the icon. It reads no packet and sees no picture.
+namespace bloodmoon.win.host
+
+/// What its threads and Windows' own calls share. It lies outside Blood's memory.
+@derive(Copy) @repr(C)
+priv struct Central {
+    lock: u64,
+    /// Set to end everything.
+    stop: u64,
+    /// Set while nothing is shared: the person turned it off, or quit the icon.
+    off: u64,
+    /// Rung for the thread that keeps Screen, and for the one that keeps Net.
+    look: u64,
+    wake: u64,
+    status: u64,
+    /// The memory about new pipes, its event, and the board, with their handles for Net.
+    given: u64,
+    given_memory: u64,
+    news: u64,
+    news_for_net: u64,
+    board: u64,
+    board_memory: u64,
+}
+/// Behind it, one word each: the process of Net or 0, whether it is off by the file, whether the icon was quit, whether Screen is there.
+priv const NET_AT: u64 = 0
+priv const OFF_AT: u64 = 8
+priv const QUIT_AT: u64 = 16
+priv const SCREEN_AT: u64 = 24
+priv const WORDS_LEN: u64 = 32
+
+/// A worker that asks nothing for this long hangs. It asks every `ASK_US`.
+priv const SILENT_MS: u64 = 30_000
+
+priv fn central(at: u64) -> Central needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Central>(at).read() }
+priv fn word(at: u64, which: u64) -> u64 needs { std.Unsafe } { bloodmoon.win.capture.get64(at + std.mem.size_of<Central>() + which) }
+priv fn put_word(at: u64, which: u64, value: u64) needs { std.Unsafe } { bloodmoon.win.capture.put64(at + std.mem.size_of<Central>() + which, value) }
+
+priv fn own_folder() -> str needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 92 { at = i } }
+    path[0..at].clone()
+}
+priv fn kept() -> str needs { std.sys.Process } { bloodmoon.win.door.kept_folder(own_folder()) }
+priv fn note(line: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } { write_log(bloodmoon.win.door.log_file(kept()), line) }
+
+/// Whose computer it is, or `.None` when setup hasn't said. Then only the sign-in and lock screens are shown.
+priv fn person() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let text = (std.sys.Fs.read_text(bloodmoon.win.door.person_file(kept())) ?? "").trim().clone()
+    if is_sid(text) { .Some(text) } else { .None }
+}
+
+/// Has Windows call `service_main`. False when Windows didn't start this program as a service.
+priv fn serve() -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let table = bloodmoon.win.capture.block(32)
+    if table == 0 { return false }
+    bloodmoon.win.capture.put64(table, wide(bloodmoon.product.SLUG))
+    bloodmoon.win.capture.put64(table + 8, Os.service().raw())
+    Os.dispatch(table) != 0
+}
+
+/// `SERVICE_STATUS`: 2 starts, 4 runs, 3 stops and takes up to `wait_ms` for it, 1 has stopped. It takes a stop, and wants to hear when the
+/// computer is about to shut down and when a session changes.
+priv fn tell(status: u64, state: u32, wait_ms: u32) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let r = bloodmoon.win.capture.block(32)
+    if r == 0 { return }
+    bloodmoon.win.capture.put32(r, 0x10)
+    bloodmoon.win.capture.put32(r + 4, state)
+    bloodmoon.win.capture.put32(r + 8, if state == 4 { 0x181 } else { 0 })
+    bloodmoon.win.capture.put32(r + 24, wait_ms)
+    let _ = Os.tell_status(status, r)
+    bloodmoon.win.capture.give_back(r)
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_service_control")
+priv fn control(what: u32, kind: u32, _about: u64, at: u64) -> u32 {
+    provide { std.Unsafe, bloodmoon.win.capture.Win, Os } {
+        let c = central(at)
+        match what {
+            // Stop, and before the computer shuts down.
+            1 | 15 => {
+                if c.status != 0 { tell(c.status, 3, 15_000) }
+                let _ = bloodmoon.win.capture.Win.set_event(c.stop)
+            }
+            // A session. 5: somebody signed in, and quitting the icon counts only until then.
+            14 => {
+                if kind == 5 { put_word(at, QUIT_AT, 0); settle_off(at) }
+                let _ = bloodmoon.win.capture.Win.set_event(c.look)
+            }
+            _ => ()
+        }
+    }
+    0
+}
+
+/// Off by the file or by quitting: both events follow at once.
+priv fn settle_off(at: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let c = central(at)
+    if word(at, OFF_AT) != 0 || word(at, QUIT_AT) != 0 { let _ = bloodmoon.win.capture.Win.set_event(c.off) } else { let _ = Os.reset(c.off) }
+    let _ = bloodmoon.win.capture.Win.set_event(c.look)
+    let _ = bloodmoon.win.capture.Win.set_event(c.wake)
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_service")
+priv fn service_main(_count: u32, _args: u64) {
+    provide {
+        std.Unsafe, Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live
+    } { run_service() }
+}
+
+/// Memory without a name that Net gets a handle for. Gives its address here and that handle, which can do no more than `access`.
+priv fn shared(n: u64, access: u32) -> (u64, u64) needs { Os, bloodmoon.win.capture.Win } {
+    let memory = Os.new_memory(NO_FILE, 0, 4, 0, n.to_u32(), 0)
+    let at = if memory == 0 { 0u64 } else { Os.map(memory, 6, 0, 0, n) }
+    (at, for_net(memory, access))
+}
+/// The same thing for Net to inherit, with fewer rights, and closes ours.
+priv fn for_net(handle: u64, access: u32) -> u64 needs { Os, bloodmoon.win.capture.Win } {
+    let out: u64 = 0
+    // 1: close the one it is made from.
+    if handle == 0 || Os.duplicate(Os.this_process(), handle, Os.this_process(), mut out, access, 1, 1) == 0 { 0 } else { out }
+}
+
+priv fn run_service()
+    needs { Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    keep_quiet()
+    let at = bloodmoon.win.capture.block(std.mem.size_of<Central>() + WORDS_LEN)
+    if at == 0 { return }
+    let (given, given_memory) = shared(GIVEN_LEN, 4)
+    let (board, board_memory) = shared(bloodmoon.win.door.BOARD_LEN, 6)
+    let news = new_event(false)
+    let news_for_net: u64 = 0
+    // It may wait for it and no more.
+    let _ = Os.duplicate(Os.this_process(), news, Os.this_process(), mut news_for_net, 0x10_0000, 1, 0)
+    let c = Central {
+        lock: bloodmoon.win.capture.block(8), stop: new_event(true), off: new_event(true), look: new_event(false), wake: new_event(false), status: 0,
+        given, given_memory, news, news_for_net, board, board_memory,
+    }
+    let place = std.ffi.MutPtr.from_raw<Central>(at)
+    place.write(c)
+    let name = wide(bloodmoon.product.SLUG)
+    c.status = Os.on_control(name, Os.control(), at)
+    if c.status == 0 { return }
+    place.write(c)
+    tell(c.status, 2, 5000)
+    let ok = [c.lock, c.stop, c.off, c.look, c.wake, c.given, c.given_memory, c.news, c.news_for_net, c.board, c.board_memory].all({ x => x != 0 })
+    // Windows starts it again.
+    if !ok { note("service: Windows gives no memory, ${Os.last_error()}"); return }
+    put_word(at, OFF_AT, if bloodmoon.win.door.is_off(kept()) { 1 } else { 0 })
+    settle_off(at)
+    note("service: ${bloodmoon.product.NAME} ${bloodmoon.product.VERSION} starts")
+    if person() is .None { note("service: nobody's account is noted, so only the sign-in and lock screens are shared") }
+    let id: u32 = 0
+    let threads = [
+        bloodmoon.win.capture.Win.create_thread(0, 0, Os.keep_screen(), at, 0, mut id), bloodmoon.win.capture.Win.create_thread(0, 0, Os.hear_icon(), at, 0, mut id),
+    ]
+    tell(c.status, 4, 0)
+    provide {
+        bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.BlockFile(bloodmoon.win.door.blocks_file(kept()))
+        bloodmoon.who.TailscaleDoor, bloodmoon.who.TailscaleHome, Watch(at), NetStaff(at)
+    } {
+        while !is_set(c.stop) {
+            // Off: there is no Net, so nobody hears a caller.
+            if is_set(c.off) { let _ = bloodmoon.win.capture.Win.wait_any(2, [c.stop, c.wake], 0, 5000); continue }
+            bloodmoon.who.supervise_staff(SILENT_MS)
+        }
+    }
+    for t in threads { if t != 0 { let _ = bloodmoon.win.capture.Win.wait(t, 10_000) } }
+    note("service: stops")
+    tell(c.status, 1, 0)
+}
+
+/// Net, as `bloodmoon.who` keeps a worker: started with its own account and three handles, and heard over its standard input and output.
+layer NetStaff(at: u64): bloodmoon.who.Staff
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let now: std.sync.Shared<std.sync.Mutex<Worker>> = std.sync.Shared.new_mutex<Worker>(Worker {})
+    fn begin() -> Option<u32> {
+        let .Some(w) = begin_net(at) else { return .None }
+        std.sync.Shared.with_mutex<Worker, ()>(now, { mut n => n = w })
+        .Some(w.id)
+    }
+    fn hear(mut into: std.bytes.Bytes, wait_ms: u64) -> bloodmoon.who.Heard {
+        let w = std.sync.Shared.with_mutex<Worker, Worker>(now, { mut n => n })
+        if w.process == 0 { return .Closed }
+        let which = bloodmoon.win.capture.Win.wait_any(3, [w.line.event, w.process, central(at).stop], 0, wait_ms.to_u32())
+        if which == 1 { return .Ended { code: exit_of(w.process) } }
+        if which != 0 { return .Nothing }
+        let .Some(came) = w.line.take() else { return .Closed }
+        into.push_bytes(came)
+        .Bytes
+    }
+    fn answer(bytes: [u8]) -> bool {
+        let w = std.sync.Shared.with_mutex<Worker, Worker>(now, { mut n => n })
+        w.into != 0 && write_plain(w.into, bytes)
+    }
+    fn goodbye() { close(std.sync.Shared.with_mutex<Worker, u64>(now, { mut n => std.mem.replace(mut n.into, 0) })) }
+    fn wait_end(wait_ms: u64) -> Option<Option<u8>> {
+        let w = std.sync.Shared.with_mutex<Worker, Worker>(now, { mut n => n })
+        if w.process == 0 || bloodmoon.win.capture.Win.wait(w.process, wait_ms.to_u32()) != 0 { .None } else { .Some(exit_of(w.process)) }
+    }
+    fn end() {
+        let w = std.sync.Shared.with_mutex<Worker, Worker>(now, { mut n => std.mem.replace(mut n, Worker {}) })
+        if w.process == 0 { return }
+        // From here on nobody gives it a pipe.
+        set_net(at, 0)
+        bloodmoon.win.door.Board { at: central(at).board }.set(.Starting)
+        let _ = Os.end_process(w.process, 9)
+        let _ = bloodmoon.win.capture.Win.wait(w.process, 2000)
+        w.line.close()
+        for h in [w.line.pipe, w.into, w.job, w.process] { close(h) }
+        let _ = bloodmoon.win.capture.Win.set_event(central(at).look)
+    }
+}
+@derive(Copy)
+priv struct Worker { process: u64 = 0, id: u32 = 0, job: u64 = 0, into: u64 = 0, line: Line = Line { pipe: 0, room: 0, event: 0 } }
+
+/// Net's process, for the thread that gives it pipes. With 0 it gets none any more, and one that is under way is through.
+priv fn set_net(at: u64, process: u64) needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let lock = central(at).lock
+    bloodmoon.win.capture.Win.lock(lock)
+    put_word(at, NET_AT, process)
+    bloodmoon.win.capture.Win.unlock(lock)
+}
+
+priv fn exit_of(process: u64) -> Option<u8> needs { Os } {
+    let code: u32 = 0
+    if Os.exit_code(process, mut code) == 0 || code > 255 { .None } else { .Some(code.to_u8()) }
+}
+priv fn write_plain(pipe: u64, bytes: [u8]) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(bytes.len() + 8)
+    if at == 0 { return false }
+    defer bloodmoon.win.capture.give_back(at)
+    let _ = bloodmoon.win.capture.Win.copy_in(at + 8, bytes, bytes.len())
+    Os.write(pipe, at + 8, bytes.len().to_u32(), at, 0) != 0 && bloodmoon.win.capture.get32(at).to_u64() == bytes.len()
+}
+
+/// Starts Net. What it couldn't do is in the log.
+priv fn begin_net(at: u64) -> Option<Worker> needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    trim_log(bloodmoon.win.door.log_file(kept()))
+    let c = central(at)
+    // Its questions come over a pipe that can be waited for, its answers over a plain one.
+    let .Some(name) = random_name() else { return .None }
+    let questions = new_pipe("${PIPES}net-${name}", 1, ONLY_SYSTEM)
+    let may_inherit = about(.None, true)
+    let said = wide("${PIPES}net-${name}")
+    let out = Os.open_file(said, 0x4000_0000, 0, may_inherit, 3, 0x11_0000, 0)
+    let read: u64 = 0
+    let into: u64 = 0
+    let _ = Os.plain_pipe(mut read, mut into, may_inherit, 0)
+    // Our end isn't for it.
+    let _ = Os.set_handle(into, 1, 0)
+    drop_about(may_inherit)
+    bloodmoon.win.capture.give_back(said)
+    let token = net_token()
+    let job = new_job()
+    let child = Child {}
+    if questions != 0 && out != NO_FILE && read != 0 && token != 0 && job != 0 {
+        // The counts of the last one's pipes would mislead it.
+        bloodmoon.win.capture.put64(c.given, 0)
+        child = start(token, "net ${c.given_memory} ${c.news_for_net} ${c.board_memory}", "", [read, out, c.given_memory, c.news_for_net, c.board_memory], read, out)
+    }
+    if child.process == 0 { note("service: Net can't be started, Windows says ${Os.last_error()} (pipes ${questions != 0 && out != NO_FILE && read != 0}, account ${token != 0}, job ${job != 0})") }
+    for h in [token, read, out] { close(h) }
+    let line = if child.process == 0 { Option<Line>.None } else { Line.open(questions) }
+    let ok = line is .Some(_) && Os.put_in_job(job, child.process) != 0
+    if !ok {
+        if child.process != 0 { let _ = Os.end_process(child.process, 9) }
+        if line is .Some(l) { l.close() }
+        for h in [child.thread, child.process, job, questions, into] { close(h) }
+        return .None
+    }
+    go(child)
+    set_net(at, child.process)
+    let _ = bloodmoon.win.capture.Win.set_event(c.look)
+    .Some(Worker { process: child.process, id: child.id, job, into, line: line ?? Line { pipe: 0, room: 0, event: 0 } })
+}
+
+/// What the service writes down about Net and its viewers.
+priv struct Seen { allowed: Vec<str>, shown: Option<str>, doing: bloodmoon.win.door.Doing, refused: u64, refused_ms: u64 }
+
+/// What Net says of itself goes into the log only when it is something that the service knows too: a device's ID must be one that it let in.
+layer Watch(at: u64): bloodmoon.who.Minder needs { bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
+    fn hear(news: bloodmoon.who.WorkerNews) {
+        match news {
+            .Started { pid } => note("net: ${pid} started")
+            .CouldNotStart => note("net: could not start")
+            .Answered(.Allowed { device }) => std.sync.Shared.with_mutex<Seen, ()>(seen, { mut s =>
+                if !s.allowed.contains(device) {
+                    if s.allowed.len() >= 16 { s.allowed.drop_front(1) }
+                    s.allowed.push(device.clone())
+                }
+            })
+            .Answered(.Refused(why)) => {
+                let now = std.sys.Clock.now() / 1_000_000
+                let n = std.sync.Shared.with_mutex<Seen, u64>(seen, { mut s => count_refused(mut s, now) })
+                if n != 0 { note("service: turned away ${n} times, last: ${why}") }
+            }
+            .Ended { why, ran_ms } => {
+                watch_board(at, seen)
+                note("net: ended after ${ran_ms} ms, ${why}")
+            }
+        }
+    }
+    fn should_stop() -> bool {
+        watch_board(at, seen)
+        let c = central(at)
+        is_set(c.stop) || is_set(c.off)
+    }
+}
+
+priv fn new_seen() -> std.sync.Shared<std.sync.Mutex<Seen>> {
+    std.sync.Shared.new_mutex<Seen>(Seen { allowed: [], shown: .None, doing: .Starting, refused: 0, refused_ms: 0 })
+}
+
+/// How many refusals to write down now, or 0 to wait: once a minute at most, so that a stranger can't fill the log.
+priv fn count_refused(mut s: Seen, now_ms: u64) -> u64 {
+    s.refused += 1
+    if now_ms < s.refused_ms { return 0 }
+    s.refused_ms = now_ms + 60_000
+    std.mem.replace(mut s.refused, 0)
+}
+
+priv fn watch_board(at: u64, seen: std.sync.Shared<std.sync.Mutex<Seen>>) needs { bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let board = bloodmoon.win.door.Board { at: central(at).board }
+    let (doing, connected) = (board.doing(), board.connected())
+    let lines = std.sync.Shared.with_mutex<Seen, Vec<str>>(seen, { mut s => board_news(mut s, doing, connected) })
+    for l in lines { note("net: ${l}") }
+}
+priv fn board_news(mut s: Seen, doing: bloodmoon.win.door.Doing, connected: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let known = if connected is .Some(d) { s.allowed.contains(d) } else { false }
+    let now = if known { connected.clone() } else { Option<str>.None }
+    if now != s.shown {
+        // The ID is what a person needs to block this device.
+        if now is .Some(d) { out.push("${d} came in") } else { out.push("nobody watches") }
+        s.shown = now.clone()
+    }
+    if doing != s.doing {
+        match doing {
+            .NoTailscale => out.push("waits for this computer's Tailscale address")
+            .Ready => if s.doing != .Connected && s.doing != .NoEncoder { out.push("listens") }
+            .NoEncoder => out.push("there is no encoder for the picture")
+            .PortTaken => out.push("another program uses port ${bloodmoon.product.PORT}")
+            .Starting | .Connected | .Stopped => ()
+        }
+        s.doing = doing
+    }
+    out
+}

@@ -1,0 +1,119 @@
+/// How the service starts its two processes, and what it takes from them first.
+namespace bloodmoon.win.host
+
+/// A started process, or zeros.
+@derive(Copy)
+priv struct Child { process: u64 = 0, thread: u64 = 0, id: u32 = 0 }
+
+/// Starts this same program again with `line`. `handles` are the only ones that it gets. Without any it has no standard input or output
+/// either. It stands still until `Os.resume(thread)`, so that it can be put into a job first.
+priv fn start(token: u64, line: str, desktop: str, handles: Vec<u64>, into: u64, out: u64) -> Child
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Process } {
+    let program = std.sys.Process.self_path() ?? ""
+    if program.is_empty() || token == 0 { return Child {} }
+    // STARTUPINFOEXW, and its list of attributes with the handles.
+    let how = bloodmoon.win.capture.block(112 + 24 + handles.len() * 8 + 256)
+    let texts = [wide(program), wide("\"${program}\" ${line}"), wide(desktop)]
+    defer { for i in 0..3u64 { bloodmoon.win.capture.give_back(texts[i]) } }
+    defer bloodmoon.win.capture.give_back(how)
+    if how == 0 || texts[0] == 0 || texts[1] == 0 || texts[2] == 0 { return Child {} }
+    let result = how + 112
+    let list_of = result + 24
+    let list = list_of + handles.len() * 8
+    bloodmoon.win.capture.put32(how, 112)
+    bloodmoon.win.capture.put64(how + 16, texts[2])
+    let flags: u32 = 0x0808_0004
+    if !handles.is_empty() {
+        for i in 0..handles.len() { bloodmoon.win.capture.put64(list_of + i * 8, handles[i]) }
+        let size: u64 = 256
+        if Os.list_new(list, 1, 0, mut size) == 0 { return Child {} }
+        // PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+        if Os.list_put(list, 0, 0x2_0002, list_of, handles.len() * 8, 0, 0) == 0 { Os.list_end(list); return Child {} }
+        bloodmoon.win.capture.put64(how + 104, list)
+        bloodmoon.win.capture.put32(how + 60, 0x100)
+        bloodmoon.win.capture.put64(how + 80, into)
+        bloodmoon.win.capture.put64(how + 88, out)
+    }
+    // No window, stands still, and the longer record.
+    let ok = Os.start_as(token, texts[0], texts[1], 0, 0, if handles.is_empty() { 0 } else { 1 }, flags, 0, 0, how, result)
+    if !handles.is_empty() { Os.list_end(list) }
+    if ok == 0 { return Child {} }
+    Child { process: bloodmoon.win.capture.get64(result), thread: bloodmoon.win.capture.get64(result + 8), id: bloodmoon.win.capture.get32(result + 16) }
+}
+priv fn go(c: Child) needs { Os, bloodmoon.win.capture.Win } {
+    let _ = Os.resume(c.thread)
+    close(c.thread)
+}
+
+/// SYSTEM's own token, for the session on the screen. 0 when Windows doesn't give it.
+priv fn screen_token(session: u32) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let own: u64 = 0
+    let copy: u64 = 0
+    if Os.open_token(Os.this_process(), 0xF01FF, mut own) == 0 { return 0 }
+    defer close(own)
+    if Os.copy_token(own, 0xF01FF, 0, 2, 1, mut copy) == 0 { return 0 }
+    let at = bloodmoon.win.capture.block(8)
+    defer bloodmoon.win.capture.give_back(at)
+    if at != 0 {
+        bloodmoon.win.capture.put32(at, session)
+        // 12: the session.
+        if Os.set_token(copy, 12, at, 4) != 0 { return copy }
+    }
+    close(copy)
+    0
+}
+
+/// LocalService without any privilege, at the level Low. 0 when any of that fails: with more rights Net isn't started at all.
+priv fn net_token() -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let token: u64 = 0
+    let (name, domain, at) = (wide("LocalService"), wide("NT AUTHORITY"), bloodmoon.win.capture.block(4096))
+    let sid: u64 = 0
+    let signed = at != 0 && Os.sign_in(name, domain, 0, 5, 0, mut token) != 0
+    let ok = signed && take_rights(token, at) && Os.read_sid(c"S-1-16-4096", mut sid) != 0 && lower(token, at, sid)
+    if sid != 0 { let _ = Os.free(sid) }
+    for b in [name, domain, at] { bloodmoon.win.capture.give_back(b) }
+    if ok { return token }
+    close(token)
+    0
+}
+priv fn take_rights(token: u64, at: u64) -> bool needs { Os, std.Unsafe } {
+    let n: u32 = 0
+    // 3: the privileges, a count and then 12 bytes for each. The last four say what to do: remove it for good.
+    if Os.token_facts(token, 3, at, 4096, mut n) == 0 { return false }
+    for i in 0..bloodmoon.win.capture.get32(at).to_u64() { bloodmoon.win.capture.put32(at + 4 + i * 12 + 8, 4) }
+    if Os.adjust(token, 0, at, 0, 0, 0) == 0 { return false }
+    Os.token_facts(token, 3, at, 4096, mut n) != 0 && bloodmoon.win.capture.get32(at) == 0
+}
+priv fn lower(token: u64, at: u64, sid: u64) -> bool needs { Os, std.Unsafe } {
+    bloodmoon.win.capture.put64(at, sid)
+    bloodmoon.win.capture.put64(at + 8, 0x20)
+    // 25: the level.
+    Os.set_token(token, 25, at, 16) != 0
+}
+
+/// A job that ends its processes when this one is gone, however that happens.
+priv fn new_job() -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let job = Os.make_job(0, 0)
+    let limits = bloodmoon.win.capture.block(144)
+    defer bloodmoon.win.capture.give_back(limits)
+    if job == 0 || limits == 0 { return 0 }
+    // Ends with us, and starts no process of its own: at most one is in it.
+    bloodmoon.win.capture.put32(limits + 16, 0x2008)
+    bloodmoon.win.capture.put32(limits + 40, 1)
+    if Os.set_job(job, 9, limits, 144) == 0 { close(job); return 0 }
+    job
+}
+
+/// How long to wait before the next Screen. The viewer sees nothing meanwhile, so the first new one after a crash comes at once.
+priv struct Pauses { next_ms: u64 = 0 }
+/// What Windows says of a process that it ended because the person signs out.
+priv const SIGNED_OUT: u32 = 0x4001_0004
+priv fn pause_after(mut p: Pauses, code: u32, ran_ms: u64) -> u64 {
+    // Its own end, because the pipe or the session was gone.
+    if code == 0 { p.next_ms = 0; return 50 }
+    if code == SIGNED_OUT { return 250 }
+    if ran_ms >= bloodmoon.who.HEALTHY_MS { p.next_ms = 0 }
+    let now = p.next_ms
+    p.next_ms = if now == 0 { bloodmoon.who.FIRST_WAIT_MS } else { std.num.min(now * 2, bloodmoon.who.LONGEST_WAIT_MS) }
+    now
+}

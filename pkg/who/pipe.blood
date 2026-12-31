@@ -46,21 +46,26 @@ pub layer PipeApi(move name: str): LocalApi needs { Win } {
 }
 
 priv fn ask_pipe(name: str, path: str) -> Vec<u8> needs { Win } fails { NoAnswer } {
+    exchange(name, 0xc000_0000, std.bytes.of_str("GET ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n"), std.u64.MAX)?
+}
+
+/// Sends `request` through the pipe `name` and gives the reply: all until the other end closes the pipe, or until `enough` bytes are there.
+/// `access` are the rights to ask Windows for.
+pub fn exchange(name: str, access: u32, request: [u8], enough: u64) -> Vec<u8> needs { Win } fails { NoAnswer } {
     let until = Win.ticks() + ANSWER_MS
-    let file = open_pipe(name, until)?
+    let file = open_pipe(name, access, until)?
     defer close_file(file)
     let block = Win.heap_alloc(Win.heap(), 8, std.ffi.CSize.from_u64(OVERLAPPED_LEN + CHUNK))
     if block == 0 { fail .Broken { code: 8 } }
     defer free_block(block)
     let call = Call { file, block, until }
-    let request = std.bytes.of_str("GET ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n")
     if request.len() > CHUNK { fail .TooLong }
     let _ = Win.copy_in(block + OVERLAPPED_LEN, request, std.ffi.CSize.from_u64(request.len()))
     let ok = Win.write(file, block + OVERLAPPED_LEN, request.len().to_u32(), 0, block)
     let sent = finish(call, ok)?
     if sent != request.len() { fail .Broken { code: 0 } }
     let reply: Vec<u8> = []
-    while true {
+    while reply.len() < enough {
         let ok = Win.read(file, block + OVERLAPPED_LEN, CHUNK.to_u32(), 0, block)
         let n = try { finish(call, ok)? } catch {
             // The other end closed the pipe: the reply is over.
@@ -84,13 +89,13 @@ priv fn left(until: u64) -> u32 needs { Win } {
     if now >= until { 0 } else { (until - now).to_u32() }
 }
 
-priv fn open_pipe(name: str, until: u64) -> u64 needs { Win } fails { NoAnswer } {
+priv fn open_pipe(name: str, access: u32, until: u64) -> u64 needs { Win } fails { NoAnswer } {
     provide { std.mem.Arena } {
         let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(name)
         let .Ok(c) = made else { fail .Missing }
         while true {
-            // Read and write, only if it exists, overlapped. The other end may learn who we are but not act as us.
-            let file = Win.open(c, 0xc000_0000, 0, 0, 3, 0x4011_0000, 0)
+            // Only if it exists, overlapped. The other end may learn who we are but not act as us.
+            let file = Win.open(c, access, 0, 0, 3, 0x4011_0000, 0)
             if file != NO_FILE { return file }
             match Win.last_error() {
                 2 | 3 => fail .Missing

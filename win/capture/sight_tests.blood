@@ -1,0 +1,25 @@
+namespace bloodmoon.win.capture
+
+test "only the person's own desktop and lock screens are ever shown" {
+    for page in [Page.None, .Ordinary, .Winlogon] {
+        for steady in [0u64, STEADY_US] {
+            for flag in [-1i32, 0, 1, 7] {
+                assert judge(.Nobody, flag, page, steady) == .LockScreen
+                assert judge(.Person, flag, page, steady) == (match flag { 0 => .LockScreen, 1 => .Own, _ => .Nothing })
+                let other = judge(.SomebodyElse, flag, page, steady)
+                assert other != .Own && (flag == 0 || other == .Nothing)
+            }
+        }
+    }
+    // Right after somebody else has typed their password, Windows still says "locked" while their desktop comes up.
+    assert judge(.SomebodyElse, 0, .Ordinary, STEADY_US - 1) == .Nothing && judge(.SomebodyElse, 0, .Ordinary, STEADY_US) == .LockScreen
+    assert judge(.SomebodyElse, 0, .Winlogon, 0) == .LockScreen
+}
+
+@target(os: "windows")
+test "a program of the person sees what the person sees" {
+    provide { std.Unsafe, Win, Look } {
+        let e = Eyes.open(0)
+        assert !e.follow() && e.look() == .Own
+    }
+}

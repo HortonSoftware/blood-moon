@@ -1,0 +1,214 @@
+/// The functions that `win/encode` calls, at the places where NVIDIA's header has them (`win/encode/numbers.blood`). Everything else is absent.
+/// It sees one picture at a time and says so of each one's length and kind as the card would. What it doesn't show is anything about NVIDIA's
+/// own library: whether that runs as SYSTEM, or on the sign-in screen.
+namespace bloodmoon.win.standenc
+
+@target(os: "windows")
+extern service Own {
+    @c_symbol("standenc_open") fn open() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_caps") fn caps() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>;
+    @c_symbol("standenc_preset") fn preset() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> i32>;
+    @c_symbol("standenc_init") fn init() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_fine") fn fine() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_bits") fn bits() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_encode") fn encode() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_lock") fn lock() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_register") fn register() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_map") fn map() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("standenc_end") fn end() -> std.ffi.CFn<fn(u64) -> i32>;
+}
+
+/// One encoder, in memory of its own.
+@derive(Copy) @repr(C)
+struct Session {
+    device: u64, context: u64, width: u32, height: u32,
+    /// A texture that the processor may read.
+    staging: u64,
+    /// The picture before, as the screen had it, and one block's samples.
+    before: u64, block: u64,
+    out: u64, len: u64,
+    number: u32, complete: u32, again: u32, unused: u32,
+}
+priv fn at(s: u64) -> std.ffi.MutPtr<Session> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Session>(s) }
+
+@target(os: "windows")
+@export("NvEncodeAPICreateInstance")
+pub fn create(list: u64) -> i32 {
+    provide { std.Unsafe } { provide { Own } {
+        for (place, f) in [
+            (240u64, Own.open().raw()), (64, Own.caps().raw()), (320, Own.preset().raw()), (96, Own.init().raw()), (120, Own.bits().raw()), (128, Own.fine().raw()),
+            (136, Own.encode().raw()), (144, Own.lock().raw()), (152, Own.fine().raw()), (208, Own.map().raw()), (216, Own.fine().raw()),
+            (224, Own.end().raw()), (248, Own.register().raw()), (256, Own.fine().raw()), (264, Own.fine().raw()), (232, Own.fine().raw()),
+        ] { bloodmoon.win.capture.put64(list + place, f) }
+    } }
+    0
+}
+
+@target(os: "windows") @c_fn("standenc_fine")
+priv fn fine(_s: u64, _what: u64) -> i32 { 0 }
+/// No full colour, and it can't leave pictures out.
+@target(os: "windows") @c_fn("standenc_caps")
+priv fn caps(_s: u64, _codec: u64, _what: u64, out: u64) -> i32 { provide { std.Unsafe } { bloodmoon.win.capture.put32(out, 0) }; 0 }
+@target(os: "windows") @c_fn("standenc_preset")
+priv fn preset(_s: u64, _codec: u64, _preset: u64, _tuning: u64, _out: u64) -> i32 { 0 }
+
+@target(os: "windows") @c_fn("standenc_open")
+priv fn open(about: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call } {
+        let s = bloodmoon.win.capture.block(std.mem.size_of<Session>() + 512)
+        if s == 0 { return 10 }
+        let device = bloodmoon.win.capture.get64(about + 8)
+        bloodmoon.win.capture.add_reference(device)
+        // `GetImmediateContext` gives it to the block behind the session.
+        let room = s + std.mem.size_of<Session>()
+        let _ = bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.method(device, 40), device, room)
+        at(s).write(Session {
+            device, context: bloodmoon.win.capture.get64(room), width: 0, height: 0, staging: 0, before: 0, block: 0, out: 0, len: 0, number: 0, complete: 0, again: 0, unused: 0,
+        })
+        bloodmoon.win.capture.put64(out, s)
+    } }
+    0
+}
+
+@target(os: "windows") @c_fn("standenc_init")
+priv fn init(s: u64, about: u64) -> i32 {
+    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win } {
+        let e = at(s).read()
+        // Only H.264: the low half of its identifier. 12: this card can't.
+        if bloodmoon.win.capture.get64(about + 4) != 0x4ca44e636bc82762 { return 12 }
+        e.width = bloodmoon.win.capture.get32(about + 36)
+        e.height = bloodmoon.win.capture.get32(about + 40)
+        let samples = ((e.width + 15) & 0xFFFF_FFF0).to_u64() * ((e.height + 15) & 0xFFFF_FFF0).to_u64()
+        e.before = bloodmoon.win.capture.block(samples * 4)
+        e.block = bloodmoon.win.capture.block(384)
+        e.out = bloodmoon.win.capture.block(samples * 2 + 4096)
+        at(s).write(e)
+        if e.before == 0 || e.block == 0 || e.out == 0 { return 10 }
+    } }
+    0
+}
+
+@target(os: "windows") @c_fn("standenc_bits")
+priv fn bits_buffer(s: u64, about: u64) -> i32 { provide { std.Unsafe } { bloodmoon.win.capture.put64(about + 16, s) }; 0 }
+@target(os: "windows") @c_fn("standenc_register")
+priv fn register(_s: u64, about: u64) -> i32 { provide { std.Unsafe } { bloodmoon.win.capture.put64(about + 32, bloodmoon.win.capture.get64(about + 24)) }; 0 }
+@target(os: "windows") @c_fn("standenc_map")
+priv fn map(_s: u64, about: u64) -> i32 {
+    provide { std.Unsafe } {
+        bloodmoon.win.capture.put64(about + 24, bloodmoon.win.capture.get64(about + 16))
+        bloodmoon.win.capture.put32(about + 32, 0x100_0000)
+    }
+    0
+}
+
+@target(os: "windows") @c_fn("standenc_lock")
+priv fn lock(s: u64, about: u64) -> i32 {
+    provide { std.Unsafe } {
+        let e = at(s).read()
+        bloodmoon.win.capture.put32(about + 36, e.len.to_u32())
+        bloodmoon.win.capture.put64(about + 56, e.out)
+        // 3 is a complete picture, 0 a change.
+        bloodmoon.win.capture.put32(about + 64, if e.complete != 0 { 3 } else { 0 })
+        bloodmoon.win.capture.put32(about + 72, 20)
+    }
+    0
+}
+
+@target(os: "windows") @c_fn("standenc_end")
+priv fn end(s: u64) -> i32 {
+    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call } {
+        let e = at(s).read()
+        for object in [e.staging, e.context, e.device] { bloodmoon.win.capture.release(object) }
+        for block in [e.before, e.block, e.out, s] { bloodmoon.win.capture.give_back(block) }
+    } }
+    0
+}
+
+@target(os: "windows") @c_fn("standenc_encode")
+priv fn encode(s: u64, about: u64) -> i32 {
+    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call } {
+        let flags = bloodmoon.win.capture.get32(about + 16)
+        let texture = bloodmoon.win.capture.get64(about + 40)
+        if flags & 8 != 0 || texture == 0 { return 0 }
+        let e = at(s).read()
+        let desc = bloodmoon.win.capture.block(80)
+        if desc == 0 { return 10 }
+        if e.staging == 0 {
+            let _ = bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.method(texture, 10), texture, desc)
+            // For the processor to read, and bound to nothing.
+            bloodmoon.win.capture.put32(desc + 28, 3)
+            bloodmoon.win.capture.put32(desc + 32, 0)
+            bloodmoon.win.capture.put32(desc + 36, 0x2_0000)
+            bloodmoon.win.capture.put32(desc + 40, 0)
+            if bloodmoon.win.capture.Call.c4(bloodmoon.win.capture.method(e.device, 5), e.device, desc, 0, desc + 48) != 0 { bloodmoon.win.capture.give_back(desc); return 20 }
+            e.staging = bloodmoon.win.capture.get64(desc + 48)
+        }
+        let _ = bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(e.context, 47), e.context, e.staging, texture)
+        let mapped = bloodmoon.win.capture.Call.c9(bloodmoon.win.capture.method(e.context, 14), e.context, e.staging, 0, 1, 0, desc, 0, 0, 0) == 0
+        if mapped {
+            draw(mut e, bloodmoon.win.capture.get64(desc), bloodmoon.win.capture.get32(desc + 8).to_u64(), flags & 2 != 0)
+            let _ = bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(e.context, 15), e.context, e.staging, 0)
+        }
+        bloodmoon.win.capture.give_back(desc)
+        at(s).write(e)
+        if mapped { 0 } else { 20 }
+    } }
+}
+
+/// The picture at `from`, whose lines are `pitch` bytes apart, as one unit of H.264.
+fn draw(mut e: Session, from: u64, pitch: u64, wanted_complete: bool) needs { std.Unsafe } {
+    let complete = wanted_complete || e.len == 0
+    e.complete = if complete { 1 } else { 0 }
+    if complete { e.number = 0; e.again += 1 } else { e.number += 1 }
+    // Its number has sixteen bits, and 0 only means a complete one.
+    let b = new_bits(e.out)
+    if complete { headers(mut b, e.width, e.height) }
+    slice(mut b, e.number, e.again)
+    let (wide, high) = (e.width.to_u64(), e.height.to_u64())
+    let line = ((wide + 15) / 16) * 64
+    let skipped: u32 = 0
+    for by in 0..(high + 15) / 16 {
+        for bx in 0..(wide + 15) / 16 {
+            let changed = take_block(from, pitch, e.before, line, bx, by, wide, high)
+            if !changed && !complete { skipped += 1; continue }
+            samples(e.before, line, bx, by, e.block)
+            plain_block(mut b, complete, skipped, e.block)
+            skipped = 0
+        }
+    }
+    if skipped != 0 { ue(mut b, skipped) }
+    finish(mut b)
+    e.len = b.len
+}
+
+/// Takes one block into the picture before, and says whether it is another one. Beyond the picture's edge its last points go on.
+priv fn take_block(from: u64, pitch: u64, before: u64, line: u64, bx: u64, by: u64, wide: u64, high: u64) -> bool needs { std.Unsafe } {
+    let changed = false
+    for y in 0..16u64 {
+        let row = from + std.num.min(by * 16 + y, high - 1) * pitch
+        let old = before + (by * 16 + y) * line + bx * 64
+        for x in 0..16u64 {
+            let now = bloodmoon.win.capture.get32(row + std.num.min(bx * 16 + x, wide - 1) * 4) & 0xFF_FFFF
+            if bloodmoon.win.capture.get32(old + x * 4) != now { bloodmoon.win.capture.put32(old + x * 4, now); changed = true }
+        }
+    }
+    changed
+}
+
+/// ITU-R BT.709 with the short range: light from 16 to 235, colour from 16 to 240, in 65536ths. One colour for four points.
+priv fn samples(before: u64, line: u64, bx: u64, by: u64, out: u64) needs { std.Unsafe } {
+    let start = before + by * 16 * line + bx * 64
+    for y in 0..16u64 { for x in 0..16u64 { put8(out + y * 16 + x, light(bloodmoon.win.capture.get32(start + y * line + x * 4))) } }
+    for y in 0..8u64 { for x in 0..8u64 {
+        let (r, g, b) = (0i64, 0i64, 0i64)
+        for (dx, dy) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] {
+            let p = bloodmoon.win.capture.get32(start + (y * 2 + dy) * line + (x * 2 + dx) * 4).to_i64()
+            r += (p >> 16) & 255
+            g += (p >> 8) & 255
+            b += p & 255
+        }
+        put8(out + 256 + y * 8 + x, ((-6596 * r - 22_189 * g + 28_784 * b + (128 * 4 * 65_536 + 131_072)) >> 18).to_u8())
+        put8(out + 320 + y * 8 + x, ((28_784 * r - 26_145 * g - 2639 * b + (128 * 4 * 65_536 + 131_072)) >> 18).to_u8())
+    } }
+}
+priv fn light(p: u32) -> u8 { ((11_966 * ((p >> 16) & 255) + 40_254 * ((p >> 8) & 255) + 4064 * (p & 255) + 16 * 65_536 + 32_768) >> 16).to_u8() }

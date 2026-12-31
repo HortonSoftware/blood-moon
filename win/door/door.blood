@@ -2,9 +2,10 @@
 /// a stranger that long.
 namespace bloodmoon.win.door
 
-/// The folder of the signed-in person with what the host remembers. `.None` when Windows names none.
+/// The signed-in person's own folder. The icon keeps there that it was quit, and up to 0.2.0 the host kept everything there. `.None` when
+/// Windows names none.
 pub fn data_folder() -> Option<str> needs { std.sys.Env } { .Some("${std.sys.Env.var("LOCALAPPDATA")?}\\${bloodmoon.product.SLUG}") }
-/// The list of blocked devices in that folder.
+/// The list of blocked devices in `folder`.
 pub fn blocks_file(folder: str) -> str { "${folder}\\blocked.txt" }
 
 /// Whom to ask.

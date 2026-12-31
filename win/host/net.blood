@@ -1,0 +1,124 @@
+/// Net: the process that hears the network. It has the account LocalService, no privilege and the level Low, so whoever takes it over with a
+/// bad packet gets no file, no other process and no way to Tailscale. It asks the service who may come in, and has the screen and the
+/// keyboard only through the pipe to Screen.
+namespace bloodmoon.win.host
+
+/// The most that the encoder makes of a second. A slower connection and the viewer's settings bring it down.
+priv const BITS: u32 = 40_000_000
+/// How often it asks for its address, which also says that it isn't hanging.
+priv const ASK_US: u64 = 2_000_000
+
+/// The numbers of its three handles: the memory about new pipes, the event for it, and the board. The exit codes: 0 told to stop, 2 wrong
+/// arguments, 3 a handle doesn't work, 4 Windows gave no random numbers, 5 it gave no socket to watch the addresses with.
+priv fn net(given_memory: u64, news: u64, board_memory: u64) -> u8
+    needs {
+        Os, bloodmoon.win.capture.Win, bloodmoon.win.door.Entry, bloodmoon.win.net.Sock, std.Unsafe, std.sys.Random, std.sys.Clock
+    } {
+    keep_quiet()
+    let _ = Os.exact_timers(1)
+    let given = Os.map(given_memory, 4, 0, 0, GIVEN_LEN)
+    let board = bloodmoon.win.door.Board { at: Os.map(board_memory, 6, 0, 0, bloodmoon.win.door.BOARD_LEN) }
+    if given == 0 || board.at == 0 || news == 0 { return 3 }
+    let .Some(seed) = random_number() else { return 4 }
+    let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444), bits_per_second: BITS }
+    let h = bloodmoon.session.Host.new(settings, seed)
+    provide { bloodmoon.win.capture.WinClock, FarSource(given, news) } {
+        let bell = bloodmoon.win.encode.SourceBell.bell()
+        try {
+            provide { bloodmoon.win.door.DoorThread(bell, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board) } { work(mut h, bell) }
+            0
+        } catch { bloodmoon.win.net.NoSocket { .. } => 5 }
+    }
+}
+
+@derive(Copy)
+priv struct State { address: Option<std.sys.Ipv4Addr> = .None, look_us: u64 = 0 }
+
+priv service Place {
+    fn listen_at(ip: std.sys.Ipv4Addr);
+    /// For the icon next to the clock.
+    fn show(doing: bloodmoon.win.door.Doing);
+}
+
+/// Asks the service every `ASK_US`, and ends when it is gone. All it has to say goes on the board; it writes no log.
+layer Life(board: bloodmoon.win.door.Board): bloodmoon.host.Keeper, Place
+    needs { bloodmoon.seams.PacketClock, bloodmoon.win.door.HomeDesk, bloodmoon.win.net.Addresses, bloodmoon.win.capture.Win, std.Unsafe } {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State {})
+    fn should_stop() -> bool {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let due = std.sync.Shared.with_mutex<State, bool>(state, { mut s =>
+            if now < s.look_us { false } else { s.look_us = now + ASK_US; true }
+        })
+        if due { bloodmoon.win.door.HomeDesk.look() }
+        bloodmoon.win.door.HomeDesk.is_broken()
+    }
+    fn has_address() -> bool {
+        if bloodmoon.win.net.Addresses.changed() { return false }
+        let at = std.sync.Shared.with_mutex<State, Option<std.sys.Ipv4Addr>>(state, { mut s => s.address })
+        if at is .Some(ip) { bloodmoon.win.net.Addresses.is_ours(ip) } else { false }
+    }
+    fn show(doing: bloodmoon.win.door.Doing) { board.set(doing) }
+    fn listen_at(ip: std.sys.Ipv4Addr) {
+        board.set(.Ready)
+        std.sync.Shared.with_mutex<State, ()>(state, { mut s => s.address = .Some(ip) })
+    }
+    fn hear(news: bloodmoon.host.News) {
+        match news {
+            .Joined { device, .. } => board.connect(device)
+            .Gone => board.set(.Ready)
+            .SourceFailed(e) => if e == .NoEncoder { board.set(.NoEncoder) }
+            .Frame { .. } => if board.doing() == .NoEncoder { board.set(.Connected) }
+            .SentAway | .Unsure | .TurnedAway(_) | .Out { .. } | .NotSent(_) => ()
+        }
+    }
+}
+
+/// Waits until this computer has a Tailscale address, and gives it with our port. `.None` when it is time to stop.
+priv fn find_home() -> Option<std.sys.SocketAddr> needs { bloodmoon.win.door.HomeDesk, bloodmoon.win.net.Addresses, Place, std.sys.Clock } {
+    loop {
+        // What changed before now is old: the socket isn't open yet.
+        let _ = bloodmoon.win.net.Addresses.changed()
+        let (before, _) = bloodmoon.win.door.HomeDesk.seen()
+        bloodmoon.win.door.HomeDesk.look()
+        let answer: Option<std.sys.Ipv4Addr> = .None
+        // An answer takes a second at most.
+        for _ in 0..60u64 {
+            std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+            if bloodmoon.win.door.HomeDesk.is_broken() { return .None }
+            let (count, address) = bloodmoon.win.door.HomeDesk.seen()
+            if count != before { answer = address; break }
+        }
+        if answer is .Some(ip) && bloodmoon.win.net.Addresses.is_ours(ip) {
+            Place.listen_at(ip)
+            return .Some(std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT))
+        }
+        Place.show(.NoTailscale)
+        pause(1)
+    }
+}
+
+priv fn pause(seconds: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: seconds * 1_000_000_000 }) }
+priv fn no_socket() needs { Place, std.sys.Clock } {
+    Place.show(.PortTaken)
+    pause(5)
+}
+
+/// The address is gone, or Windows took the socket. The next look says which.
+priv fn no_net(_why: bloodmoon.seams.NetError) needs { Place, std.sys.Clock } {
+    Place.show(.NoTailscale)
+    pause(1)
+}
+
+/// Shares until the service says stop, at each address that this computer gets.
+priv fn work(mut h: bloodmoon.session.Host, bell: u64)
+    needs {
+        bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, bloodmoon.host.Keeper,
+        bloodmoon.win.door.HomeDesk, bloodmoon.win.net.Addresses, bloodmoon.win.net.Sock, bloodmoon.win.capture.Win, Place, std.Unsafe, std.sys.Clock
+    } {
+    while find_home() is .Some(at) {
+        try { provide { bloodmoon.win.net.WinNet(at, bell) } { bloodmoon.host.serve_with(mut h, 100_000)? } } catch {
+            bloodmoon.win.net.NoSocket { .. } => no_socket()
+            e => no_net(e)
+        }
+    }
+}

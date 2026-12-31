@@ -6,7 +6,7 @@ namespace bloodmoon.win.setup
 pub struct Say { pub head: str, pub text: str, pub buttons: Vec<str>, pub bad: bool }
 
 /// This has to be said before anything happens: whoever installs it gives their other devices this computer.
-pub const WARNING: str = "Your own devices in Tailscale will be able to see this screen and fully control this computer."
+pub const WARNING: str = "Your own devices in Tailscale will be able to see this screen and fully control this computer, also before you sign in to Windows."
 
 priv fn ask_install(is_there: bool) -> Say {
     Say {
@@ -18,14 +18,31 @@ priv fn ask_remove() -> Say {
     Say { head: "Remove ${bloodmoon.product.NAME}?", text: "Your other devices will no longer be able to open this computer.", buttons: ["Remove", "Cancel"], bad: false }
 }
 
-/// How it ended. `runs` says whether the host is there now, and `address` whether Tailscale has one for this computer.
-priv fn installed(runs: bool, address: bool) -> Say {
-    let text = if !runs { "Sharing starts when you sign in to Windows next." } else if !address {
-        "Sign in to Tailscale, and your other devices can open this computer."
-    } else { "Your other devices can open this computer now." }
+/// How it ended. `address` says whether Tailscale has one for this computer, and `unattended` whether it runs before anybody signs in.
+priv fn installed(address: bool, unattended: bool) -> Say {
+    let text = if address { "Your other devices can open this computer now." } else { "Sign in to Tailscale, and your other devices can open this computer." }
+    if !unattended { text.push("\n\nTo open it before you sign in to Windows, turn on \"Run unattended\" in Tailscale's menu next to the clock, under Preferences.") }
     Say { head: "${bloodmoon.product.NAME} is installed", text, buttons: ["Close"], bad: false }
 }
-priv fn removed() -> Say { Say { head: "${bloodmoon.product.NAME} was removed", text: "", buttons: ["Close"], bad: false } }
+/// `list` says whether devices are still blocked.
+priv fn removed(list: bool) -> Say {
+    Say {
+        head: "${bloodmoon.product.NAME} was removed", text: if list { "It keeps the list of blocked devices, so they stay blocked if you install it again." } else { "" },
+         buttons: ["Close"], bad: false,
+    }
+}
+
+/// Whether the host does its work. When it is off, nobody can say more than that it answers.
+priv fn works(f: bloodmoon.win.door.Facts) -> bool { f.off || (f.screen && f.doing != .Starting && f.doing != .PortTaken) }
+priv fn why_not(f: Option<bloodmoon.win.door.Facts>) -> str {
+    match f {
+        .None => "the new version doesn't answer"
+        .Some(now) => if now.doing == .PortTaken { "another program uses port ${bloodmoon.product.PORT}" } else if !now.screen { "the new version doesn't reach the screen" } else {
+            "the new version doesn't start to listen"
+        }
+    }
+}
+
 priv fn failed(what: str, why: str) -> Say { Say { head: "${bloodmoon.product.NAME} could not be ${what}", text: why.clone(), buttons: ["Close"], bad: true } }
 
 /// Why there would be nothing to see from this computer.
@@ -58,13 +75,15 @@ priv struct Told {
     quiet: bool,
     /// Whose screen it is, when an administrator with another name says yes.
     person: Option<str>,
+    /// That person's own folder of ours. It comes with `person`, because an administrator's program sees another one.
+    data: Option<str>,
     /// A folder in the place of Windows' own.
     scratch: Option<str>,
 }
 
 /// `.None` for words that mean nothing. Without any word it installs, or removes when this is the installed copy.
 priv fn told(args: Vec<str>, is_installed: bool) -> Option<Told> {
-    let out = Told { what: if is_installed { .Remove } else { .Install }, quiet: false, person: .None, scratch: .None }
+    let out = Told { what: if is_installed { .Remove } else { .Install }, quiet: false, person: .None, data: .None, scratch: .None }
     if args.is_empty() { return .Some(out) }
     out.what = match args[0] { "install" => .Install, "remove" => .Remove, _ => return .None }
     let i: u64 = 1
@@ -72,17 +91,24 @@ priv fn told(args: Vec<str>, is_installed: bool) -> Option<Told> {
         match args[i] {
             "--quiet" => out.quiet = true
             "--for" => { i += 1; if i >= args.len() { return .None }; out.person = .Some(args[i].clone()) }
+            "--data" => { i += 1; if i >= args.len() { return .None }; out.data = .Some(args[i].clone()) }
             "--scratch" => { i += 1; if i >= args.len() { return .None }; out.scratch = .Some(args[i].clone()) }
             _ => return .None
         }
         i += 1
     }
     if out.person is .Some(p) { if !is_account(p) { return .None } }
+    if out.data is .Some(d) { if d.contains("\"") || !d.contains(":\\") { return .None } }
+    // With one of them alone, one person's list would go to another.
+    if (out.person is .Some(_)) != (out.data is .Some(_)) { return .None }
     .Some(out)
 }
 
 /// COMPUTER\NAME, with nothing in it that could end the quotes around it.
 priv fn is_account(s: str) -> bool { let parts = s.split("\\"); parts.len() == 2 && parts[0] != "" && parts[1] != "" && !s.contains("\"") }
+
+/// Letters and digits only, as every ID of Tailscale's. Nothing else goes on an administrator's command line.
+priv fn is_plain(s: str) -> bool { !s.is_empty() && s.len() <= 64 && std.bytes.of_str(s).all({ b => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }) }
 
 /// The reason in the log of a setup that failed, or a plain one.
 priv fn reason(log: str) -> str {

@@ -1,0 +1,222 @@
+/// The calls into Windows for the service and its two processes, and what more than one of the roles does with them.
+namespace bloodmoon.win.host
+
+@target(os: "windows")
+pub shareable extern service Os {
+    // The service.
+    fn dispatch(table: u64) -> i32 = "StartServiceCtrlDispatcherW";
+    fn on_control(name: u64, f: std.ffi.CFn<fn(u32, u32, u64, u64) -> u32>, context: u64) -> u64 = "RegisterServiceCtrlHandlerExW";
+    fn tell_status(status: u64, record: u64) -> i32 = "SetServiceStatus";
+    // Accounts and processes.
+    fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken";
+    fn copy_token(token: u64, access: u32, about: u64, level: i32, kind: i32, mut copy: u64) -> i32 = "DuplicateTokenEx";
+    fn set_token(token: u64, what: i32, from: u64, n: u32) -> i32 = "SetTokenInformation";
+    fn token_facts(token: u64, what: i32, to: u64, n: u32, mut needed: u32) -> i32 = "GetTokenInformation";
+    fn start_as(token: u64, program: u64, line: u64, process: u64, thread: u64, inherit: i32, flags: u32, block: u64, folder: u64, how: u64, out: u64) -> i32 = "CreateProcessAsUserW";
+    fn sign_in(name: u64, domain: u64, password: u64, kind: u32, provider: u32, mut token: u64) -> i32 = "LogonUserW";
+    fn adjust(token: u64, all_off: i32, new: u64, n: u32, old: u64, old_n: u64) -> i32 = "AdjustTokenPrivileges";
+    fn read_sid(text: std.ffi.CStr, mut sid: u64) -> i32 = "ConvertStringSidToSidA";
+    fn list_new(list: u64, count: u32, flags: u32, mut size: u64) -> i32 = "InitializeProcThreadAttributeList";
+    fn list_put(list: u64, flags: u32, what: u64, from: u64, n: u64, old: u64, old_n: u64) -> i32 = "UpdateProcThreadAttribute";
+    fn list_end(list: u64) = "DeleteProcThreadAttributeList";
+    fn resume(thread: u64) -> u32 = "ResumeThread";
+    fn console() -> u32 = "WTSGetActiveConsoleSessionId";
+    fn session_of(process: u32, mut session: u32) -> i32 = "ProcessIdToSessionId";
+    fn this_process() -> u64 = "GetCurrentProcess";
+    fn own_id() -> u32 = "GetCurrentProcessId";
+    fn open_process(access: u32, inherit: i32, id: u32) -> u64 = "OpenProcess";
+    fn end_process(process: u64, code: u32) -> i32 = "TerminateProcess";
+    fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn make_job(security: u64, name: u64) -> u64 = "CreateJobObjectW";
+    fn set_job(job: u64, what: i32, from: u64, n: u32) -> i32 = "SetInformationJobObject";
+    fn put_in_job(job: u64, process: u64) -> i32 = "AssignProcessToJobObject";
+    // Pipes, and the memory that two processes see.
+    fn open_file(name: u64, access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn make_pipe(name: u64, mode: u32, kind: u32, most: u32, out: u32, into: u32, wait: u32, security: u64) -> u64 = "CreateNamedPipeW";
+    fn connect(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe";
+    fn disconnect(pipe: u64) -> i32 = "DisconnectNamedPipe";
+    fn client(pipe: u64, mut id: u32) -> i32 = "GetNamedPipeClientProcessId";
+    fn server(pipe: u64, mut id: u32) -> i32 = "GetNamedPipeServerProcessId";
+    fn plain_pipe(mut read: u64, mut write: u64, security: u64, n: u32) -> i32 = "CreatePipe";
+    fn read(file: u64, to: u64, n: u32, done: u64, overlapped: u64) -> i32 = "ReadFile";
+    fn write(file: u64, from: u64, n: u32, done: u64, overlapped: u64) -> i32 = "WriteFile";
+    fn result(file: u64, overlapped: u64, mut n: u32, wait: i32) -> i32 = "GetOverlappedResult";
+    fn cancel(file: u64, overlapped: u64) -> i32 = "CancelIoEx";
+    fn duplicate(from: u64, handle: u64, to: u64, mut out: u64, access: u32, inherit: i32, options: u32) -> i32 = "DuplicateHandle";
+    fn set_handle(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation";
+    fn new_memory(file: u64, security: u64, protect: u32, high: u32, low: u32, name: u64) -> u64 = "CreateFileMappingW";
+    fn open_memory(access: u32, inherit: i32, name: u64) -> u64 = "OpenFileMappingW";
+    fn map(memory: u64, access: u32, high: u32, low: u32, n: u64) -> u64 = "MapViewOfFile";
+    fn unmap(at: u64) -> i32 = "UnmapViewOfFile";
+    fn read_rules(text: std.ffi.CStr, revision: u32, mut out: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorA";
+    fn free(at: u64) -> u64 = "LocalFree";
+    // Small things.
+    fn reset(event: u64) -> i32 = "ResetEvent";
+    fn last_error() -> u32 = "GetLastError";
+    fn stay_awake(flags: u32) -> u32 = "SetThreadExecutionState";
+    fn no_boxes(flags: u32) -> u32 = "SetErrorMode";
+    fn no_memory_in_reports(flags: u32) -> i32 = "WerSetFlags";
+    fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod";
+    @c_symbol("bloodmoon_service") fn service() -> std.ffi.CFn<fn(u32, u64) -> ()>;
+    @c_symbol("bloodmoon_service_control") fn control() -> std.ffi.CFn<fn(u32, u32, u64, u64) -> u32>;
+    @c_symbol("bloodmoon_service_screen") fn keep_screen() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("bloodmoon_service_icon") fn hear_icon() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("bloodmoon_net_far") fn far() -> std.ffi.CFn<fn(u64) -> u32>;
+}
+
+priv const NO_FILE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+/// What Windows calls "no session on the screen now".
+priv const NO_SESSION: u32 = 0xFFFF_FFFF
+/// The place where only administrators and Windows' services can make a pipe. So nobody else can wait there for our processes.
+priv const PIPES: str = "\\\\.\\pipe\\ProtectedPrefix\\Administrators\\${bloodmoon.product.SLUG}-"
+
+priv fn wide(s: str) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let units = std.sys.utf8_to_utf16_nul(s)
+    let at = bloodmoon.win.capture.block(units.len() * 2)
+    if at != 0 { for i in 0..units.len() { std.ffi.MutPtr.from_raw<u16>(at + i * 2).write(units[i]) } }
+    at
+}
+priv fn close(handle: u64) needs { bloodmoon.win.capture.Win } { if handle != 0 && handle != NO_FILE { let _ = bloodmoon.win.capture.Win.close(handle) } }
+priv fn is_set(event: u64) -> bool needs { bloodmoon.win.capture.Win } { event != 0 && bloodmoon.win.capture.Win.wait(event, 0) == 0 }
+
+/// What is typed here may be a password. So nothing of this process ever goes into a crash report, and no box stops it.
+priv fn keep_quiet() needs { Os } {
+    let _ = Os.no_boxes(0x8003)
+    let _ = Os.no_memory_in_reports(1)
+}
+
+/// 16 hexadecimal digits that nobody can guess.
+priv fn random_name() -> Option<str> needs { std.sys.Random } {
+    let .Ok(b) = try std.sys.Random.bytes(16) else { return .None }
+    .Some(std.text.to_hex(b))
+}
+priv fn random_number() -> Option<u64> needs { std.sys.Random } {
+    let .Ok(b) = try std.sys.Random.bytes(8) else { return .None }
+    let n: u64 = 0
+    for x in b { n = (n << 8) | x.to_u64() }
+    .Some(n)
+}
+priv fn is_random_name(s: str) -> bool { s.len() == 32 && std.bytes.of_str(s).all({ b => (b >= 48 && b <= 57) || (b >= 97 && b <= 102) }) }
+/// `S-1-` and then digits and lines only.
+priv fn is_sid(s: str) -> bool { s.starts_with("S-1-") && s.len() <= 184 && std.bytes.of_str(s[2..]).all({ b => (b >= 48 && b <= 57) || b == 45 }) }
+
+/// `SECURITY_ATTRIBUTES` with these rules, or without any when `rules` is `.None`. End it with `drop_about`.
+priv fn about(rules: Option<str>, inherit: bool) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(24)
+    if at == 0 { return 0 }
+    bloodmoon.win.capture.put32(at, 24)
+    bloodmoon.win.capture.put32(at + 16, if inherit { 1 } else { 0 })
+    let .Some(text) = rules else { return at }
+    let read = provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(text)
+        let out: u64 = 0
+        if made is .Ok(c) { if Os.read_rules(c, 1, mut out, 0) == 0 { out = 0 } }
+        out
+    }
+    // Without its rules the thing would be open to others, so there is none.
+    if read == 0 { bloodmoon.win.capture.give_back(at); return 0 }
+    bloodmoon.win.capture.put64(at + 8, read)
+    at
+}
+priv fn drop_about(at: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    if at == 0 { return }
+    let rules = bloodmoon.win.capture.get64(at + 8)
+    if rules != 0 { let _ = Os.free(rules) }
+    bloodmoon.win.capture.give_back(at)
+}
+priv const ONLY_SYSTEM: str = "D:P(A;;GA;;;SY)"
+
+/// A pipe with one end for us and one for a single other program of this computer. 0 when it can't be made, also when one with its name is
+/// there already.
+priv fn new_pipe(name: str, access: u32, rules: str) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let how = about(.Some(rules.clone()), false)
+    if how == 0 { return 0 }
+    defer drop_about(how)
+    let at = wide(name)
+    defer bloodmoon.win.capture.give_back(at)
+    // Overlapped, the first of its name; bytes, and nobody from another computer.
+    let pipe = Os.make_pipe(at, access | 0x4008_0000, 8, 1, PIPE_ROOM, PIPE_ROOM, 0, how)
+    if pipe == NO_FILE { 0 } else { pipe }
+}
+priv const PIPE_ROOM: u32 = 262_144
+
+/// The other end. The one who waits there learns who we are and can't act as us. 0 when it isn't there.
+priv fn open_pipe(name: str, access: u32) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = wide(name)
+    defer bloodmoon.win.capture.give_back(at)
+    let pipe = Os.open_file(at, access, 0, 0, 3, 0x4011_0000, 0)
+    if pipe == NO_FILE { 0 } else { pipe }
+}
+
+/// One side of a pipe, and the read that is always under way. It lies outside Blood's memory, because Windows writes into it.
+@derive(Copy)
+pub struct Line { pipe: u64, room: u64, event: u64 }
+/// Windows' own record comes first.
+priv const RECORD: u64 = 32
+priv const READ_LEN: u64 = 65_536
+
+priv fn new_event(manual: bool) -> u64 needs { bloodmoon.win.capture.Win } { bloodmoon.win.capture.Win.create_event(0, if manual { 1 } else { 0 }, 0, 0) }
+
+/// Starts reading. From now on `event` says that there is something for `take`, or that it is over.
+pub fn Line.open(pipe: u64) -> Option<Line> needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let l = Line { pipe, room: bloodmoon.win.capture.block(RECORD + READ_LEN), event: new_event(true) }
+    if l.room == 0 || l.event == 0 { bloodmoon.win.capture.give_back(l.room); close(l.event); return .None }
+    l.read()
+    .Some(l)
+}
+pub fn Line.read(l: Line) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    for i in 0..RECORD / 8 { bloodmoon.win.capture.put64(l.room + i * 8, 0) }
+    bloodmoon.win.capture.put64(l.room + 24, l.event)
+    // 997: under way. Any other failure is found by `take`.
+    if Os.read(l.pipe, l.room + RECORD, READ_LEN.to_u32(), 0, l.room) == 0 && Os.last_error() != 997 { bloodmoon.win.capture.put64(l.room, 1); let _ = bloodmoon.win.capture.Win.set_event(l.event) }
+}
+/// What came, once `event` is set, and reads on. `.None` when the other side is gone.
+pub fn Line.take(l: Line) -> Option<Vec<u8>> needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let n: u32 = 0
+    if bloodmoon.win.capture.get64(l.room) == 1 || Os.result(l.pipe, l.room, mut n, 0) == 0 || n == 0 { return .None }
+    let came = Vec.filled<u8>(n.to_u64(), 0)
+    let _ = bloodmoon.win.capture.Win.copy_out(mut came, l.room + RECORD, n.to_u64())
+    wipe_block(l.room + RECORD, n.to_u64())
+    l.read()
+    .Some(move came)
+}
+/// Ends the read. The pipe itself stays open.
+pub fn Line.close(l: Line) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    if bloodmoon.win.capture.get64(l.room) != 1 {
+        let _ = Os.cancel(l.pipe, l.room)
+        let n: u32 = 0
+        let _ = Os.result(l.pipe, l.room, mut n, 1)
+    }
+    close(l.event)
+    wipe_block(l.room + RECORD, READ_LEN)
+    bloodmoon.win.capture.give_back(l.room)
+}
+priv fn wipe_block(at: u64, n: u64) needs { std.Unsafe } { for i in 0..(n + 7) / 8 { bloodmoon.win.capture.put64(at + i * 8, 0) } }
+
+/// How long the other side may leave a message lying. After that it hangs.
+priv const WRITE_MS: u32 = 2000
+
+/// Sends all of it, or says that the other side is gone or hangs. It leaves nothing of it in memory.
+priv fn send_all(pipe: u64, bytes: [u8], wait_ms: u32) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    if bytes.len() == 0 { return true }
+    let at = bloodmoon.win.capture.block(RECORD + bytes.len() + 8)
+    let event = new_event(true)
+    defer close(event)
+    if at == 0 || event == 0 { return false }
+    bloodmoon.win.capture.put64(at + 24, event)
+    let _ = bloodmoon.win.capture.Win.copy_in(at + RECORD, bytes, bytes.len())
+    let n: u32 = 0
+    let begun = Os.write(pipe, at + RECORD, bytes.len().to_u32(), 0, at) != 0 || Os.last_error() == 997
+    let done = begun && bloodmoon.win.capture.Win.wait(event, wait_ms) == 0
+    if begun && !done { let _ = Os.cancel(pipe, at) }
+    let ok = begun && Os.result(pipe, at, mut n, 1) != 0
+    wipe_block(at + RECORD, bytes.len())
+    bloodmoon.win.capture.give_back(at)
+    ok && n.to_u64() == bytes.len()
+}
+
+/// The memory with the keys that Screen holds down, and behind them the step and the number of its last failure.
+priv const HELD_LEN: u64 = (bloodmoon.win.input.KEPT_WORDS + 2) * 8
+priv const STEP_AT: u64 = bloodmoon.win.input.KEPT_WORDS * 8
+priv const CODE_AT: u64 = STEP_AT + 8
+priv fn held_name(random: str) -> str { "Global\\${bloodmoon.product.SLUG}-held-${random}" }

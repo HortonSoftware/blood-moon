@@ -1,0 +1,159 @@
+namespace bloodmoon.inner
+
+priv const ANY: bloodmoon.seams.Wanted = bloodmoon.seams.Wanted {
+    codecs: bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc444), largest: bloodmoon.picture.Size { width: 7680, height: 4320 }, bits_per_second: 40_000_000, codec: .Some(.Hevc444), rate: 60, lines: 1080,
+}
+priv fn config(n: u16) -> bloodmoon.wire.StreamConfig {
+    let size = bloodmoon.picture.Size { width: 1024, height: 768 }
+    bloodmoon.wire.StreamConfig { config: n, codec: .Hevc420, size, screen: size, rate: 60, color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } }
+}
+priv fn frame(n: u32, base: u32) -> bloodmoon.wire.Frame { bloodmoon.wire.Frame { config: 1, frame: n, base, shown_us: 5, encoded_us: 6, data: [1, 2, 3] } }
+priv fn shape(n: u32) -> bloodmoon.wire.PointerImage {
+    bloodmoon.wire.PointerImage { shape: n, blend: .Invert, width: 2, height: 1, hot_x: 1, hot_y: 0, data: [1, 2, 3, 4, 5, 6, 7, 8] }
+}
+priv fn all_to_screen() -> Vec<ToScreen> {
+    [
+        .Start(ANY), .Start(bloodmoon.seams.Wanted { codec: .None, rate: 0, lines: 0, ..ANY }), .BuildOn(0), .BuildOn(77), .Bitrate(3_000_000), .Hold(true), .Hold(false), .Stop, .ReleaseAll,
+        .Input(.Key { usage: 4, down: true }), .Input(.Text("a word")), .Input(.Button { button: .Left, down: false, at: bloodmoon.wire.Spot { x: 1, y: 65_535 } }), .Input(.ReleaseAll),
+        .Motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 9, y: 8 }, scroll_x: -120, scroll_y: 240 }),
+    ]
+}
+priv fn all_to_net() -> Vec<ToNet> {
+    [
+        .Started, .Event(.Stream(config(1))), .Event(.Status(.LockScreen)), .Event(.Status(.Showing)), .Event(.Frame(frame(7, 6))), .Event(.Frame(frame(1, 0))), .Event(.Shape(shape(3))),
+        .Event(.Pointer(bloodmoon.wire.PointerPlace { shape: 3, x: -4, y: 700 })), .Failed(.NoCodec), .Failed(.NoEncoder), .Failed(.NoScreen), .Failed(.System { code: -2005270523 }),
+    ]
+}
+
+test "messages come back as they were, in whatever pieces they arrive" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let bytes: Vec<u8> = []
+    for m in all_to_screen() { put_to_screen(mut bytes, m)? }
+    let i = Inbox.from_net()
+    let got: Vec<ToScreen> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.num.min(1 + r.below(40), bytes.len() - at)
+        i.push(bytes[at..at + n])
+        at += n
+        while move i.next_to_screen()? is .Some(m) { got.push(move m) }
+    }
+    assert got == all_to_screen()
+
+    bytes = []
+    for m in all_to_net() { put_to_net(mut bytes, m)? }
+    let back = Inbox.from_screen()
+    let said: Vec<ToNet> = []
+    at = 0
+    while at < bytes.len() {
+        let n = std.num.min(1 + r.below(40), bytes.len() - at)
+        back.push(bytes[at..at + n])
+        at += n
+        while move back.next_to_net()? is .Some(m) { said.push(move m) }
+    }
+    assert said == all_to_net()
+}
+
+test "damaged messages are refused, or are another message with one way to write it" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let refused: u64 = 0
+    let taken: u64 = 0
+    for _ in 0..4000u64 {
+        let to_screen = r.below(2) == 0
+        let bytes: Vec<u8> = []
+        if to_screen { let all = all_to_screen(); put_to_screen(mut bytes, all[r.below(all.len())])? } else { let all = all_to_net(); put_to_net(mut bytes, all[r.below(all.len())])? }
+        for _ in 0..1 + r.below(3) { bytes[r.below(bytes.len())] = r.below(256).to_u8() }
+        let again: Vec<u8> = []
+        let whole: Result<bool, Bad> = if to_screen {
+            let i = Inbox.from_net()
+            i.push(bytes)
+            try { if i.next_to_screen()? is .Some(m) { put_to_screen(mut again, m)?; true } else { false } }
+        } else {
+            let i = Inbox.from_screen()
+            i.push(bytes)
+            try { if i.next_to_net()? is .Some(m) { put_to_net(mut again, m)?; true } else { false } }
+        }
+        match whole {
+            .Err(_) => refused += 1
+            // The rest waits for more.
+            .Ok(false) => ()
+            .Ok(true) => { taken += 1; assert again == bytes[..again.len()].to_vec() }
+        }
+    }
+    assert refused > 500 && taken > 200
+}
+
+test "a message that claims to be too long is refused before it has arrived" {
+    let i = Inbox.from_net()
+    i.push([0xFF, 0xFF, 0, 0, 1])
+    assert (try i.next_to_screen()) is .Err(_)
+    let b = Inbox.from_screen()
+    b.push([0, 0, 0x81, 0, 4])
+    assert (try b.next_to_net()) is .Err(_)
+}
+
+test "what may never be sent isn't" {
+    let out: Vec<u8> = []
+    assert (try put_to_net(mut out, .Event(.Frame(frame(5, 5))))) is .Err(_)
+    assert (try put_to_net(mut out, .Event(.Shape(bloodmoon.wire.PointerImage { hot_x: 2, ..shape(1) })))) is .Err(_)
+    assert (try put_to_screen(mut out, .Input(.Key { usage: 1, down: true }))) is .Err(_)
+}
+
+test "a new Screen is started as the old one was, and the numbers go on" {
+    let f = Far.new()
+    assert f.tell(.Start(ANY)) is .None && f.left() == .Some(.Status(.Starting))
+    assert f.arrived() == [ToScreen.Start(ANY)]
+    f.started()
+    assert f.heard(.Stream(config(1)))? == .Some(.Stream(config(1)))
+    assert f.heard(.Frame(frame(1, 0)))? == .Some(.Frame(frame(1, 0)))
+    let _ = f.heard(.Frame(frame(9, 8)))?
+    let _ = f.heard(.Shape(shape(4)))?
+    assert f.tell(.BuildOn(8)) == .Some(.BuildOn(8))
+    let _ = f.tell(.Bitrate(5_000_000))
+    let _ = f.tell(.Hold(true))
+
+    assert f.left() == .Some(.Status(.Starting))
+    assert f.tell(.BuildOn(9)) is .None
+    assert f.arrived() == [ToScreen.Start(bloodmoon.seams.Wanted { bits_per_second: 5_000_000, ..ANY }), .Hold(true)]
+    f.started()
+    assert f.heard(.Stream(config(1)))? == .Some(.Stream(config(2)))
+    let first = bloodmoon.wire.Frame { config: 2, frame: 10, ..frame(1, 0) }
+    assert f.heard(.Frame(frame(1, 0)))? == .Some(.Frame(first))
+    let second = bloodmoon.wire.Frame { config: 2, frame: 11, base: 10, ..frame(1, 0) }
+    assert f.heard(.Frame(frame(2, 1)))? == .Some(.Frame(second))
+    assert f.heard(.Pointer(bloodmoon.wire.PointerPlace { shape: 1, x: 0, y: 0 }))? == .Some(.Pointer(bloodmoon.wire.PointerPlace { shape: 5, x: 0, y: 0 }))
+    assert f.heard(.Pointer(bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }))? == .Some(.Pointer(bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }))
+    // A frame of the old one is no help, and one of this one has its own number here.
+    assert f.tell(.BuildOn(9)) == .Some(.BuildOn(0)) && f.tell(.BuildOn(11)) == .Some(.BuildOn(2))
+
+    // What was still under way when it was stopped isn't shown, but counts.
+    let _ = f.tell(.Stop)
+    assert f.heard(.Frame(frame(3, 2)))? is .None && f.left() is .None && f.arrived().is_empty()
+    let _ = f.tell(.Start(ANY))
+    f.started()
+    assert f.heard(.Frame(frame(1, 0)))? == .Some(.Frame(bloodmoon.wire.Frame { config: 3, frame: 13, ..frame(1, 0) }))
+}
+
+test "what was under way before a new start doesn't reach the next viewer" {
+    let f = Far.new()
+    let _ = f.arrived()
+    let _ = f.tell(.Start(ANY))
+    f.started()
+    assert f.heard(.Frame(frame(1, 0)))? is .Some(_)
+    let _ = f.tell(.Start(ANY))
+    let _ = f.tell(.Start(ANY))
+    assert f.heard(.Frame(frame(2, 1)))? is .None
+    f.started()
+    assert !f.is_current() && f.heard(.Frame(frame(3, 2)))? is .None
+    f.started()
+    assert f.is_current() && f.heard(.Frame(frame(4, 0)))? == .Some(.Frame(frame(4, 0)))
+}
+
+test "numbers that would run over are refused" {
+    let f = Far.new()
+    let _ = f.tell(.Start(ANY))
+    let _ = f.arrived()
+    let _ = f.heard(.Frame(frame(std.u32.MAX, 1)))?
+    let _ = f.arrived()
+    assert (try f.heard(.Frame(frame(1, 0)))) is .Err(_)
+}

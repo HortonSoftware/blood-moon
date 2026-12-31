@@ -12,8 +12,10 @@ Package {
             "GetSystemDirectoryA", "RemoveDirectoryA", "SetDefaultDllDirectories", "SHGetFolderPathW", "IsUserAnAdmin", "ShellExecuteExW",
             "GetExitCodeProcess", "MoveFileExW", "GetModuleHandleW", "FindResourceW", "SizeofResource", "LoadResource", "LockResource",
             "MessageBoxW", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "GetStdHandle", "AttachConsole",
+            "OpenSCManagerW", "OpenServiceW", "CreateServiceW", "ChangeServiceConfigW", "ChangeServiceConfig2W", "StartServiceW", "ControlService",
+            "QueryServiceStatusEx", "DeleteService", "CloseServiceHandle", "GetLastError", "LookupAccountNameW", "ConvertSidToStringSidW", "LocalFree",
         ]
         // No console window.
-        windows: Link { libs: ["user32", "shell32", "ole32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        windows: Link { libs: ["user32", "shell32", "ole32", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

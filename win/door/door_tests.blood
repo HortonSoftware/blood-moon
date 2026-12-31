@@ -13,6 +13,35 @@ test "an address that waits already isn't asked about twice" {
     assert take_question(box) is .None
 }
 
+test "off is remembered" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f")?
+        assert !is_off("/f")
+        for on in [true, true, false, false] { assert set_off("/f", on) && is_off("/f") == on }
+        // Where nothing can be written, it says so.
+        assert !set_off("/nowhere", true)
+    }
+}
+
+test "what the host does comes back as the same, and anything else is only starting" {
+    for d in [Doing.Starting, .NoTailscale, .Ready, .Connected, .NoEncoder, .PortTaken, .Stopped] { assert doing_of(word_of(d)) == d }
+    assert doing_of(77) == .Starting && doing_of(std.u64.MAX) == .Starting
+}
+
+test "how things are comes back as the same, and nothing else is taken" {
+    for f in [
+        Facts { doing: .Connected, off: false, screen: true, device: .Some("nSomething1CNTRL") }, Facts { doing: .Starting, off: true, screen: false, device: .None },
+        Facts { doing: .NoEncoder, off: false, screen: true, device: .Some("x".repeat(64)) },
+    ] { assert read_facts(put_facts(f)) == .Some(f.clone()) }
+    let b = put_facts(Facts { doing: .Ready, off: false, screen: true, device: .None })
+    assert read_facts(b[..STATE_LEN - 1]) is .None
+    b[2] = 65
+    assert read_facts(b) is .None
+    b[2] = 1
+    b[3] = 0xFF
+    assert read_facts(b) is .None
+}
+
 /// Only the test asks for it: the rules of an object, as Windows writes them.
 @target(os: "windows")
 priv extern service Rules {

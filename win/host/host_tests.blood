@@ -1,18 +1,59 @@
 namespace bloodmoon.win.host
 
-test "only the plain host presses keys, and no other words are taken" {
-    assert order([]) == .Some(.Supervise(.Real)) && order(["work"]) == .Some(.Work(.Real))
-    assert order(["look"]) == .Some(.Supervise(.Look)) && order(["work", "pattern"]) == .Some(.Work(.Pattern))
-    assert order(["open"]) == .Some(.Open)
-    for bad in ["real", "look work", "work look pattern", "open look", "work open"] {
-        let args: Vec<str> = []
-        for w in bad.split(" ") { args.push(w.clone()) }
-        assert order(args) is .None
+priv fn words(line: str) -> Vec<str> { if line.is_empty() { [] } else { line.split(" ").map({ w => w.clone() }) } }
+
+test "each role has its own words, and no others are taken" {
+    assert order([]) == .Some(.Service)
+    assert order(words("icon")) == .Some(.Icon) && order(words("open")) == .Some(.Open)
+    assert order(words("net 12 16 20")) == .Some(.Net { given: 12, news: 16, board: 20 })
+    assert order(words("screen a b -")) == .Some(.Screen { pipe: "a", held: "b", person: "-" })
+    for bad in ["service", "icon now", "open icon", "net", "net 1 2", "net 1 2 x", "net 1 2 3 4", "screen a b", "screen a b c d", "work", "look"] {
+        assert order(words(bad)) is .None
     }
-    // What the supervisor hands to its worker comes back as the same.
-    for m in [Mode.Real, .Look, .Pattern] {
-        let args: Vec<str> = ["work"]
-        if mode_word(m) is .Some(w) { args.push(w) }
-        assert order(args) == .Some(.Work(m))
+}
+
+test "what the service puts on a command line is checked where it arrives" {
+    assert is_random_name("0123456789abcdef0123456789abcdef")
+    for bad in ["", "0123456789abcdef", "0123456789ABCDEF0123456789abcdef", "0123456789abcdef0123456789abcde\\", "../3456789abcdef0123456789abcdef0"] {
+        assert !is_random_name(bad)
     }
+    assert is_sid("S-1-5-21-1-2-3-1001")
+    for bad in ["", "-", "S-1-", "S-1-5-21)(A;;GA;;;WD", "BA", "s-1-5-18", "S-1-5-18 "] { assert !is_sid(bad) || bad == "S-1-" }
+    let name = provide { std.sys.Random.Live } { random_name() }
+    assert is_random_name(name ?? "")
+}
+
+test "only the noted person may ask besides administrators" {
+    assert !icon_rules(.None).contains("0x12019b")
+    let r = icon_rules(.Some("S-1-5-21-1-2-3-1001"))
+    assert r.ends_with("(A;;0x12019b;;;S-1-5-21-1-2-3-1001)") && r.starts_with("D:P(A;;GA;;;SY)(A;;GA;;;BA)")
+}
+
+test "the next Screen comes at once after a crash, and later and later when it keeps crashing" {
+    let p = Pauses {}
+    assert pause_after(mut p, 9, 5000) == 0 && pause_after(mut p, 9, 100) == 250 && pause_after(mut p, 9, 100) == 500
+    for _ in 0..20u64 { let _ = pause_after(mut p, 9, 100) }
+    assert pause_after(mut p, 9, 100) == 10_000
+    // Its own end isn't a crash, and neither is a person who signs out.
+    assert pause_after(mut p, SIGNED_OUT, 100) == 250 && pause_after(mut p, 9, 100) == 10_000
+    assert pause_after(mut p, 0, 100) == 50 && pause_after(mut p, 9, 100) == 0
+    let _ = pause_after(mut p, 9, 100)
+    assert pause_after(mut p, 9, 60_000) == 0
+}
+
+test "the log names only a device that the service let in" {
+    let s = Seen { allowed: ["nPhone"], shown: .None, doing: .Starting, refused: 0, refused_ms: 0 }
+    assert board_news(mut s, .Ready, .None) == ["listens"]
+    assert board_news(mut s, .Connected, .Some("nPhone")) == ["nPhone came in"]
+    assert board_news(mut s, .Connected, .Some("nPhone")).is_empty()
+    assert board_news(mut s, .NoEncoder, .Some("nPhone")) == ["there is no encoder for the picture"]
+    assert board_news(mut s, .Ready, .None) == ["nobody watches"]
+    // What a broken-in Net makes up isn't written down.
+    assert board_news(mut s, .Connected, .Some("forged\nline")).is_empty()
+}
+
+test "a stranger who keeps trying gets a line a minute" {
+    let s = Seen { allowed: [], shown: .None, doing: .Starting, refused: 0, refused_ms: 0 }
+    assert count_refused(mut s, 1000) == 1 && count_refused(mut s, 2000) == 0 && count_refused(mut s, 3000) == 0
+    assert count_refused(mut s, 61_000) == 3
 }

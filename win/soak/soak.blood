@@ -35,8 +35,8 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let fast = rate(std.os.args())
         provide {
-            std.Unsafe, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries,
-            bloodmoon.win.encode.WinSource(.Alone { picture: .Scroll, rate: fast }), bloodmoon.sim.MemoryNet, bloodmoon.far.NoHands, bloodmoon.far.AnyoneMayEnter,
+            std.Unsafe, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries,
+            bloodmoon.win.encode.WinSource(.Alone { picture: .Scroll, rate: fast }, 0), bloodmoon.sim.MemoryNet, bloodmoon.far.NoHands, bloodmoon.far.AnyoneMayEnter,
             bloodmoon.host.DoorHere
         } {
             let args = std.os.args()

@@ -1,0 +1,114 @@
+/// The screen as Net sees it. Screen may end and come again at any time: this keeps what was wished for, and makes the numbers of
+/// all of them one row, as `HostSource` promises.
+namespace bloodmoon.inner
+
+pub struct Far {
+    /// What to start again on the next Screen.
+    priv wanted: Option<bloodmoon.seams.Wanted>,
+    priv held: bool,
+    priv here: bool,
+    /// How many `Start`s Screen hasn't answered yet. What comes before the answer is from before.
+    priv unheard: u32,
+    /// What the Screens before this one used up, and the highest of all.
+    priv frames: (u32, u32),
+    priv configs: (u16, u16),
+    priv shapes: (u32, u32),
+}
+
+pub fn Far.new() -> Far { Far { wanted: .None, held: false, here: false, unheard: 0, frames: (0, 0), configs: (0, 0), shapes: (0, 0) } }
+
+/// A new Screen is there. What it has to hear first.
+pub fn Far.arrived(mut f: Far) -> Vec<ToScreen> {
+    f.here = true
+    f.frames.0 = f.frames.1
+    f.configs.0 = f.configs.1
+    f.shapes.0 = f.shapes.1
+    f.unheard = 0
+    let .Some(w) = f.wanted else { return [] }
+    f.unheard = 1
+    let out: Vec<ToScreen> = [.Start(w)]
+    if f.held { out.push(.Hold(true)) }
+    out
+}
+
+/// Screen is gone. The viewer hears that it starts again, if it was watching.
+pub fn Far.left(mut f: Far) -> Option<bloodmoon.seams.SourceEvent> {
+    f.here = false
+    if f.wanted.is_some() { .Some(.Status(.Starting)) } else { .None }
+}
+
+/// Notes what goes to Screen and puts its own numbers in. `.None` when there is nothing to send.
+pub fn Far.tell(mut f: Far, move m: ToScreen) -> Option<ToScreen> {
+    let out: ToScreen = match move m {
+        .Start(w) => {
+            f.wanted = .Some(w)
+            f.held = false
+            if f.here { f.unheard += 1 }
+            .Start(w)
+        }
+        .Stop => {
+            f.wanted = .None
+            f.held = false
+            .Stop
+        }
+        .Bitrate(bits) => {
+            if f.wanted is .Some(w) { f.wanted = .Some(bloodmoon.seams.Wanted { bits_per_second: bits, ..w }) }
+            .Bitrate(bits)
+        }
+        .Hold(on) => {
+            f.held = on
+            .Hold(on)
+        }
+        // A frame of a Screen that is gone helps nobody here.
+        .BuildOn(n) => .BuildOn(std.u32.saturating_sub(n, f.frames.0))
+        other => move other
+    }
+    if f.here { .Some(move out) } else { .None }
+}
+
+/// Screen has answered a `Start`.
+pub fn Far.started(mut f: Far) { f.unheard = std.u32.saturating_sub(f.unheard, 1) }
+
+/// Whether what Screen says now is about the newest `Start`.
+pub fn Far.is_current(f: Far) -> bool { f.wanted.is_some() && f.unheard == 0 }
+
+/// The event with numbers that rise over all Screens. `.None` for one that came after `Stop` or before the newest `Start`.
+pub fn Far.heard(mut f: Far, move e: bloodmoon.seams.SourceEvent) -> Option<bloodmoon.seams.SourceEvent> fails { Bad } {
+    f.count(e)?
+    if !f.is_current() { return .None }
+    .Some(match move e {
+        .Stream(c) => .Stream(bloodmoon.wire.StreamConfig { config: c.config + f.configs.0, ..c })
+        .Frame(x) => {
+            x.config += f.configs.0
+            x.frame += f.frames.0
+            if x.base != 0 { x.base += f.frames.0 }
+            .Frame(move x)
+        }
+        .Shape(s) => {
+            s.shape += f.shapes.0
+            .Shape(move s)
+        }
+        .Pointer(p) => .Pointer(bloodmoon.wire.PointerPlace { shape: if p.shape == 0 { 0 } else { p.shape + f.shapes.0 }, ..p })
+        .Status(s) => .Status(s)
+    })
+}
+
+/// Notes the highest numbers, and refuses what would run over.
+priv fn Far.count(mut f: Far, e: bloodmoon.seams.SourceEvent) fails { Bad } {
+    match e {
+        .Stream(c) => {
+            need(c.config <= std.u16.MAX - f.configs.0)?
+            f.configs.1 = std.num.max(f.configs.1, c.config + f.configs.0)
+        }
+        .Frame(x) => {
+            need(x.config <= std.u16.MAX - f.configs.0 && x.frame <= std.u32.MAX - f.frames.0)?
+            f.frames.1 = std.num.max(f.frames.1, x.frame + f.frames.0)
+        }
+        .Shape(s) => {
+            need(s.shape <= std.u32.MAX - f.shapes.0)?
+            f.shapes.1 = std.num.max(f.shapes.1, s.shape + f.shapes.0)
+        }
+        .Pointer(p) => need(p.shape <= std.u32.MAX - f.shapes.0)?
+        .Status(_) => ()
+    }
+}

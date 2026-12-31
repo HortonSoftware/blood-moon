@@ -1,0 +1,125 @@
+/// Which desktop gets the keys, and whether it may be shown. For the host's process that runs as SYSTEM and follows the screen through
+/// sign-in, the lock screen and an administrator's question. See `docs/LOCKSCREEN.md`, section 3.
+namespace bloodmoon.win.capture
+
+@target(os: "windows")
+pub shareable extern service Look {
+    fn about_object(object: u64, which: i32, to: u64, n: u32, mut needed: u32) -> i32 = "GetUserObjectInformationW";
+    fn use_desktop(desktop: u64) -> i32 = "SetThreadDesktop";
+    fn ask_session(server: u64, session: u32, what: i32, mut at: u64, mut n: u32) -> i32 = "WTSQuerySessionInformationW";
+    fn free_answer(at: u64) = "WTSFreeMemory";
+    fn user_token(session: u32, mut token: u64) -> i32 = "WTSQueryUserToken";
+    fn token_facts(token: u64, which: i32, into: u64, n: u32, mut needed: u32) -> i32 = "GetTokenInformation";
+    fn is_same_account(a: u64, b: u64) -> i32 = "EqualSid";
+}
+
+/// What the viewer may see and do now.
+@derive(Copy, Eq, Show)
+pub enum Sight {
+    /// The person's own desktop, or an administrator's question on it.
+    Own,
+    /// The sign-in screen or a lock screen.
+    LockScreen,
+    /// Another person is at work, or Windows doesn't say. No picture and no key.
+    Nothing,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Whose { Nobody, Person, SomebodyElse }
+
+@derive(Copy, Eq, Show)
+priv enum Page {
+    None,
+    /// The ordinary desktop, and also the lock screen's page with the clock.
+    Ordinary,
+    /// The pages for passwords, and an administrator's question.
+    Winlogon,
+}
+
+/// Windows says that it is unlocked up to half a second late. So over somebody else's session the ordinary desktop counts as a lock screen
+/// only when nothing has changed for this long.
+priv const STEADY_US: u64 = 1_000_000
+
+/// `flag` is Windows' own: 0 locked, 1 not, and anything else means that it doesn't know.
+priv fn judge(whose: Whose, flag: i32, page: Page, steady_us: u64) -> Sight {
+    if whose == .Nobody { return .LockScreen }
+    if flag == 1 && whose == .Person { return .Own }
+    if flag == 0 && (whose == .Person || page == .Winlogon || steady_us >= STEADY_US) { return .LockScreen }
+    .Nothing
+}
+
+/// Whose computer it is and which session is looked at, for two threads.
+@derive(Copy) @repr(C)
+pub struct Guard { pub session: u32, unused: u32 = 0, pub person: u64 }
+
+/// One thread's view. That thread must own no window, or Windows refuses to move it.
+@derive(Copy)
+pub struct Eyes { guard: Guard, on: bool, desktop: u64 = 0, page: Page = .None, whose: Option<Whose> = .None, flag: i32 = -1, since_us: u64 = 0 }
+
+/// `guard` is the address of a `Guard`, or 0 for a program that is started by the person and sees what they see.
+pub fn Eyes.open(guard: u64) -> Eyes needs { std.Unsafe } {
+    if guard == 0 { return Eyes { guard: Guard { session: 0, person: 0 }, on: false } }
+    Eyes { guard: std.ffi.MutPtr.from_raw<Guard>(guard).read(), on: true }
+}
+/// Call it last, when the thread needs no desktop any more.
+pub fn Eyes.close(e: Eyes) needs { Win } { if e.desktop != 0 { let _ = Win.close_desktop(e.desktop) } }
+
+/// Moves this thread to the desktop that gets the keys. True when that is another one than before.
+pub fn Eyes.follow(mut e: Eyes) -> bool needs { Win, Look, std.Unsafe } {
+    if !e.on { return false }
+    // All rights: to draw nothing, but to press keys and take pictures there.
+    let input = Win.open_input_desktop(0, 0, 0x1000_0000)
+    if input == 0 { return false }
+    let page = page_of(input)
+    if page == e.page && e.desktop != 0 { let _ = Win.close_desktop(input); return false }
+    if Look.use_desktop(input) == 0 { let _ = Win.close_desktop(input); return false }
+    e.close()
+    e.desktop = input
+    e.page = page
+    e.since_us = now_us()
+    true
+}
+
+priv fn page_of(desktop: u64) -> Page needs { Win, Look, std.Unsafe } {
+    let at = block(512)
+    if at == 0 { return .Ordinary }
+    defer give_back(at)
+    let n: u32 = 0
+    if Look.about_object(desktop, 2, at, 510, mut n) == 0 { return .Ordinary }
+    // "Winlogon", in Windows' two-byte letters.
+    if get64(at) == 0x006C_006E_0069_0057 && get64(at + 8) == 0x006E_006F_0067_006F && get32(at + 16) & 0xFFFF == 0 { .Winlogon } else { .Ordinary }
+}
+
+/// What may be shown and pressed now. In doubt nothing.
+pub fn Eyes.look(mut e: Eyes) -> Sight needs { Win, Look, std.Unsafe } {
+    if !e.on { return .Own }
+    let at: u64 = 0
+    let n: u32 = 0
+    // 5: who is signed in there.
+    if Look.ask_session(0, e.guard.session, 5, mut at, mut n) == 0 || at == 0 { return .Nothing }
+    let nobody = n < 2 || std.ffi.MutPtr.from_raw<u16>(at).read() == 0
+    Look.free_answer(at)
+    if nobody { return .LockScreen }
+    // A session keeps its person until it ends.
+    if e.whose is .None { e.whose = whose(e.guard) }
+    at = 0
+    // 25: the level, the session, its state, and then the flag.
+    let flag: i32 = -1
+    if Look.ask_session(0, e.guard.session, 25, mut at, mut n) != 0 && at != 0 && n >= 20 { flag = get32(at + 16).to_i32() }
+    if at != 0 { Look.free_answer(at) }
+    let now = now_us()
+    if flag != e.flag { e.flag = flag; e.since_us = now }
+    judge(e.whose ?? .SomebodyElse, flag, e.page, std.u64.saturating_sub(now, e.since_us))
+}
+
+priv fn whose(g: Guard) -> Option<Whose> needs { Win, Look, std.Unsafe } {
+    let token: u64 = 0
+    if Look.user_token(g.session, mut token) == 0 { return .None }
+    defer { let _ = Win.close(token) }
+    let at = block(256)
+    if at == 0 { return .None }
+    defer give_back(at)
+    let n: u32 = 0
+    if Look.token_facts(token, 1, at, 256, mut n) == 0 { return .None }
+    .Some(if g.person != 0 && Look.is_same_account(get64(at), g.person) != 0 { .Person } else { .SomebodyElse })
+}

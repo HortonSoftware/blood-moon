@@ -1,0 +1,137 @@
+/// The service's thread that keeps one Screen in the session on the screen, for as long as there is a Net to give its pipe to.
+namespace bloodmoon.win.host
+
+@target(os: "windows")
+@c_fn("bloodmoon_service_screen")
+priv fn keep_entry(at: u64) -> u32 {
+    provide { std.Unsafe, Os, bloodmoon.win.capture.Win, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } { keep_screen(at) }
+    0
+}
+
+/// The memory with the held keys of one session. It has to outlive a Screen that crashes, and another session's keys are no business of it.
+priv struct Held { session: u32, name: str, at: u64, memory: u64 }
+/// Far more than anybody has people signed in.
+priv const MOST_HELD: u64 = 8
+
+/// `.None` when Windows gives none, or when somebody has one with this name already.
+priv fn held_for(mut all: Vec<Held>, session: u32) -> Option<(str, u64)> needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Random } {
+    for h in all { if h.session == session { return .Some((h.name.clone(), h.at)) } }
+    let name = random_name()?
+    let how = about(.Some(ONLY_SYSTEM), false)
+    if how == 0 { return .None }
+    let text = wide(held_name(name))
+    let memory = Os.new_memory(NO_FILE, how, 4, 0, HELD_LEN.to_u32(), text)
+    let is_old = Os.last_error() == 183
+    drop_about(how)
+    bloodmoon.win.capture.give_back(text)
+    if memory == 0 || is_old { close(memory); return .None }
+    let at = Os.map(memory, 6, 0, 0, HELD_LEN)
+    if at == 0 { close(memory); return .None }
+    if all.len() >= MOST_HELD {
+        let _ = Os.unmap(all[0].at)
+        close(all[0].memory)
+        all.drop_front(1)
+    }
+    all.push(Held { session, name: name.clone(), at, memory })
+    .Some((name, at))
+}
+
+priv fn keep_screen(at: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let c = central(at)
+    let pauses = Pauses {}
+    let held: Vec<Held> = []
+    while !is_set(c.stop) {
+        let session = Os.console()
+        // Between two sessions Windows names none for a moment.
+        if session == NO_SESSION || word(at, NET_AT) == 0 || is_set(c.off) {
+            let _ = bloodmoon.win.capture.Win.wait_any(2, [c.stop, c.look], 0, if session == NO_SESSION { 100 } else { 1000 })
+            continue
+        }
+        let began = std.sys.Clock.now()
+        let code = one_screen(at, session, mut held)
+        let ran_ms = (std.sys.Clock.now() - began) / 1_000_000
+        let wait_ms = if code is .Some(n) { pause_after(mut pauses, n, ran_ms) } else { pause_after(mut pauses, 1, 0) + 250 }
+        let _ = bloodmoon.win.capture.Win.wait(c.stop, wait_ms.to_u32())
+    }
+}
+
+/// Starts one, gives its pipe to Net, and waits until it has ended. Gives its exit code, or `.None` when it never got so far.
+priv fn one_screen(at: u64, session: u32, mut all: Vec<Held>) -> Option<u32>
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let c = central(at)
+    let .Some(held) = held_for(mut all, session) else { note("screen: Windows gives no memory for it, ${Os.last_error()}"); return .None }
+    let name = random_name()?
+    let pipe = new_pipe("${PIPES}screen-${name}", 3, ONLY_SYSTEM)
+    if pipe == 0 { note("screen: Windows gives no pipe for it, ${Os.last_error()}"); return .None }
+    let token = screen_token(session)
+    let child = start(token, "screen ${name} ${held.0} ${person() ?? "-"}", "winsta0\\winlogon", [], 0, 0)
+    let error = Os.last_error()
+    close(token)
+    if child.process == 0 { close(pipe); note("screen: can't be started in session ${session}, Windows says ${error}"); return .None }
+    go(child)
+    note("screen: ${child.id} started in session ${session}")
+    let given = meet(c, pipe, child) && give(at, pipe)
+    // From now on only Net has our end, so Screen notices when Net is gone.
+    close(pipe)
+    if given { put_word(at, SCREEN_AT, 1) } else { let _ = Os.end_process(child.process, 9) }
+    let fault: (u64, u64) = (0, 0)
+    while bloodmoon.win.capture.Win.wait_any(3, [child.process, c.stop, c.look], 0, 1000) != 0 {
+        fault = note_new_fault(held.1, fault)
+        if Os.console() == session && word(at, NET_AT) != 0 && !is_set(c.off) && !is_set(c.stop) { continue }
+        // Its time is over. It lets go of all keys and ends by itself, unless it hangs. While Net says goodbye to its viewer, it still has the pipe.
+        if bloodmoon.win.capture.Win.wait(child.process, 7000) != 0 { note("screen: ${child.id} hangs"); let _ = Os.end_process(child.process, 9) }
+    }
+    let _ = note_new_fault(held.1, fault)
+    put_word(at, SCREEN_AT, 0)
+    let code: u32 = 0
+    let _ = Os.exit_code(child.process, mut code)
+    close(child.process)
+    note("screen: ${child.id} ended with ${code}")
+    .Some(code)
+}
+
+/// Waits until the process that was just started has opened the pipe. It may end before that: Windows does so while a person signs out.
+priv fn meet(c: Central, pipe: u64, child: Child) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let record = bloodmoon.win.capture.block(RECORD)
+    let event = new_event(true)
+    if record == 0 || event == 0 { return false }
+    bloodmoon.win.capture.put64(record + 24, event)
+    let error = if Os.connect(pipe, record) != 0 { 535u32 } else { Os.last_error() }
+    // 535: it is there already. 997: under way.
+    let here = error == 535 || (error == 997 && bloodmoon.win.capture.Win.wait_any(3, [event, child.process, c.stop], 0, 5000) == 0)
+    if !here && error == 997 {
+        let _ = Os.cancel(pipe, record)
+        let n: u32 = 0
+        let _ = Os.result(pipe, record, mut n, 1)
+    }
+    close(event)
+    bloodmoon.win.capture.give_back(record)
+    let who: u32 = 0
+    if !here || Os.client(pipe, mut who) == 0 { return false }
+    if who != child.id { note("screen: another process, ${who}, came to its pipe"); return false }
+    true
+}
+
+/// Puts our end into Net and tells it. False when there is no Net now.
+priv fn give(at: u64, pipe: u64) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let c = central(at)
+    let done: u64 = 0
+    bloodmoon.win.capture.Win.lock(c.lock)
+    let net = word(at, NET_AT)
+    // 2: with the same rights.
+    if net != 0 && Os.duplicate(Os.this_process(), pipe, net, mut done, 0, 0, 2) != 0 {
+        // First the handle and then the count, which is what Net looks at.
+        bloodmoon.win.capture.put64(c.given + 8, done)
+        bloodmoon.win.capture.put64(c.given, bloodmoon.win.capture.get64(c.given) + 1)
+        let _ = bloodmoon.win.capture.Win.set_event(c.news)
+    } else { done = 0 }
+    bloodmoon.win.capture.Win.unlock(c.lock)
+    done != 0
+}
+
+/// Writes down what went wrong with the picture last, when that is something new.
+priv fn note_new_fault(held: u64, before: (u64, u64)) -> (u64, u64) needs { std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now = (bloodmoon.win.capture.get64(held + STEP_AT), bloodmoon.win.capture.get64(held + CODE_AT))
+    if now != before && now.0 != 0 { note("screen: no picture for a moment, ${bloodmoon.win.capture.step_of(now.0)} ${now.1.to_u32()}") }
+    now
+}

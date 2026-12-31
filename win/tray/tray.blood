@@ -39,23 +39,20 @@ pub shareable extern service Shell {
 /// What the thread and the window share. It lies outside Blood's memory, because Windows calls the window by itself.
 @derive(Copy) @repr(C)
 priv struct Desk {
-    /// Set to stop the whole host.
-    stop: u64,
+    /// The address of the `asks` that `new_asks` made.
+    asks: u64,
     /// Set while sharing is off.
     off: u64,
     /// Set to end this thread.
     done: u64,
     thread: u64,
     board: bloodmoon.win.door.Board,
-    folder: u64,
-    session: u64,
     /// What Windows sends when the bar was made anew, and all icons are gone.
     anew: u32,
     is_there: u32,
     /// How many times the timer still passes before the icon is tried again.
     rest: u32,
-    /// Bit 0: the icon was put there at least once. The supervisor's log says so.
-    said: u32,
+    unused: u32,
     icons: [u64; 2],
     words: u64,
     data: u64,
@@ -82,16 +79,29 @@ pub const QUIT: u64 = 2
 pub const CHECK: u64 = 3
 priv const TICK_MS: u32 = 300
 
-/// Shows the icon until `hide`. `stop` and `off` are Windows events without automatic reset: the menu sets them. 0 when there is
-/// no thread, and then the host goes on without an icon.
-pub fn show(stop: u64, off: u64, board: bloodmoon.win.door.Board, folder: str, session: u64) -> u64
+/// Memory for what the person chooses: an event, which is set for each choice, and then the newest choice or 0.
+pub fn new_asks(event: u64) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(16)
+    if at != 0 { bloodmoon.win.capture.put64(at, event) }
+    at
+}
+/// `TOGGLE`, `QUIT`, or 0 when there is no new choice.
+pub fn take_choice(asks: u64) -> u64 needs { std.Unsafe } {
+    let what = bloodmoon.win.capture.get64(asks + 8)
+    if what != 0 { bloodmoon.win.capture.put64(asks + 8, 0) }
+    what
+}
+
+/// Shows the icon until `hide`. `off` is a Windows event that is set while sharing is off. The menu changes nothing by itself: what the
+/// person chooses goes into `asks`. 0 when there is no thread.
+pub fn show(asks: u64, off: u64, board: bloodmoon.win.door.Board) -> u64
     needs { bloodmoon.win.capture.Win, std.Unsafe, Shell } {
     let at = bloodmoon.win.capture.block(std.mem.size_of<Desk>() + DATA_LEN)
     if at == 0 { return 0 }
     let place = std.ffi.MutPtr.from_raw<Desk>(at)
     let desk = Desk {
-        stop, off, board, session, done: bloodmoon.win.capture.Win.create_event(0, 1, 0, 0), thread: 0, folder: std.hot.box_new_shared<str>(folder.clone())
-        words: std.hot.box_new_shared<Words>(Words { device: "", name: .None, line: "" }), anew: 0, is_there: 0, rest: 0, said: 0, icons: [0, 0], data: at + std.mem.size_of<Desk>(),
+        asks, off, board, done: bloodmoon.win.capture.Win.create_event(0, 1, 0, 0), thread: 0, unused: 0
+        words: std.hot.box_new_shared<Words>(Words { device: "", name: .None, line: "" }), anew: 0, is_there: 0, rest: 0, icons: [0, 0], data: at + std.mem.size_of<Desk>(),
         checking: bloodmoon.win.capture.Win.create_event(0, 1, 0, 0),
     }
     place.write(desk)
@@ -115,16 +125,6 @@ pub fn hide(at: u64) needs { bloodmoon.win.capture.Win, std.Unsafe } {
     let _ = bloodmoon.win.capture.Win.close(done)
     bloodmoon.win.capture.give_back(at)
 }
-
-/// True once, as soon as the icon is there.
-pub fn has_appeared(at: u64) -> bool needs { std.Unsafe } {
-    if at == 0 { return false }
-    let said = std.ffi.MutPtr.from_raw<u32>(at + SAID_AT)
-    if said.read() != 1 { return false }
-    said.write(2)
-    true
-}
-priv const SAID_AT: u64 = 76
 
 /// A box with a line of text, for a program without a window. It waits until the person closes it.
 pub fn tell(text: str) needs { Shell } {
@@ -180,11 +180,9 @@ priv fn run(at: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win, blood
 }
 priv const NOTE: i32 = -21
 
-/// All of it except the thread's handle, which the other thread writes, and `said`, which it changes.
+/// All of it except the thread's handle, which the other thread writes.
 priv fn write_desk(at: u64, d: Desk) needs { std.Unsafe } {
-    let said = std.ffi.MutPtr.from_raw<u32>(at + SAID_AT).read()
     let now = d
-    now.said = if said != 0 { said } else { d.said }
     now.thread = bloodmoon.win.capture.get64(at + THREAD_AT)
     std.ffi.MutPtr.from_raw<Desk>(at).write(now)
 }
@@ -192,7 +190,7 @@ priv fn write_desk(at: u64, d: Desk) needs { std.Unsafe } {
 @target(os: "windows")
 @c_fn("bloodmoon_win_tray_window")
 priv fn window_entry(window: u64, message: u32, w: u64, l: i64) -> i64 {
-    provide { std.Unsafe, Shell, bloodmoon.win.capture.Win, bloodmoon.who.Win, std.sys.SystemFs } {
+    provide { std.Unsafe, Shell, bloodmoon.win.capture.Win, bloodmoon.who.Win } {
         let at = Shell.note(window, NOTE).to_u64()
         if at == 0 { return Shell.usual(window, message, w, l) }
         match message {
@@ -259,7 +257,6 @@ priv fn tick(window: u64, at: u64) needs { std.Unsafe, Shell, bloodmoon.win.capt
     }
     if fresh { let _ = Shell.icon(4, d.data) }
     d.is_there = 1
-    d.said = 1
     write_desk(at, d)
     words(d.words) { mut w => w.line = line.clone() }
 }
@@ -298,7 +295,7 @@ priv fn tip(line: str) -> Vec<u16> {
 /// A menu's line, where a single & would only underline the next letter.
 priv fn menu_text(line: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(line.replace("&", "&&")) }
 
-priv fn open_menu(window: u64, at: u64) needs { std.sys.Fs, std.Unsafe, Shell, bloodmoon.win.capture.Win } {
+priv fn open_menu(window: u64, at: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win } {
     let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
     let menu = Shell.new_menu()
     if menu == 0 { return }
@@ -321,16 +318,11 @@ priv fn open_menu(window: u64, at: u64) needs { std.sys.Fs, std.Unsafe, Shell, b
     if chosen > 0 { choose(at, chosen.to_u64()) }
 }
 
-priv fn choose(at: u64, what: u64) needs { std.sys.Fs, std.Unsafe, Shell, bloodmoon.win.capture.Win } {
+priv fn choose(at: u64, what: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win } {
     let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
-    let folder = loop { if std.hot.try_with_box_mut<str, str>(d.folder, { mut p => p.clone() }) is .Some(p) { break p } }
-    if what == TOGGLE {
-        let off = !is_set(d.off)
-        set_off(folder, off)
-        if off { let _ = bloodmoon.win.capture.Win.set_event(d.off) } else { let _ = Shell.reset(d.off) }
-    } else if what == QUIT {
-        quit(folder, d.session)
-        let _ = bloodmoon.win.capture.Win.set_event(d.stop)
+    if (what == TOGGLE || what == QUIT) && d.asks != 0 {
+        bloodmoon.win.capture.put64(d.asks + 8, what)
+        let _ = bloodmoon.win.capture.Win.set_event(bloodmoon.win.capture.get64(d.asks))
     } else if what == CHECK && d.checking != 0 && !is_set(d.checking) {
         // On a thread of its own: the icon goes on, and quitting doesn't wait. It gets the event only, which stays as long as the program.
         let _ = bloodmoon.win.capture.Win.set_event(d.checking)

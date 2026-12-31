@@ -11,13 +11,13 @@ pub shareable extern service Entries {
 @target(os: "windows")
 @c_fn("bloodmoon_win_capture_thread")
 priv fn capture_entry(at: u64) -> u32 {
-    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, Entries } { capture_thread(read_room(at), at) } }
+    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, Entries } { capture_thread(read_room(at), at) } }
     0
 }
 @target(os: "windows")
 @c_fn("bloodmoon_win_encode_thread")
 priv fn encode_entry(at: u64) -> u32 {
-    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, Entries } { encode_thread(std.ffi.MutPtr.from_raw<Round>(at).read()) } }
+    provide { std.Unsafe } { provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, Entries } { encode_thread(std.ffi.MutPtr.from_raw<Round>(at).read()) } }
     0
 }
 
@@ -47,8 +47,11 @@ priv struct Round {
     slots: [bloodmoon.win.capture.Slot; 4],
 }
 
-/// How long to wait before the screen is tried again.
+/// How long to wait before the screen is tried again. A desktop that has just come up takes a moment, and somebody waits for it.
 priv const RETRY_MS: u32 = 250
+priv const GUARD_RETRY_MS: u32 = 50
+/// A change from one desktop to the next is quicker than this. Only what takes longer is worth a word to the viewer.
+priv const QUIET_US: u64 = 400_000
 /// Failures in a row, other than a missing screen, before it gives up.
 priv const MOST_FAILURES: u32 = 3
 
@@ -56,37 +59,65 @@ priv const MOST_FAILURES: u32 = 3
 priv fn capture_thread(r: Room, at: u64) needs { Native, std.Unsafe } {
     bloodmoon.win.capture.raise_this_thread()
     let images = Images { known: [], next: r.with<u32>() { mut d => d.shape_last } + 1, current: 0, hot_x: 0, hot_y: 0, x: 0, y: 0, visible: false }
+    let guard = r.with<u64>() { mut d => d.guard }
+    let eyes = bloodmoon.win.capture.Eyes.open(guard)
     let failures: u32 = 0
+    let lost_us = bloodmoon.win.capture.now_us()
     loop {
+        let _ = eyes.follow()
+        if !see(r, mut eyes) {
+            let _ = bloodmoon.win.capture.Win.wait(r.free, GUARD_RETRY_MS)
+            let stopped = r.with<bool>() { mut d => d.stop != 0 }
+            if stopped { break }
+            lost_us = bloodmoon.win.capture.now_us()
+            continue
+        }
         let before = r.with<u32>() { mut d => d.next_frame }
-        let fault = try { round(r, at, mut images)?; Option<bloodmoon.win.capture.Fault>.None } catch { f => .Some(f) }
+        let fault = try { round(r, at, mut images, mut eyes)?; Option<bloodmoon.win.capture.Fault>.None } catch { f => .Some(f) }
         let .Some(f) = fault else { break }
-        let locked = f.is_no_screen()
-        let status: bloodmoon.wire.HostStatus = if locked && bloodmoon.win.capture.is_locked() { .Locked } else { .Starting }
+        let no_screen = f.is_no_screen()
+        let status: bloodmoon.wire.HostStatus = if guard == 0 && no_screen && bloodmoon.win.capture.is_locked() { .Locked } else { .Starting }
         let made = r.with<u32>() { mut d => d.next_frame } != before
-        failures = if locked || made { 0u32 } else { failures + 1 }
+        let now = bloodmoon.win.capture.now_us()
+        if made { lost_us = now }
+        failures = if no_screen || made { 0u32 } else { failures + 1 }
         let give_up = failures >= MOST_FAILURES
+        let quiet = guard != 0 && now - lost_us < QUIET_US
         let ends = r.with<bool>() { mut d =>
-            // The first failure of all goes to `start`, which says what is wrong at once.
-            if d.state == 0 || give_up {
+            // The first failure of all goes to the caller, which hears what is wrong at once.
+            if (d.state == 0 && (guard == 0 || !no_screen)) || give_up {
                 d.state = 2
                 d.step = f.step
                 d.code = f.code
-            } else {
-                d.tell(status)
-            }
+            } else if !quiet { d.tell(status) }
             d.state == 2 || d.stop != 0
         }
         let _ = bloodmoon.win.capture.Win.set_event(r.ready)
         if ends { break }
-        let _ = bloodmoon.win.capture.Win.wait(r.free, RETRY_MS)
+        let _ = bloodmoon.win.capture.Win.wait(r.free, if guard == 0 { RETRY_MS } else { GUARD_RETRY_MS })
         let stopped = r.with<bool>() { mut d => d.stop != 0 }
         if stopped { break }
     }
+    eyes.close()
+}
+
+/// Looks whether the screen may be shown now, and tells the caller when that has changed. Without a guard it always may.
+priv fn see(r: Room, mut eyes: bloodmoon.win.capture.Eyes) -> bool needs { Native, std.Unsafe } {
+    let sight = eyes.look()
+    let status: bloodmoon.wire.HostStatus = match sight { .Own => .Showing, .LockScreen => .LockScreen, .Nothing => .Locked }
+    let changed = r.with<bool>() { mut d =>
+        if d.guard == 0 { return false }
+        d.sight = status_code(status)
+        // Before the first stream there is no picture yet, so only a "no" is worth saying.
+        if d.config != 0 || sight == .Nothing { d.tell(status) }
+        d.status != 0
+    }
+    if changed { let _ = bloodmoon.win.capture.Win.set_event(r.ready) }
+    sight != .Nothing
 }
 
 /// One round. It returns when told to stop, and fails when the screen or the encoder is gone.
-priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
+priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capture.Eyes) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     let content = r.with<Content>() { mut d => Content.from_desk(d) }
     let desktop = if content is .Alone { .. } { bloodmoon.win.capture.Desktop.without_screen()? } else { bloodmoon.win.capture.Desktop.open()? }
     defer desktop.close()
@@ -126,7 +157,7 @@ priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe }
     let encoder = start_thread(Entries.encode(), plan)
     if encoder == 0 { fail bloodmoon.win.capture.Fault { step: .Thread, code: 0 } }
     defer end_encoder(r, encoder)
-    if content is .Test { rate, .. } | .Alone { rate, .. } { paint(r, desktop, painter, round, rate)? } else { watch(r, desktop, painter, round, mut images)? }
+    if content is .Test { rate, .. } | .Alone { rate, .. } { paint(r, desktop, painter, round, rate)? } else { watch(r, desktop, painter, round, mut images, mut eyes)? }
     let (step, code) = r.with<(bloodmoon.win.capture.Step, i64)>() { mut d => (d.step, d.code) }
     let stopped = r.with<bool>() { mut d => d.stop != 0 }
     if !stopped { fail bloodmoon.win.capture.Fault { step, code } }
@@ -143,7 +174,7 @@ priv fn end_encoder(r: Room, thread: u64) needs { bloodmoon.win.capture.Win, std
 }
 
 /// Follows the screen until the round is over.
-priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<bloodmoon.win.capture.Painter>, round: Round, mut images: Images)
+priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<bloodmoon.win.capture.Painter>, round: Round, mut images: Images, mut eyes: bloodmoon.win.capture.Eyes)
     needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     let any = true
     let brush = painter
@@ -156,6 +187,8 @@ priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<b
         let .Some(texture) = held else { let _ = bloodmoon.win.capture.Win.wait(r.free, 1); continue }
         let into = round.slots[texture]
         let seen = desktop.next(into, 100, any)?
+        // Asked after the picture was taken, so that nothing goes out that came up just before.
+        if eyes.follow() || !see(r, mut eyes) { fail bloodmoon.win.capture.SCREEN_LOST }
         if seen.picture is .Some(shown_us) {
             any = false
             if brush is .Some(p) {
@@ -311,7 +344,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
     let config = r.with<u32>() { mut d =>
         d.config += 1
         d.state = 1
-        d.tell(.Showing)
+        d.tell_again()
         let _ = d.push(Out {
             is_frame: 0, config: d.config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, rate: round.rate, frame: 0, base: 0,
             shown_us: 0, data: 0, len: 0,

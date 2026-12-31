@@ -1,6 +1,6 @@
 # The lock screen, the sign-in screen and the administrator's question
 
-**State: the design is settled and its risky parts are proven in a virtual machine. The product doesn't do it yet.** After a restart, at the
+**State: built, and tried from end to end in a virtual machine with stand-ins for NVIDIA's encoder and for Tailscale. Not yet tried on a real PC.** After a restart, at the
 lock screen and at an administrator's question, a viewer connects as usual, sees the screen and types, and the same session goes on to
 the desktop.
 
@@ -35,7 +35,7 @@ encoded frames go to Net.
 
     Net  ◄── stdin/stdout, the questions of pkg/who, as today ──►  Service  ── starts ──►  Screen
     Net  ◄──────────── one pipe, the messages of pkg/inner ───────────────────────────►  Screen
-    Icon ◄── one pipe, one byte each way ──►  Service
+    Icon ◄── one pipe: one byte, and 67 back ──►  Service
 
 **Net and Screen.** Service creates `\\.\pipe\ProtectedPrefix\Administrators\bloodmoon-screen-<random>`: a name that only administrators
 can create, access for SYSTEM only, `FILE_FLAG_FIRST_PIPE_INSTANCE`, one instance, `PIPE_REJECT_REMOTE_CLIENTS`. Screen opens it. Service checks that
@@ -52,7 +52,7 @@ rules of `pkg/wire`, an unknown or damaged message closes the pipe, and there is
 
 | To Screen | To Net |
 |---|---|
-| `Start(Wanted)`, `BuildOn(u32)`, `Bitrate(u32)`, `Hold(bool)`, `Stop` | `Started`, `Failed(SourceError)` |
+| `Start(Wanted)` (answered by `Started`, so that what the last one still had to say isn't taken for the new one's), `BuildOn(u32)`, `Bitrate(u32)`, `Hold(bool)`, `Stop` | `Started`, `Failed(SourceError)` |
 | `Input(InputEvent)`, `Motion(Motion)`, `ReleaseAll` | `Stream`, `Frame` (at most 8 MiB), `Pointer`, `Shape`, `Status(HostStatus)` |
 
 There is no message with a path, a name, a command or a desktop to choose.
@@ -64,7 +64,8 @@ There is no message with a path, a name, a command or a desktop to choose.
 - `Status` comes **after** `Stream`, because `apps/host` sets `Showing` on every `Stream`.
 
 **Icon and Service.** A pipe under the same prefix; SYSTEM and administrators may do all, the person's SID may read and write but not
-create an instance. It asks for the state, on, off or quit. Nothing else exists.
+create an instance. It asks for the state, on, off, quit or open, each one byte, and hears what the host does, whether it is off, and the
+ID of the connected device (`win/door/ask.blood`). Nothing else exists.
 
 ## 3. Following the screen
 
@@ -97,7 +98,8 @@ ignored. Windows itself had already let go in the trial, and an extra "up" does 
 moved to the input desktop: before that Windows says that nothing is down. When the pipe to Net breaks, Screen lets go of everything.
 
 **Several people.** Setup keeps the SID of the person it was installed for. Pictures and keys flow only when that person's session is on the
-screen, or nobody is signed in, or it is locked. Screen checks this for each picture and each key, and in doubt sends nothing. A switch of
+screen, or nobody is signed in, or it is locked. Screen checks this for each picture and each key, and in doubt sends nothing. Windows says "locked" up to half
+a second late, so over another person's session the clock page counts as a lock screen only after a second without a change. A switch of
 people or a sign-out changes the console session: Service ends Screen and starts one in the new session. 0xFFFFFFFF from
 `WTSGetActiveConsoleSessionId` means "in between": wait. The viewer's session lives in Net and goes on.
 
@@ -172,58 +174,72 @@ A program that runs as an administrator already has the computer.
 
 ## 7. What was proven
 
-In the virtual machine, December 31, 2026: Windows 11 Enterprise evaluation 10.0.26300.9457, Microsoft Basic Render Driver, 1024x768, with
-`win/lockproof` (Blood). Its pictures of the three screens were looked at,
-before and after a key, and compared with what Hyper-V shows from outside.
+In the virtual machine, December 31, 2026: Windows 11 Enterprise evaluation 10.0.26300.9457, Microsoft Basic Render Driver, 1024x768. The programs were those of the
+real setup, unchanged. The viewer was `win/standin`, which has the session and the network of the real one but no window. Pictures were decoded from
+what it received, looked at, and compared with what Hyper-V shows from outside. Everything ran over loopback.
 
-| Shown | Result |
+| Tried | Result |
 |---|---|
-| Sign-in screen after a restart, nobody signed in | Captured. Escape opened the password page, Space put one dot into it |
-| Sign in through it | Made-up password and Enter. The same process went on to the desktop in the same session. Twice |
-| Lock screen, clock and password page | Captured. Escape and Space as above. The same process before and after, and after unlocking |
-| Administrator's question, for a user (asks a password) and an administrator (Yes and No) | Captured. Tab moved the focus to Yes (looked at for the user's), Escape closed both |
-| Switch of people, 1 → 2 → 3 → 1 | New process in the new session after 0.1 to 0.6 s, pictures after 0.3 to 1.4 s |
-| Sign-out | Windows ends Screen up to five times in 6 s, then a new session. Pictures again 9 s after the order |
-| Crash of Screen | Capture open again after 40 to 230 ms. A held Ctrl stayed down |
-| Service killed | Windows started it again. The old Screen stayed: hence the rule in 1 |
-| Net's rights | LocalService, level 4096, 0 privileges; gets UDP 24870; writing a file is refused |
-| Pipe under the protected prefix | Works across sessions, client's process checked, handed to Net, which read from it |
-| Display off at the lock screen | No new picture, and none at all for a new Screen. A mouse move of nothing turned it on, and so did a lone key-up. The request to stay on held for 99 s with a limit of 60 s |
+| Restart, nobody signed in | The viewer was connected and had a picture about 10 s after Windows started |
+| Sign in, lock, unlock, administrator's question answered with Yes, all by the viewer | One session, never lost. The desktop came 0.1 s after Enter, a new picture 0.5 s after it. A wrong password could be tried again |
+| Display off when a viewer comes | It goes on, picture after a second |
+| Another person signs in | `Locked`, no byte of a picture, and neither the Windows key, a click nor Escape at their administrator's question arrived |
+| That person locks | The lock screen is there, and the viewer went from it to its own session that was still open |
+| Sign-out, switch of people | New Screen in the new session, the same viewer's session goes on. Windows ends Screen up to three times meanwhile |
+| Left Shift held, then: Screen killed, Net killed, Service killed, Service stopped, viewer killed, computer locked | Up again each time: as soon as the end was noticed, and after about 2 s when it was the viewer |
+| After those | Screen: a new picture after 0.4 s, same session. Net or Service: the viewer says hello again, picture after about 2 s |
+| Rights | Net: LocalService, level 4096, 0 privileges, in the job, and the only one with a socket. Icon: the person, level medium |
+| Icon: off, on, quit, open | As in RUNNING.md. Off stays off after an update and a restart |
+| Block while connected | Sent away at once, not let in again, let in after unblocking |
+| Setup: over the released 0.2.0, from its windows and quietly | Blocked devices and "off" kept, also when a list was left from an earlier installation |
+| Setup that can't start its host, over 0.2.0 and over itself | The old files byte for byte, running again after 3 s |
+| First installation with the port taken | Failed after 31 s; only `setup.log` and the block list left |
+| Removal | No service, task, rule, entry, line or file; the block list stays if anybody is on it |
+| The made-up password | In none of our files and logs, no event of Windows, no crash report |
 
-Also seen: Windows ignores Win+L from `SendInput` (Start opened and searched for "l"), so a viewer can't lock that way.
+Found by it and mended: capture gave up at a display that says it has a rate of 0/0, and the first key on another person's lock screen was dropped.
+
+Also seen: Windows ignores Win+L from `SendInput` (Start opened and searched for "l"), so a viewer can't lock that way. `apps/host` says `Showing` for some
+20 ms at every new stream, before `LockScreen` comes again.
 
 **Not proven, because this machine can't show it:**
 - **NVENC as SYSTEM, and on these screens.** There is no NVIDIA card in it. First to try on real hardware.
 - **Tailscale before sign-in.** The machine has no network. The AI PC's Tailscale is set to run unattended (read, not changed); that it answers SYSTEM
-  before anybody signs in follows from its design and was not seen.
-- A real display or TV that is off or unplugged at the lock screen, more than one card, HDR, a high refresh rate.
+  before anybody signs in follows from its design and was not seen. The stand-in can't show whether setup reads the real setting rightly either.
+- The Mac's viewer against this host, and a real network.
+- A real display or TV that is off or unplugged at the lock screen, more than one card, HDR, a high refresh rate, another keyboard layout at the sign-in screen.
 - Windows 10, PIN and face sign-in, BitLocker's question before Windows starts (that one is out of reach for any program).
-- That no other process can open the SYSTEM-only pipe was not shown by itself: the attempts ended with "timeout", because its one instance was taken.
-- The proof doesn't do `pkg/inner`, the held-key board, the check for another person, setup, or a session with a viewer.
+- A person without administrator's rights who installs with another's password: only the parts of it.
+- An attack on the pipes. Their rules were read back from Windows, and no program tried to break them.
+- Running for days.
 
 ## 8. The test machine
 
-`BloodMoon-Test` on the AI PC, made by `win/lockproof/bench.ps1` there, as an administrator. 4 GB, 4 processors, a disk that may grow to 60 GB, no
+`BloodMoon-Test` on the AI PC, made by `win/host/bench.ps1` there, as an administrator. 4 GB, 4 processors, a disk that may grow to 60 GB, no
 network. Accounts `tester` (administrator) and `other`, with a random password that is in `made-up.txt` in the machine's folder and in `C:\proof` in it. Never print it.
 
     bench.ps1 start | stop | restart
     bench.ps1 shot FILE.png          # what its screen shows, from outside
-    bench.ps1 type VK                # a key from outside
+    bench.ps1 type VK                # a key from outside, as a decimal number
     bench.ps1 put FILE TO            # and get FILE TO
     bench.ps1 do 'POWERSHELL'        # as tester, elevated, in session 0
     bench.ps1 tasks                  # makes the tasks below again
     bench.ps1 remove                 # the machine and its folder. The last step does this
 
 - In its session, as somebody: (`bench.ps1 tasks` made them) `Start-ScheduledTask lock-other`, `ask-other` (administrator's question), `off-other` (sign out), and the same with `-tester`. `tsdiscon N` switches people.
-- The proof is the service `BloodMoonProof`. Orders go into `C:\proof\do.txt`: `key VK`, `down VK`, `up VK`, `lone VK`, `nudge`, `awake`, `shot`, `password`, `crash`. Logs and pictures
-  are beside it. `sc.exe delete BloodMoonProof` before the product's service is tried: it holds UDP 24870 too.
-- The display goes off after 60 s there, also while unlocked: the trial set that.
+- The sign-in screen lists whoever was there last first, so the two names change places.
+- The display goes off after 60 s there, also while unlocked: an earlier trial set that.
 - The evaluation says that it has expired, because it has no network to activate. Such a Windows may turn itself off about every hour: `start` it again.
 - One builder at a time. Never do any of this on the AI PC itself.
 
-**Stand-ins, in test builds only:** a `LocalApi` that answers as Tailscale would, for loopback; and an encoder that isn't NVENC (H.264 with
-uncompressed blocks is enough, and a real decoder reads it), with `Desktop.open` accepting a card that isn't NVIDIA's. A shipped program must not
-contain them: a separate `main`, never a switch. They leave the first two points of "not proven" open.
+**Stand-ins.** The shipped programs contain none of them and have no switch for them. `win/standin/build.cmd` builds them, a setup whose host can't work, and the real setup into `out\vm`.
+- `win/standenc` is a DLL with the name and functions of NVIDIA's, in the machine's System32. It makes H.264 of uncompressed blocks, over 1 MB for a full picture.
+- `standin tailscale` answers on Tailscale's pipe. It runs as SYSTEM from a task at start. `netsh interface ipv4 add address "Loopback Pseudo-Interface 1" 100.64.0.1 255.255.255.255`,
+  and the same with `100.64.0.2`, give the host and the viewer their addresses.
+- `standin view FOLDER` is the viewer, and does what is written into `FOLDER\do.txt`. Give its task priority 1: Windows starts tasks with a low one, and then the viewer
+  itself falls silent while somebody signs in.
+
+They leave the first two points of "not proven" open.
 
 ## 9. Who builds what
 

@@ -1,0 +1,279 @@
+/// One pipe, and on it one message after the other:
+///
+///     0  4  length of the body, little-endian
+///     4  1  kind
+///     5  .  body
+///
+/// Each side takes the other for hostile. A message is right in every byte or the pipe is given up. What also goes over the network lies
+/// in here as a packet of `bloodmoon.wire`, so its rules hold and there is no second parser for keys, streams and places.
+/// No message has a path, a name, a command or a desktop to choose.
+namespace bloodmoon.inner
+
+/// From Net to Screen: the calls of `HostSource` and `HostInput`.
+@derive(Eq)
+pub enum ToScreen {
+    Start(bloodmoon.seams.Wanted),
+    BuildOn(u32),
+    Bitrate(u32),
+    Hold(bool),
+    Stop,
+    Input(bloodmoon.wire.InputEvent),
+    Motion(bloodmoon.wire.Motion),
+    ReleaseAll,
+}
+
+/// From Screen to Net: what `HostSource.next` gives, or why it gives nothing more until the next `Start`.
+@derive(Eq)
+pub enum ToNet {
+    /// The newest `Start` was heard, and what comes from now on belongs to it.
+    Started,
+    Event(bloodmoon.seams.SourceEvent),
+    Failed(bloodmoon.seams.SourceError),
+}
+
+@derive(Copy, Eq, Show)
+pub struct Bad {}
+
+priv const HEAD: u64 = 5
+/// The longest body from Net: an `Input` with the longest text fits easily.
+priv const MOST_TO_SCREEN: u64 = bloodmoon.wire.MAX_PACKET
+/// The longest from Screen: a whole frame with its numbers.
+priv const FRAME_FIELDS: u64 = 26
+priv const SHAPE_FIELDS: u64 = 13
+priv const MOST_TO_NET: u64 = bloodmoon.wire.MAX_FRAME + FRAME_FIELDS
+
+priv fn need(ok: bool) fails { Bad } { if !ok { fail Bad {} } }
+
+/// Bytes that came, until they are whole messages.
+pub struct Inbox { priv held: std.bytes.Bytes, priv most: u64 }
+pub fn Inbox.from_net() -> Inbox { Inbox { held: std.bytes.Bytes.new(), most: MOST_TO_SCREEN } }
+pub fn Inbox.from_screen() -> Inbox { Inbox { held: std.bytes.Bytes.new(), most: MOST_TO_NET } }
+pub fn Inbox.push(mut i: Inbox, bytes: [u8]) { i.held.push_bytes(bytes) }
+
+/// The kind and the body of the next message, or `.None` while it isn't whole. What it gives is overwritten here, because it may be a
+/// key of a password.
+priv fn Inbox.take(mut i: Inbox) -> Option<(u8, Vec<u8>)> fails { Bad } {
+    if i.held.len() < HEAD { return .None }
+    let r = std.bytes.Reader.new(i.held)
+    let len = (r.u32_le() ?? 0).to_u64()
+    let kind = r.u8() ?? 0
+    need(len <= i.most)?
+    let whole = HEAD + len
+    if i.held.len() < whole { return .None }
+    let body: Vec<u8> = Vec.with_capacity(len)
+    body.push_bytes(i.held.view_range(HEAD, whole))
+    if i.most == MOST_TO_SCREEN { wipe(mut i.held.slice_mut(0, whole)) }
+    i.held.consume(whole)
+    .Some((kind, move body))
+}
+pub fn wipe(mut b: [u8]) { for n in 0..b.len() { b[n] = 0 } }
+
+pub fn Inbox.next_to_screen(mut i: Inbox) -> Option<ToScreen> fails { Bad } {
+    let .Some(got) = i.take()? else { return .None }
+    let (kind, body) = move got
+    let message = read_to_screen(kind, body)
+    wipe(mut body.view_of_mut())
+    .Some(message?)
+}
+pub fn Inbox.next_to_net(mut i: Inbox) -> Option<ToNet> fails { Bad } {
+    let .Some(got) = i.take()? else { return .None }
+    let (kind, body) = move got
+    .Some(read_to_net(kind, body)?)
+}
+
+/// Starts a message in `out`. `finish` puts the length in.
+priv fn begin(mut out: Vec<u8>, kind: u8) -> u64 {
+    let at = out.len()
+    out.push_u32_le(0)
+    out.push(kind)
+    at
+}
+priv fn finish(mut out: Vec<u8>, at: u64) { out.put_u32_le(at, (out.len() - at - HEAD).to_u32()) }
+
+/// Adds the message to `out`. Fails for one that the other side would refuse.
+pub fn put_to_screen(mut out: Vec<u8>, m: ToScreen) fails { Bad } {
+    let at = begin(mut out, match m { .Start(_) => 1, .BuildOn(_) => 2, .Bitrate(_) => 3, .Hold(_) => 4, .Stop => 5, .Input(_) => 6, .Motion(_) => 7, .ReleaseAll => 8 })
+    match m {
+        .Start(w) => put_wanted(mut out, w)?
+        .BuildOn(n) | .Bitrate(n) => out.push_u32_le(n)
+        .Hold(on) => out.push(if on { 1u8 } else { 0u8 })
+        .Stop | .ReleaseAll => ()
+        .Input(e) => put_packet(mut out, .Viewer, .Input(bloodmoon.wire.InputBatch { first: 1, items: [e.clone()] }))?
+        .Motion(p) => put_packet(mut out, .Viewer, .Motion(p))?
+    }
+    finish(mut out, at)
+}
+
+priv fn read_to_screen(kind: u8, body: [u8]) -> Result<ToScreen, Bad> { try parse_to_screen(kind, body) }
+priv fn parse_to_screen(kind: u8, body: [u8]) -> ToScreen fails { Bad } {
+    let r = std.bytes.Reader.new(body)
+    match kind {
+        1 => .Start(take_wanted(body)?)
+        2 | 3 => {
+            need(body.len() == 4)?
+            let n = r.u32_le() ?? 0
+            if kind == 2 { .BuildOn(n) } else { .Bitrate(n) }
+        }
+        4 => {
+            need(body.len() == 1 && body[0] <= 1)?
+            .Hold(body[0] == 1)
+        }
+        5 | 8 => {
+            need(body.len() == 0)?
+            if kind == 5 { .Stop } else { .ReleaseAll }
+        }
+        6 => match take_packet(body, .Viewer)? {
+            .Input(b) => {
+                need(b.first == 1 && b.items.len() == 1)?
+                .Input(b.items[0].clone())
+            }
+            _ => fail Bad {}
+        }
+        7 => match take_packet(body, .Viewer)? { .Motion(m) => .Motion(m), _ => fail Bad {} }
+        _ => fail Bad {}
+    }
+}
+
+pub fn put_to_net(mut out: Vec<u8>, m: ToNet) fails { Bad } {
+    let at = begin(mut out, match m {
+        .Event(.Stream(_)) => 1, .Event(.Status(_)) => 2, .Event(.Pointer(_)) => 3, .Event(.Frame(_)) => 4, .Event(.Shape(_)) => 5, .Failed(_) => 6, .Started => 7
+    })
+    match m {
+        .Event(.Stream(c)) => put_packet(mut out, .Host, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Stream(c)] }))?
+        .Event(.Status(s)) => put_packet(mut out, .Host, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Status(s)] }))?
+        .Event(.Pointer(p)) => put_packet(mut out, .Host, .Pointer(p))?
+        .Event(.Frame(f)) => {
+            check_frame(f)?
+            out.push_u16_le(f.config)
+            out.push_u32_le(f.frame)
+            out.push_u32_le(f.base)
+            out.push_u64_le(f.shown_us)
+            out.push_u64_le(f.encoded_us)
+            out.push_bytes(f.data)
+        }
+        .Event(.Shape(s)) => {
+            check_shape(s)?
+            out.push_u32_le(s.shape)
+            out.push(if s.blend == .Alpha { 1u8 } else { 2u8 })
+            for n in [s.width, s.height, s.hot_x, s.hot_y] { out.push_u16_le(n) }
+            out.push_bytes(s.data)
+        }
+        .Started => ()
+        .Failed(e) => {
+            out.push(match e { .NoCodec => 1u8, .NoEncoder => 2u8, .NoScreen => 3u8, .System { .. } => 4u8 })
+            out.push_u64_le(if e is .System { code } { code.to_u64() } else { 0u64 })
+        }
+    }
+    finish(mut out, at)
+}
+
+priv fn read_to_net(kind: u8, body: [u8]) -> ToNet fails { Bad } {
+    let r = std.bytes.Reader.new(body)
+    match kind {
+        1 | 2 => match take_packet(body, .Host)? {
+            .Control(b) => {
+                need(b.first == 1 && b.items.len() == 1)?
+                match b.items[0] {
+                    .Stream(c) if kind == 1 => .Event(.Stream(c))
+                    .Status(s) if kind == 2 => .Event(.Status(s))
+                    _ => fail Bad {}
+                }
+            }
+            _ => fail Bad {}
+        }
+        3 => match take_packet(body, .Host)? { .Pointer(p) => .Event(.Pointer(p)), _ => fail Bad {} }
+        4 => {
+            need(body.len() > FRAME_FIELDS)?
+            let f = bloodmoon.wire.Frame {
+                config: r.u16_le() ?? 0, frame: r.u32_le() ?? 0, base: r.u32_le() ?? 0, shown_us: r.u64_le() ?? 0, encoded_us: r.u64_le() ?? 0,
+                data: body[FRAME_FIELDS..].to_vec(),
+            }
+            check_frame(f)?
+            .Event(.Frame(move f))
+        }
+        5 => {
+            need(body.len() > SHAPE_FIELDS)?
+            let shape = r.u32_le() ?? 0
+            let blend: bloodmoon.wire.Blend = match r.u8() ?? 0 { 1 => .Alpha, 2 => .Invert, _ => fail Bad {} }
+            let s = bloodmoon.wire.PointerImage {
+                shape, blend, width: r.u16_le() ?? 0, height: r.u16_le() ?? 0, hot_x: r.u16_le() ?? 0, hot_y: r.u16_le() ?? 0,
+                data: body[SHAPE_FIELDS..].to_vec(),
+            }
+            check_shape(s)?
+            .Event(.Shape(move s))
+        }
+        6 => {
+            need(body.len() == 9)?
+            let what = r.u8() ?? 0
+            let code = (r.u64_le() ?? 0).to_i64()
+            need(what == 4 || code == 0)?
+            .Failed(match what { 1 => .NoCodec, 2 => .NoEncoder, 3 => .NoScreen, 4 => .System { code }, _ => fail Bad {} })
+        }
+        7 => {
+            need(body.len() == 0)?
+            .Started
+        }
+        _ => fail Bad {}
+    }
+}
+
+priv fn check_frame(f: bloodmoon.wire.Frame) fails { Bad } {
+    need(f.config != 0 && f.frame != 0 && f.base < f.frame && f.encoded_us >= f.shown_us)?
+    need(f.data.len() >= 1 && f.data.len() <= bloodmoon.wire.MAX_FRAME)?
+}
+/// Its first part goes through the wire's own rules.
+priv fn check_shape(s: bloodmoon.wire.PointerImage) fails { Bad } {
+    let first: Result<bloodmoon.wire.ShapePart, bloodmoon.wire.WireError> = try s.part(0)
+    need(first is .Ok(_))?
+}
+
+/// The numbers in the packet's head mean nothing here, so they are always the same.
+priv fn put_packet(mut out: Vec<u8>, from: bloodmoon.wire.Side, move message: bloodmoon.wire.Message) fails { Bad } {
+    let packet: Vec<u8> = []
+    let wrote: Result<(), bloodmoon.wire.WireError> = try bloodmoon.wire.write(mut packet, from, bloodmoon.wire.Packet { session: 1, number: 1, message: move message })
+    need(wrote is .Ok(_))?
+    out.push_bytes(packet)
+    wipe(mut packet.view_of_mut())
+}
+priv fn take_packet(body: [u8], from: bloodmoon.wire.Side) -> bloodmoon.wire.Message from { body } fails { Bad } {
+    let read: Result<bloodmoon.wire.Packet, bloodmoon.wire.WireError> = try bloodmoon.wire.parse(body, from)
+    let .Ok(p) = move read else { fail Bad {} }
+    need(p.version == bloodmoon.wire.VERSION && p.session == 1 && p.number == 1)?
+    let bloodmoon.wire.Packet { message, .. } = move p
+    move message
+}
+
+priv const CODECS: [bloodmoon.wire.Codec; 3] = [.H264, .Hevc420, .Hevc444]
+priv const WANTED_LEN: u64 = 18
+
+priv fn put_wanted(mut out: Vec<u8>, w: bloodmoon.seams.Wanted) fails { Bad } {
+    need(w.largest.is_usable())?
+    let known: u8 = 0
+    for i in 0..3u64 { if w.codecs.contains(CODECS[i]) { known = known | (1u8 << i.to_u8()) } }
+    out.push(known)
+    out.push_u32_le(w.largest.width)
+    out.push_u32_le(w.largest.height)
+    out.push_u32_le(w.bits_per_second)
+    out.push(if w.codec is .Some(c) { codec_number(c) } else { 0u8 })
+    out.push_u16_le(w.rate)
+    out.push_u16_le(w.lines)
+}
+priv fn codec_number(c: bloodmoon.wire.Codec) -> u8 { match c { .H264 => 1, .Hevc420 => 2, .Hevc444 => 3 } }
+
+priv fn take_wanted(body: [u8]) -> bloodmoon.seams.Wanted fails { Bad } {
+    need(body.len() == WANTED_LEN)?
+    let r = std.bytes.Reader.new(body)
+    let known = r.u8() ?? 0
+    need(known <= 7)?
+    let codecs = bloodmoon.wire.CodecSet.new()
+    for i in 0..3u64 { if known & (1u8 << i.to_u8()) != 0 { codecs = codecs.with(CODECS[i]) } }
+    let largest = bloodmoon.picture.Size { width: r.u32_le() ?? 0, height: r.u32_le() ?? 0 }
+    need(largest.is_usable())?
+    let bits_per_second = r.u32_le() ?? 0
+    let first = r.u8() ?? 0
+    need(first <= 3)?
+    bloodmoon.seams.Wanted {
+        codecs, largest, bits_per_second, codec: if first == 0 { .None } else { .Some(CODECS[(first - 1).to_u64()]) }
+        rate: r.u16_le() ?? 0, lines: r.u16_le() ?? 0,
+    }
+}

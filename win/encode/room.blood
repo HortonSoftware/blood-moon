@@ -98,6 +98,9 @@ pub struct Desk {
     /// 0 for nothing new, else a `HostStatus` + 1.
     status: u32,
     status_now: u32,
+    /// The address of the `Guard`, or 0, and what may be seen now, as a `HostStatus` + 1.
+    guard: u64,
+    sight: u32,
     place_new: u32,
     place_shape: u32,
     place_x: i32,
@@ -133,7 +136,7 @@ pub struct Room {
 }
 
 /// What `WinSource` needs from Windows. Provide it inside `std.Unsafe`.
-pub bundle Native = { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, Entries }
+pub bundle Native = { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, Entries }
 
 /// The address of a new room, or 0.
 priv fn open_room() -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
@@ -270,9 +273,16 @@ pub fn Desk.wish(mut d: Desk, good: u32) {
 
 /// Notes a change of the host's state for the caller.
 pub fn Desk.tell(mut d: Desk, now: bloodmoon.wire.HostStatus) {
-    let code: u32 = match now { .Showing => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3, .LockScreen => 4 }
+    let code = status_code(now)
     if d.status_now != code {
         d.status_now = code
-        d.status = code + 1
+        d.status = code
     }
 }
+/// After a `Stream` the caller takes the screen for the person's own, so what may be seen is said again.
+pub fn Desk.tell_again(mut d: Desk) {
+    if d.guard == 0 { d.tell(.Showing); return }
+    d.status_now = d.sight
+    d.status = d.sight
+}
+priv fn status_code(s: bloodmoon.wire.HostStatus) -> u32 { match s { .Showing => 1, .Locked => 2, .Starting => 3, .NoEncoder => 4, .LockScreen => 5 } }

@@ -1,0 +1,70 @@
+/// standin tailscale
+/// standin view FOLDER
+///
+/// For a virtual machine without a network, where both addresses belong to the loopback interface: 100.64.0.1 is "this computer" and 100.64.0.2
+/// "the person's other device". The product itself is used unchanged. `tailscale` answers on Tailscale's own pipe, which only an administrator
+/// can make, and only while Tailscale isn't there. `view` connects as that device, does what it finds in FOLDER\do.txt, and keeps the stream.
+namespace bloodmoon.win.standin
+
+@target(os: "windows")
+pub extern service Pipes {
+    fn make(name: std.ffi.CStr, mode: u32, kind: u32, most: u32, out: u32, into: u32, wait: u32, security: u64) -> u64 = "CreateNamedPipeA";
+    fn connect(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe";
+    fn disconnect(pipe: u64) -> i32 = "DisconnectNamedPipe";
+    fn flush(pipe: u64) -> i32 = "FlushFileBuffers";
+    fn read(file: u64, to: u64, n: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile";
+    fn write(file: u64, @ptr from: [u8], n: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn last_error() -> u32 = "GetLastError";
+    fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod";
+    fn read_rules(text: std.ffi.CStr, revision: u32, mut out: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorA";
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, Pipes, bloodmoon.win.capture.Win, bloodmoon.win.net.Sock } {
+        let args = std.os.args()
+        if args == ["tailscale"] { return pretend() }
+        if args.len() == 2 && args[0] == "view" { return view(args[1]) }
+        2
+    }
+}
+
+/// The same answers as Tailscale 1.x gives, cut to what the host reads.
+fn reply_to(request: str) -> str {
+    let me = r#""Self":{"ID":"nHostCNTRL","UserID":7,"HostName":"VM","DNSName":"vm.example.ts.net.","TailscaleIPs":["100.64.0.1"]}"#
+    let path = request.split(" ")
+    let text = if path.len() < 2 { "" } else if path[1] == "/localapi/v0/status?peers=false" { "{\"BackendState\":\"Running\",${me}}" } else if path[1] == "/localapi/v0/status" {
+        "{\"BackendState\":\"Running\",${me},\"Peer\":{\"a\":{\"ID\":\"nViewerCNTRL\",\"HostName\":\"Laptop\",\"DNSName\":\"laptop.example.ts.net.\"}}}"
+    } else if path[1] == "/localapi/v0/prefs" { "{\"ForceDaemon\":true}" } else if path[1] == "/localapi/v0/whois?addr=100.64.0.2" {
+        r#"{"Node":{"ID":1,"StableID":"nViewerCNTRL","Addresses":["100.64.0.2/32"],"User":7},"UserProfile":{"ID":7}}"#
+    } else { "" }
+    if text.is_empty() { "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n" } else { "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${text.len()}\r\n\r\n${text}" }
+}
+
+fn pretend() -> u8 needs { Pipes, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Stdio, std.sys.Clock } {
+    let about = bloodmoon.win.capture.block(24)
+    let rules: u64 = 0
+    // The person's icon asks for a name, so everybody may ask.
+    if about == 0 || Pipes.read_rules(c"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;WD)", 1, mut rules, 0) == 0 { return 3 }
+    bloodmoon.win.capture.put32(about, 24)
+    bloodmoon.win.capture.put64(about + 8, rules)
+    let pipe = Pipes.make(c"\\\\.\\pipe\\ProtectedPrefix\\Administrators\\Tailscale\\tailscaled", 0x8_0003, 8, 1, 65_536, 65_536, 0, about)
+    let room = bloodmoon.win.capture.block(4096)
+    if pipe == std.u64.MAX || room == 0 { std.sys.Stdio.eprintln("no pipe: ${Pipes.last_error()}"); return 1 }
+    while true {
+        if Pipes.connect(pipe, 0) == 0 && Pipes.last_error() != 535 { let _ = Pipes.disconnect(pipe); continue }
+        let n: u32 = 0
+        if Pipes.read(pipe, room, 4096, mut n, 0) != 0 && n != 0 {
+            let asked = Vec.filled<u8>(n.to_u64(), 0)
+            let _ = bloodmoon.win.capture.Win.copy_out(mut asked, room, n.to_u64())
+            let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(asked)
+            if text is .Ok(t) {
+                let out = std.bytes.of_str(reply_to(t)).clone()
+                let sent: u32 = 0
+                let _ = Pipes.write(pipe, out, out.len().to_u32(), mut sent, 0)
+                let _ = Pipes.flush(pipe)
+            }
+        }
+        let _ = Pipes.disconnect(pipe)
+    }
+    0
+}

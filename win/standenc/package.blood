@@ -1,0 +1,7 @@
+/// For the virtual machine only, never part of the product: a library with the name and the functions of NVIDIA's encoder, for a computer
+/// without such a card. It makes plain H.264 on the processor.
+Package {
+    name: "bloodmoon.win.standenc"
+    deps: [Dep { name: "bloodmoon.win.capture", allow_ffi: true }]
+    ffi: Ffi { symbols: ["@indirect", "NvEncodeAPICreateInstance", "standenc_*"] }
+}

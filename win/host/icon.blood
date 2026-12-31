@@ -1,0 +1,161 @@
+/// The icon next to the clock. It belongs to the signed-in person and has their ordinary rights, so it does nothing itself: it asks the
+/// service how things are, and tells it what the person chose: see `bloodmoon.win.door.ask_host`.
+namespace bloodmoon.win.host
+
+/// The service's side. The person may ask and nobody else, apart from administrators, and may not wait at this name in our place.
+priv fn icon_rules(person: Option<str>) -> str {
+    let all = "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+    if person is .Some(sid) { "${all}(A;;0x12019b;;;${sid})" } else { all }
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_service_icon")
+priv fn hear_entry(at: u64) -> u32 {
+    provide { std.Unsafe, Os, bloodmoon.win.capture.Win, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } { hear_icon(at) }
+    0
+}
+
+priv fn hear_icon(at: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let c = central(at)
+    let pipe: u64 = 0
+    let told = false
+    while !is_set(c.stop) {
+        if pipe == 0 { pipe = new_pipe(bloodmoon.win.door.ICON_PIPE, 3, icon_rules(person())) }
+        if pipe == 0 {
+            if !told { note("service: Windows gives no pipe for the icon, ${Os.last_error()}"); told = true }
+            let _ = bloodmoon.win.capture.Win.wait(c.stop, 1000)
+            continue
+        }
+        if !wait_for_icon(pipe, c.stop) { continue }
+        answer_icon(at, pipe)
+        let _ = Os.disconnect(pipe)
+    }
+    close(pipe)
+}
+
+/// True when somebody has come.
+priv fn wait_for_icon(pipe: u64, stop: u64) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let record = bloodmoon.win.capture.block(RECORD)
+    let event = new_event(true)
+    defer { close(event); bloodmoon.win.capture.give_back(record) }
+    if record == 0 || event == 0 { let _ = bloodmoon.win.capture.Win.wait(stop, 1000); return false }
+    bloodmoon.win.capture.put64(record + 24, event)
+    if Os.connect(pipe, record) != 0 { return true }
+    match Os.last_error() {
+        535 => true
+        997 => {
+            let which = bloodmoon.win.capture.Win.wait_any(2, [stop, event], 0, std.u32.MAX)
+            if which != 1 { let _ = Os.cancel(pipe, record) }
+            let n: u32 = 0
+            Os.result(pipe, record, mut n, 1) != 0 && which == 1
+        }
+        // One that came and went before we looked. It has to be sent off before the next.
+        _ => { let _ = Os.disconnect(pipe); let _ = bloodmoon.win.capture.Win.wait(stop, 10); false }
+    }
+}
+
+/// One question and its answer. Whoever is slow is sent off after a second.
+priv fn answer_icon(at: u64, pipe: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(line) = Line.open(pipe) else { return }
+    defer line.close()
+    if bloodmoon.win.capture.Win.wait(line.event, 1000) != 0 { return }
+    let .Some(asked) = line.take() else { return }
+    let .Some(what) = bloodmoon.win.door.read_ask(asked) else { return }
+    match what {
+        .State => ()
+        .On => turn(at, false)
+        .Off => turn(at, true)
+        .Quit => { put_word(at, QUIT_AT, 1); note("service: the icon was quit, so nothing is shared until somebody signs in") }
+        .Open => put_word(at, QUIT_AT, 0)
+    }
+    if what != .State { settle_off(at) }
+    let board = bloodmoon.win.door.Board { at: central(at).board }
+    let off = word(at, OFF_AT) != 0
+    let facts = bloodmoon.win.door.Facts { doing: board.doing(), off, screen: word(at, SCREEN_AT) != 0, device: board.connected() }
+    // It goes when it has read this. Sent off before that, it would lose it.
+    if send_all(pipe, bloodmoon.win.door.put_facts(facts), 1000) { let _ = bloodmoon.win.capture.Win.wait(line.event, 1000) }
+}
+priv fn turn(at: u64, off: bool) needs { std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let kept_it = bloodmoon.win.door.set_off(kept(), off)
+    put_word(at, OFF_AT, if off { 1 } else { 0 })
+    note("service: sharing is ${if off { "off" } else { "on" }}${if kept_it { "" } else { ", but only until the next start: the file can't be written" }}")
+}
+
+/// The number that Windows gave to this sign-in, or 0 when it doesn't say.
+priv fn sign_in() -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let token: u64 = 0
+    // To ask about it only.
+    if Os.open_token(Os.this_process(), 8, mut token) == 0 { return 0 }
+    defer close(token)
+    let facts = bloodmoon.win.capture.block(56)
+    defer bloodmoon.win.capture.give_back(facts)
+    let n: u32 = 0
+    // TokenStatistics: the token's own number, then that of the sign-in.
+    if facts == 0 || Os.token_facts(token, 10, facts, 56, mut n) == 0 { 0 } else { bloodmoon.win.capture.get64(facts + 8) }
+}
+
+/// The exit codes: 0 told to stop or quit, 1 one is there already, 3 no folder.
+priv fn icon() -> u8
+    needs { Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.tray.Shell, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    let .Some(folder) = bloodmoon.win.door.data_folder() else { return 3 }
+    let session = sign_in()
+    // The task asks every minute. Whoever quit doesn't want the icon back before the next sign-in.
+    if bloodmoon.win.tray.has_quit(folder, session) { return 0 }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => { return 3 } }
+    let (stop, ours) = bloodmoon.win.door.stop_event()
+    defer bloodmoon.win.door.close(stop)
+    if !ours { return 1 }
+    let (chosen, off) = (new_event(false), new_event(true))
+    let asks = bloodmoon.win.tray.new_asks(chosen)
+    let board = bloodmoon.win.door.Board { at: bloodmoon.win.capture.block(bloodmoon.win.door.BOARD_LEN) }
+    let shown: Option<bloodmoon.win.door.Facts> = bloodmoon.win.door.ask_host(.State)
+    show_facts(board, off, shown)
+    let tray = bloodmoon.win.tray.show(asks, off, board)
+    loop {
+        if bloodmoon.win.capture.Win.wait_any(2, [stop, chosen], 0, 1000) == 0 { break }
+        let choice = bloodmoon.win.tray.take_choice(asks)
+        if choice == bloodmoon.win.tray.QUIT {
+            let _ = bloodmoon.win.door.ask_host(.Quit)
+            bloodmoon.win.tray.quit(folder, session)
+            break
+        }
+        let now = bloodmoon.win.door.ask_host(if choice == bloodmoon.win.tray.TOGGLE { if is_set(off) { .On } else { .Off } } else { .State })
+        if now != shown { show_facts(board, off, now); shown = move now }
+    }
+    bloodmoon.win.tray.hide(tray)
+    0
+}
+priv fn show_facts(board: bloodmoon.win.door.Board, off: u64, f: Option<bloodmoon.win.door.Facts>) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let .Some(now) = f else { let _ = Os.reset(off); board.set(.Stopped); return }
+    if now.off { let _ = bloodmoon.win.capture.Win.set_event(off) } else { let _ = Os.reset(off) }
+    if now.device is .Some(d) { board.connect(d) }
+    board.set(now.doing)
+}
+
+/// From the Start menu: shares again after the icon was quit, and brings the icon back. Its task starts it, so that the task knows about it and
+/// starts it again when it is gone.
+priv fn open() -> u8
+    needs {
+        Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.tray.Shell, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock
+    } {
+    if bloodmoon.win.door.ask_host(.Open) is .None { bloodmoon.win.tray.tell("${bloodmoon.product.NAME} isn't running. Open its setup again."); return 3 }
+    if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) }
+    if bloodmoon.win.door.is_running() { bloodmoon.win.tray.tell("${bloodmoon.product.NAME} is running. Its icon is next to the clock."); return 1 }
+    // When it can't be started, the loop below finds out.
+    let _: Result<(), std.sys.IoError> = try start_task()
+    for _ in 0..50u64 {
+        if bloodmoon.win.door.is_running() { return 0 }
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+    bloodmoon.win.tray.tell("${bloodmoon.product.NAME} is running, but its icon could not start. Open its setup again.")
+    3
+}
+
+priv fn start_task() needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\schtasks.exe")
+    for a in ["/run", "/tn", bloodmoon.win.door.icon_task()] { std.sys.arg(mut c, a) }
+    // Detached, or a console window would flash.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(c, options)?
+    let _ = std.sys.IoChild.close(move child)?
+}

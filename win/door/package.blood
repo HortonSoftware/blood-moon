@@ -8,7 +8,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "CreateEventA", "OpenEventA", "GetLastError", "CreateFileMappingA", "MapViewOfFile", "UnmapViewOfFile", "bloodmoon_win_door_thread",
+            "CreateEventA", "OpenEventA", "GetLastError", "bloodmoon_win_door_thread",
             "ConvertStringSecurityDescriptorToSecurityDescriptorA", "LocalFree",
             // Only the test asks for these two.
             "GetSecurityInfo", "ConvertSecurityDescriptorToStringSecurityDescriptorA",

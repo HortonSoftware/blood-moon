@@ -1,0 +1,118 @@
+/// A viewer without a window. FOLDER\view.log says what it was told and when, FOLDER\view-N.h264 is the stream since the N-th announcement, and
+/// each line of FOLDER\do.txt is something to do. The file is deleted when it was read.
+///
+///     key USAGE | down USAGE | up USAGE     a key, as a usage of USB HID page 7, in hexadecimal
+///     move X Y | click X Y                  places from 0 to 65535
+///     password                              what is in FOLDER\made-up.txt, which belongs to the virtual machine alone. It is never written down
+///     mark WORDS                            a line in the log
+///     leave
+namespace bloodmoon.win.standin
+
+@derive(Copy)
+struct Told { stop: bool, streams: u64, frames: u64, last_ms: u64, look_ms: u64 }
+struct Hands { acts: std.VecDeque<bloodmoon.seams.ViewerAct>, news: std.VecDeque<bloodmoon.seams.SinkEvent> }
+priv fn new_hands() -> std.sync.Shared<std.sync.Mutex<Hands>> { std.sync.Shared.new_mutex<Hands>(Hands { acts: std.VecDeque.new(), news: std.VecDeque.new() }) }
+
+priv fn note(folder: str, line: str) needs { std.sys.Fs, std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let _: Result<(), std.sys.IoError> = try append("${folder}\\view.log", std.bytes.of_str("${std.time.format_datetime_utc(std.time.utc(std.sys.Clock.wall()))} .${ns / 1_000_000 % 1000} ${line}\n"))
+}
+priv fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    let wrote: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+priv fn hex(s: str) -> Option<u8> { try { Option.Some(std.num.parse_u64_radix(s, 16)?.to_u8()) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u8>.None } }
+priv fn place(x: str, y: str) -> bloodmoon.wire.Spot { bloodmoon.wire.Spot { x: (std.num.parse_u64(x) ?? 0).to_u16(), y: (std.num.parse_u64(y) ?? 0).to_u16() } }
+/// Small letters and digits, which is all that the made-up password has.
+priv fn usage_of(b: u8) -> Option<u8> { if b >= 97 && b <= 122 { .Some(b - 97 + 4) } else if b >= 49 && b <= 57 { .Some(b - 49 + 0x1E) } else if b == 48 { .Some(0x27) } else { .None } }
+
+fn acts_of(line: str, secret: str) -> Vec<bloodmoon.seams.ViewerAct> {
+    let w = line.trim().split(" ")
+    let out: Vec<bloodmoon.seams.ViewerAct> = []
+    match (w[0], w.len()) {
+        ("key", 2) => if hex(w[1]) is .Some(usage) { for down in [true, false] { out.push(.Event(.Key { usage, down })) } }
+        ("down", 2) => if hex(w[1]) is .Some(usage) { out.push(.Event(.Key { usage, down: true })) }
+        ("up", 2) => if hex(w[1]) is .Some(usage) { out.push(.Event(.Key { usage, down: false })) }
+        ("move", 3) => out.push(.Motion(bloodmoon.wire.Motion { at: place(w[1], w[2]), scroll_x: 0, scroll_y: 0 }))
+        ("click", 3) => for down in [true, false] { out.push(.Event(.Button { button: .Left, down, at: place(w[1], w[2]) })) }
+        ("password", 1) => for b in std.bytes.of_str(secret.trim()) {
+            if usage_of(b) is .Some(usage) { for down in [true, false] { out.push(.Event(.Key { usage, down })) } }
+        }
+        _ => ()
+    }
+    out
+}
+
+service Orders { fn next_act() -> Option<bloodmoon.seams.ViewerAct>; }
+layer Typed: bloodmoon.seams.ViewerInput needs { Orders } { fn poll() -> Option<bloodmoon.seams.ViewerAct> { Orders.next_act() } }
+
+layer Bare(move folder: str): bloodmoon.seams.ViewerSink, Orders, bloodmoon.view.Watcher needs { std.sys.Fs, std.sys.Clock } {
+    let told: std.sync.Shared<std.sync.Mutex<Told>> = std.sync.Shared.new_mutex<Told>(Told { stop: false, streams: 0, frames: 0, last_ms: 0, look_ms: 0 })
+    let hands: std.sync.Shared<std.sync.Mutex<Hands>> = new_hands()
+    fn open(stream: bloodmoon.wire.StreamConfig) fails { bloodmoon.seams.SinkError } {
+        let n = std.sync.Shared.with_mutex<Told, u64>(told, { mut t => t.streams += 1; t.streams })
+        note(folder, "stream ${n}: config ${stream.config}, ${stream.codec} ${stream.size.width}x${stream.size.height}")
+    }
+    fn show(move frame: bloodmoon.wire.Frame) fails { bloodmoon.seams.SinkError } {
+        let now = std.sys.Clock.now() / 1_000_000
+        let (n, count, gap) = std.sync.Shared.with_mutex<Told, (u64, u64, u64)>(told, { mut t =>
+            let gap = if t.last_ms == 0 { 0u64 } else { now - t.last_ms }
+            t.frames += 1
+            t.last_ms = now
+            (t.streams, t.frames, gap)
+        })
+        if frame.base == 0 || gap > 1000 { note(folder, "frame ${frame.frame} of config ${frame.config}, ${if frame.base == 0 { "complete" } else { "a change" }}, ${frame.data.len()} bytes, ${gap} ms after the last; ${count} in all") }
+        let wrote: Result<(), std.sys.IoError> = try append("${folder}\\view-${n}.h264", frame.data)
+        let us = std.sys.Clock.now() / 1000
+        std.sync.Shared.with_mutex<Hands, ()>(hands, { mut h => h.news.push_back(.Shown { frame: frame.frame, decoded_us: us, shown_us: us }) })
+        if wrote is .Err(_) { fail .System { code: 1 } }
+    }
+    fn pointer(_place: bloodmoon.wire.PointerPlace) { () }
+    fn shape(move _image: bloodmoon.wire.PointerImage) { () }
+    fn status(now: bloodmoon.wire.HostStatus) { note(folder, "host says ${now}") }
+    fn poll() -> Option<bloodmoon.seams.SinkEvent> { std.sync.Shared.with_mutex<Hands, Option<bloodmoon.seams.SinkEvent>>(hands, { mut h => h.news.pop_front() }) }
+    fn next_act() -> Option<bloodmoon.seams.ViewerAct> {
+        look(folder, told, hands)
+        std.sync.Shared.with_mutex<Hands, Option<bloodmoon.seams.ViewerAct>>(hands, { mut h => h.acts.pop_front() })
+    }
+    fn should_stop() -> bool { std.sync.Shared.with_mutex<Told, bool>(told, { mut t => t.stop }) }
+    fn hear(news: bloodmoon.view.News) { note(folder, "session: ${news}") }
+}
+
+priv fn look(folder: str, told: std.sync.Shared<std.sync.Mutex<Told>>, hands: std.sync.Shared<std.sync.Mutex<Hands>>) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now() / 1_000_000
+    let due = std.sync.Shared.with_mutex<Told, bool>(told, { mut t => if now < t.look_ms { false } else { t.look_ms = now + 50; true } })
+    let path = "${folder}\\do.txt"
+    if !due || !(std.sys.Fs.exists(path) ?? false) { return }
+    // Whoever writes it renames it into its place, so it is whole.
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        note(folder, "do: ${line.trim()}")
+        if line.trim() == "leave" { std.sync.Shared.with_mutex<Told, ()>(told, { mut t => t.stop = true }) }
+        let secret = if line.trim() == "password" { std.sys.Fs.read_text("${folder}\\made-up.txt") ?? "" } else { "" }
+        for a in acts_of(line, secret) { std.sync.Shared.with_mutex<Hands, ()>(hands, { mut h => h.acts.push_back(a.clone()) }) }
+    }
+}
+
+fn view(folder: str) -> u8 needs { Pipes, bloodmoon.win.capture.Win, bloodmoon.win.net.Sock, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let _ = Pipes.exact_timers(1)
+    let settings = bloodmoon.session.ViewerSettings { codecs: bloodmoon.wire.CodecSet.new().with(.H264), largest: bloodmoon.picture.Size { width: 3840, height: 2160 } }
+    let from = std.sys.SocketAddr.v4((std.sys.Ipv4Addr.parse("100.64.0.2") ?? std.sys.Ipv4Addr.LOCALHOST), 24_871)
+    let to = std.sys.SocketAddr.v4((std.sys.Ipv4Addr.parse("100.64.0.1") ?? std.sys.Ipv4Addr.LOCALHOST), bloodmoon.product.PORT)
+    try {
+        provide { bloodmoon.win.capture.WinClock, bloodmoon.win.net.WinNet(from, 0), Bare(folder.clone()), Typed } {
+            note(folder, "viewer: begins")
+            let r = bloodmoon.view.watch(settings, to, std.sys.Clock.now(), 5000)?
+            note(folder, "viewer: ends, ${r.acts} acts sent, ${r.acts_dropped} not taken")
+        }
+        0
+    } catch {
+        bloodmoon.win.net.NoSocket { code } => { note(folder, "viewer: no socket, ${code}"); 1 }
+        bloodmoon.seams.NetError.AddressGone | bloodmoon.seams.NetError.NotNow | bloodmoon.seams.NetError.Closed => { note(folder, "viewer: the network is gone"); 1 }
+    }
+}

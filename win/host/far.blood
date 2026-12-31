@@ -1,0 +1,219 @@
+/// The screen and the keyboard as Net has them: both are in another process, at the other end of a pipe. That process may end and another
+/// one come at any time. `bloodmoon.inner.Far` keeps what goes on across that.
+namespace bloodmoon.win.host
+
+/// What the service tells Net about a new pipe: how many there have been, and the handle of the newest. In memory that Net can only read.
+priv const GIVEN_LEN: u64 = 16
+
+/// What the reading thread puts in front of the loop.
+priv enum Came {
+    /// A new pipe, to write into.
+    Here { pipe: u64 },
+    /// The thread doesn't use it any more, so it may be closed.
+    Gone,
+    Said(bloodmoon.inner.ToNet),
+}
+
+/// It lies outside Blood's memory, for the thread that Windows makes.
+@derive(Copy) @repr(C)
+priv struct FarRoom { given: u64, news: u64, bell: u64, stop: u64, space: u64, came: u64, thread: u64 }
+
+/// So many messages may wait. Then the thread stops reading, the pipe fills up, and the encoder rests.
+priv const MOST_CAME: u64 = 12
+
+priv struct FarState { far: bloodmoon.inner.Far, pipe: u64, ready: std.VecDeque<bloodmoon.inner.ToNet> }
+
+/// `given` is the address of `GIVEN_LEN` bytes, and `news` the event that says that they have changed.
+layer FarSource(given: u64, news: u64): bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.win.encode.SourceBell
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let at: u64 = open_far(given, news)
+    let state: std.sync.Shared<std.sync.Mutex<FarState>> = new_far_state()
+    defer close_far(at, state)
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
+        if at == 0 { fail .System { code: 0 } }
+        take_all(at, state)
+        // What the last one still had to say is of no use now.
+        std.sync.Shared.with_mutex<FarState, ()>(state, { mut s => s.ready.clear() })
+        send_order(state, .Start(wanted))
+        let here = std.sync.Shared.with_mutex<FarState, bool>(state, { mut s =>
+            if s.pipe == 0 { s.ready.push_back(.Event(.Status(.Starting))) }
+            s.pipe != 0
+        })
+        if !here { let _ = bloodmoon.win.capture.Win.set_event(far_room(at).bell) }
+    }
+    fn next(wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        if at == 0 { return .None }
+        take_all(at, state)
+        let first = std.sync.Shared.with_mutex<FarState, Option<bloodmoon.inner.ToNet>>(state, { mut s => s.ready.pop_front() })
+        if first is .None && wait_us != 0 {
+            let _ = bloodmoon.win.capture.Win.wait(far_room(at).bell, std.num.min((wait_us + 999) / 1000, 60_000).to_u32())
+            take_all(at, state)
+            first = std.sync.Shared.with_mutex<FarState, Option<bloodmoon.inner.ToNet>>(state, { mut s => s.ready.pop_front() })
+        }
+        match move first {
+            .None => .None
+            .Some(.Event(e)) => .Some(move e)
+            .Some(.Failed(e)) => {
+                send_order(state, .Stop)
+                fail e
+            }
+            .Some(.Started) => .None
+        }
+    }
+    fn build_on(last_good: u32) { send_order(state, .BuildOn(last_good)) }
+    fn set_bitrate(bits_per_second: u32) { send_order(state, .Bitrate(bits_per_second)) }
+    fn hold(on: bool) { send_order(state, .Hold(on)) }
+    fn stop() {
+        send_order(state, .Stop)
+        std.sync.Shared.with_mutex<FarState, ()>(state, { mut s => s.ready.clear() })
+    }
+    fn bell() -> u64 { if at == 0 { 0 } else { far_room(at).bell } }
+    fn apply(event: bloodmoon.wire.InputEvent) { send_order(state, .Input(event.clone())) }
+    fn motion(m: bloodmoon.wire.Motion) { send_order(state, .Motion(m)) }
+    fn release_all() { send_order(state, .ReleaseAll) }
+}
+
+priv fn new_far_state() -> std.sync.Shared<std.sync.Mutex<FarState>> {
+    std.sync.Shared.new_mutex<FarState>(FarState { far: bloodmoon.inner.Far.new(), pipe: 0, ready: std.VecDeque.new() })
+}
+
+priv fn far_room(at: u64) -> FarRoom needs { std.Unsafe } { std.ffi.MutPtr.from_raw<FarRoom>(at).read() }
+
+priv fn open_far(given: u64, news: u64) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(std.mem.size_of<FarRoom>())
+    if at == 0 { return 0 }
+    let none: Vec<Came> = []
+    let r = FarRoom { given, news, bell: new_event(false), stop: new_event(true), space: new_event(false), came: std.hot.box_new_shared<Vec<Came>>(move none), thread: 0 }
+    let place = std.ffi.MutPtr.from_raw<FarRoom>(at)
+    place.write(r)
+    let id: u32 = 0
+    r.thread = bloodmoon.win.capture.Win.create_thread(0, 0, Os.far(), at, 0, mut id)
+    place.write(r)
+    at
+}
+priv fn close_far(at: u64, state: std.sync.Shared<std.sync.Mutex<FarState>>) needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    if at == 0 { return }
+    let r = far_room(at)
+    let _ = bloodmoon.win.capture.Win.set_event(r.stop)
+    if r.thread != 0 { let _ = bloodmoon.win.capture.Win.wait(r.thread, std.u32.MAX) }
+    // Screen notices it, lets go of all keys, and ends.
+    close(std.sync.Shared.with_mutex<FarState, u64>(state, { mut s => std.mem.replace(mut s.pipe, 0) }))
+}
+
+// The other side holds the box for a moment at most, so each of these tries until it is free.
+priv fn put_came(q: u64, move c: Came) -> u64 {
+    let one: Vec<Came> = [move c]
+    loop { if std.hot.try_with_box_mut<Vec<Came>, u64>(q, { mut v => v.append_move(std.mem.take(mut one)); v.len() }) is .Some(n) { return n } }
+}
+priv fn take_came(q: u64) -> Vec<Came> { loop { if std.hot.try_with_box_mut<Vec<Came>, Vec<Came>>(q, { mut v => std.mem.take(mut v) }) is .Some(all) { return all } } }
+priv fn count_came(q: u64) -> u64 { loop { if std.hot.try_with_box_mut<Vec<Came>, u64>(q, { mut v => v.len() }) is .Some(n) { return n } } }
+
+/// Sends what Screen has to hear. When it can't, the reading thread finds the pipe broken.
+priv fn send_order(state: std.sync.Shared<std.sync.Mutex<FarState>>, move m: bloodmoon.inner.ToScreen) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let (pipe, out) = std.sync.Shared.with_mutex<FarState, (u64, Option<bloodmoon.inner.ToScreen>)>(state, { mut s => (s.pipe, s.far.tell(m.clone())) })
+    if move out is .Some(o) { if pipe != 0 { let _ = write_order(pipe, o) } }
+}
+priv fn write_order(pipe: u64, m: bloodmoon.inner.ToScreen) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let bytes: Vec<u8> = []
+    let put: Result<(), bloodmoon.inner.Bad> = try bloodmoon.inner.put_to_screen(mut bytes, m)
+    if put is .Err(_) { return true }
+    let ok = send_all(pipe, bytes, WRITE_MS)
+    bloodmoon.inner.wipe(mut bytes.view_of_mut())
+    // This ends the read of the other thread too.
+    if !ok { let _ = Os.cancel(pipe, 0) }
+    ok
+}
+
+/// Takes in all that the thread has brought.
+priv fn take_all(at: u64, state: std.sync.Shared<std.sync.Mutex<FarState>>) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let r = far_room(at)
+    let all = take_came(r.came)
+    if all.is_empty() { return }
+    let _ = bloodmoon.win.capture.Win.set_event(r.space)
+    for c in move all {
+        match move c {
+            .Here { pipe } => {
+                let first = std.sync.Shared.with_mutex<FarState, Vec<bloodmoon.inner.ToScreen>>(state, { mut s =>
+                    s.pipe = pipe
+                    s.far.arrived()
+                })
+                for m in first { if !write_order(pipe, m) { break } }
+            }
+            .Gone => close(std.sync.Shared.with_mutex<FarState, u64>(state, { mut s =>
+                if s.far.left() is .Some(e) { s.ready.push_back(.Event(e)) }
+                std.mem.replace(mut s.pipe, 0)
+            }))
+            .Said(m) => {
+                let bad = std.sync.Shared.with_mutex<FarState, bool>(state, { mut s => !hear(mut s, move m) })
+                // Numbers that no honest Screen has. The next one begins anew.
+                if bad { let _ = Os.cancel(std.sync.Shared.with_mutex<FarState, u64>(state, { mut s => s.pipe }), 0) }
+            }
+        }
+    }
+}
+priv fn hear(mut s: FarState, move m: bloodmoon.inner.ToNet) -> bool {
+    match move m {
+        .Event(e) => {
+            let heard: Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.inner.Bad> = try s.far.heard(move e)
+            match move heard {
+                .Ok(.Some(known)) => s.ready.push_back(.Event(move known))
+                .Ok(.None) => ()
+                .Err(_) => return false
+            }
+        }
+        .Started => s.far.started()
+        .Failed(e) => if s.far.is_current() { s.ready.push_back(.Failed(e)) }
+    }
+    true
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_net_far")
+priv fn far_entry(at: u64) -> u32 {
+    provide { std.Unsafe, Os, bloodmoon.win.capture.Win } { read_far(far_room(at)) }
+    0
+}
+
+/// Reads one pipe after the other, until told to stop.
+priv fn read_far(r: FarRoom) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let seen: u64 = 0
+    loop {
+        let count = bloodmoon.win.capture.get64(r.given)
+        if count == seen {
+            if bloodmoon.win.capture.Win.wait_any(2, [r.stop, r.news], 0, 1000) == 0 { return }
+            continue
+        }
+        seen = count
+        let pipe = bloodmoon.win.capture.get64(r.given + 8)
+        let .Some(line) = Line.open(pipe) else { close(pipe); continue }
+        let _ = put_came(r.came, .Here { pipe })
+        let _ = bloodmoon.win.capture.Win.set_event(r.bell)
+        let inbox = bloodmoon.inner.Inbox.from_screen()
+        let stopped = false
+        loop {
+            if bloodmoon.win.capture.Win.wait_any(2, [r.stop, line.event], 0, std.u32.MAX) != 1 { stopped = true; break }
+            let .Some(bytes) = line.take() else { break }
+            inbox.push(bytes)
+            if !bring(r, mut inbox) { break }
+            while count_came(r.came) >= MOST_CAME && !stopped { stopped = bloodmoon.win.capture.Win.wait_any(2, [r.stop, r.space], 0, 1000) == 0 }
+            if stopped { break }
+        }
+        line.close()
+        let _ = put_came(r.came, .Gone)
+        let _ = bloodmoon.win.capture.Win.set_event(r.bell)
+        if stopped { return }
+    }
+}
+/// Hands on all whole messages. False when one is damaged.
+priv fn bring(r: FarRoom, mut inbox: bloodmoon.inner.Inbox) -> bool needs { bloodmoon.win.capture.Win } {
+    let any = false
+    let ok = try {
+        while move inbox.next_to_net()? is .Some(m) {
+            let _ = put_came(r.came, .Said(move m))
+            any = true
+        }
+        true
+    } catch { bloodmoon.inner.Bad {} => false }
+    if any { let _ = bloodmoon.win.capture.Win.set_event(r.bell) }
+    ok
+}

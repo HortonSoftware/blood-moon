@@ -1,0 +1,165 @@
+/// Screen: the process that runs as SYSTEM in the session on the screen. It takes the picture, encodes it and presses the viewer's keys, on
+/// whichever desktop is there. All it is told comes over one pipe, in the messages of `bloodmoon.inner`, from a process that it doesn't trust.
+///
+/// It lives as long as that pipe: it ends when the other side or the service is gone, or when another session comes to the screen, and lets go
+/// of all keys first. The service then starts the next one.
+namespace bloodmoon.win.host
+
+/// How often it looks around when nothing happens.
+priv const LOOK_MS: u32 = 100
+
+/// All that it has when its work begins.
+@derive(Copy)
+priv struct Post { line: Line, service: u64, session: u32, kept: u64, guard: u64 }
+
+/// Takes its place at the pipe. `.Err` has the exit code: 2 for wrong arguments, 3 when the pipe or the memory isn't there.
+priv fn take_post(pipe_name: str, held: str, person: str) -> Result<Post, u8> needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    keep_quiet()
+    if !is_random_name(pipe_name) || !is_random_name(held) || (person != "-" && !is_sid(person)) { return .Err(2) }
+    let _ = Os.exact_timers(1)
+    let session: u32 = 0
+    if Os.session_of(Os.own_id(), mut session) == 0 { return .Err(3) }
+    let sid: u64 = 0
+    if person != "-" {
+        provide { std.mem.Arena } {
+            let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(person)
+            if made is .Ok(c) { let _ = Os.read_sid(c, mut sid) }
+        }
+        if sid == 0 { return .Err(2) }
+    }
+    let guard = bloodmoon.win.capture.block(std.mem.size_of<bloodmoon.win.capture.Guard>())
+    let kept = open_held(held)
+    let pipe = open_pipe("${PIPES}screen-${pipe_name}", 0xC000_0000)
+    if guard == 0 || kept == 0 || pipe == 0 { return .Err(3) }
+    std.ffi.MutPtr.from_raw<bloodmoon.win.capture.Guard>(guard).write(bloodmoon.win.capture.Guard { session, person: sid })
+    // The service made the pipe. When it ends, so does this process.
+    let id: u32 = 0
+    let service = if Os.server(pipe, mut id) == 0 { 0u64 } else { Os.open_process(0x10_0000, 0, id) }
+    if service == 0 { return .Err(3) }
+    let .Some(line) = Line.open(pipe) else { return .Err(3) }
+    .Ok(Post { line, service, session, kept, guard })
+}
+
+priv fn open_held(random: str) -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let name = wide(held_name(random))
+    defer bloodmoon.win.capture.give_back(name)
+    let memory = Os.open_memory(6, 0, name)
+    if memory == 0 { 0 } else { Os.map(memory, 6, 0, 0, HELD_LEN) }
+}
+
+/// Works until its time is over.
+priv fn follow_orders(p: Post)
+    needs {
+        Os, bloodmoon.win.capture.Win, bloodmoon.win.capture.Look, bloodmoon.win.input.Injector, bloodmoon.win.input.HandsCare, bloodmoon.seams.HostInput,
+        bloodmoon.seams.HostSource, bloodmoon.win.encode.SourceBell, bloodmoon.win.encode.SourceMeter, std.Unsafe
+    } {
+    let Post { line, service, session, kept, guard } = p
+    let eyes = bloodmoon.win.capture.Eyes.open(guard)
+    // First the desktop, then the keys that the one before held: from another desktop Windows lets go of nothing.
+    let _ = eyes.follow()
+    let owed: Vec<u64> = []
+    bloodmoon.win.input.inherit(kept, mut owed)
+    let _ = bloodmoon.win.input.let_go_of(kept, mut owed)
+    let inbox = bloodmoon.inner.Inbox.from_net()
+    let bell = bloodmoon.win.encode.SourceBell.bell()
+    let running = false
+    loop {
+        let _ = bloodmoon.win.capture.Win.wait_any(3, [line.event, bell, service], 0, LOOK_MS)
+        if is_set(service) || Os.console() != session { break }
+        // A key that is held stays with the desktop where it was pressed. Looked at in every round and not only when a key comes, because what
+        // may be pressed also depends on how long nothing has changed.
+        let _ = may_press(mut eyes)
+        bloodmoon.win.input.HandsCare.settle()
+        let _ = bloodmoon.win.input.let_go_of(kept, mut owed)
+        if is_set(line.event) {
+            let .Some(came) = line.take() else { break }
+            inbox.push(came)
+            bloodmoon.inner.wipe(mut came.view_of_mut())
+            let ok = try { obey(line.pipe, mut inbox, mut eyes, mut running)? } catch { bloodmoon.inner.Bad {} => false }
+            if !ok { break }
+        }
+        if running && !pass_on(line.pipe, mut running) { break }
+        note_fault(kept)
+    }
+    bloodmoon.seams.HostInput.release_all()
+    bloodmoon.seams.HostSource.stop()
+    line.close()
+    close(line.pipe)
+}
+
+/// Does what came. False when the other side can't be reached any more.
+priv fn obey(pipe: u64, mut inbox: bloodmoon.inner.Inbox, mut eyes: bloodmoon.win.capture.Eyes, mut running: bool) -> bool
+    needs {
+        Os, bloodmoon.win.capture.Win, bloodmoon.win.capture.Look, bloodmoon.win.input.Injector, bloodmoon.seams.HostInput, bloodmoon.seams.HostSource, std.Unsafe
+    } fails { bloodmoon.inner.Bad } {
+    while move inbox.next_to_screen()? is .Some(order) {
+        match move order {
+            .Start(w) => {
+                wake_display()
+                let started: Result<(), bloodmoon.seams.SourceError> = try bloodmoon.seams.HostSource.start(w)
+                running = started is .Ok(_)
+                if !say_to_net(pipe, .Started) { return false }
+                if started is .Err(e) { if !say_to_net(pipe, .Failed(e)) { return false } }
+            }
+            .Stop => {
+                bloodmoon.seams.HostSource.stop()
+                running = false
+                // ES_CONTINUOUS alone: the display may go off again.
+                let _ = Os.stay_awake(0x8000_0000)
+            }
+            .BuildOn(good) => bloodmoon.seams.HostSource.build_on(good)
+            .Bitrate(bits) => bloodmoon.seams.HostSource.set_bitrate(bits)
+            .Hold(on) => bloodmoon.seams.HostSource.hold(on)
+            .Input(e) => if e is .ReleaseAll { bloodmoon.seams.HostInput.release_all() } else if may_press(mut eyes) { bloodmoon.seams.HostInput.apply(e) }
+            .Motion(m) => if may_press(mut eyes) { bloodmoon.seams.HostInput.motion(m) }
+            .ReleaseAll => bloodmoon.seams.HostInput.release_all()
+        }
+    }
+    true
+}
+
+/// Goes to the desktop that gets the keys, and says whether the viewer may press any there. Asked before each one.
+priv fn may_press(mut eyes: bloodmoon.win.capture.Eyes) -> bool needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Look, bloodmoon.seams.HostInput, std.Unsafe } {
+    if eyes.follow() { bloodmoon.seams.HostInput.release_all() }
+    if eyes.look() != .Nothing { return true }
+    bloodmoon.seams.HostInput.release_all()
+    false
+}
+
+/// A display that is off gives no picture at all. The mouse moves by nothing, which turns it on, and Windows is asked to keep it on:
+/// ES_CONTINUOUS and ES_DISPLAY_REQUIRED.
+priv fn wake_display() needs { Os, bloodmoon.win.input.Injector } {
+    let _ = bloodmoon.win.input.Injector.send([bloodmoon.win.input.STILL])
+    let _ = Os.stay_awake(0x8000_0002)
+}
+
+/// Hands on what the source has. False when the other side can't be reached any more.
+priv fn pass_on(pipe: u64, mut running: bool) -> bool needs { Os, bloodmoon.win.capture.Win, bloodmoon.seams.HostSource, std.Unsafe } {
+    loop {
+        let next: Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.seams.SourceError> = try bloodmoon.seams.HostSource.next(0)
+        match move next {
+            .Ok(.None) => return true
+            .Ok(.Some(e)) => if !say_to_net(pipe, .Event(move e)) { return false }
+            .Err(e) => {
+                bloodmoon.seams.HostSource.stop()
+                running = false
+                return say_to_net(pipe, .Failed(e))
+            }
+        }
+    }
+}
+
+priv fn say_to_net(pipe: u64, move m: bloodmoon.inner.ToNet) -> bool needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    let out: Vec<u8> = []
+    let put: Result<(), bloodmoon.inner.Bad> = try bloodmoon.inner.put_to_net(mut out, m)
+    // One that breaks our own rules is left out: a pointer's image, for example, that the network has no room for.
+    if put is .Err(_) { return true }
+    send_all(pipe, out, WRITE_MS)
+}
+
+/// For the service's log: which step failed last, and Windows' or NVIDIA's number for it.
+priv fn note_fault(kept: u64) needs { bloodmoon.win.encode.SourceMeter, std.Unsafe } {
+    let f = bloodmoon.win.encode.SourceMeter.fault()
+    bloodmoon.win.capture.put64(kept + CODE_AT, f.code.to_u64())
+    bloodmoon.win.capture.put64(kept + STEP_AT, bloodmoon.win.capture.step_number(f.step))
+}

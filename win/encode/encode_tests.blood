@@ -8,9 +8,9 @@ priv const NO_OUT: Out = Out {
 
 priv fn empty_desk() -> Desk {
     Desk {
-        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, codec: 0, most_rate: 0, lines: 0, content: 0, test_rate: 0, stop: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
+        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, codec: 0, most_rate: 0, lines: 0, content: 0, test_rate: 0, stop: 0, guard: 0, sight: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
         code: 0, over: 0, config: 0, next_frame: 0, waiting: 0, waiting_shown_us: 0, waiting_captured_us: 0, used: [0, 0, 0, 0],
-        status: 0, status_now: 0, place_new: 0, place_shape: 0, place_x: 0, place_y: 0, shape: 0, shape_number: 0, shape_last: 0, shape_blend: 0,
+        status: 0, status_now: 1, place_new: 0, place_shape: 0, place_x: 0, place_y: 0, shape: 0, shape_number: 0, shape_last: 0, shape_blend: 0,
         shape_width: 0, shape_height: 0, shape_hot_x: 0, shape_hot_y: 0, first: 0, count: 0, frames: 0,
         counts: Counts { captured: 0, replaced: 0, joined: 0, opened: 0 },
         queue: [NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT],
@@ -114,7 +114,7 @@ test "no picture is larger than its share of the bitrate" {
 test "failures get the caller's names" {
     assert source_error(bloodmoon.win.capture.Fault { step: .Duplicate, code: -1 }) == .NoScreen
     assert source_error(bloodmoon.win.capture.Fault { step: .NvencStart, code: 0 }) == .NoCodec
-    assert source_error(bloodmoon.win.capture.Fault { step: .NotNvidia, code: 0 }) == .NoEncoder
+    assert source_error(bloodmoon.win.capture.Fault { step: .Library, code: 1 }) == .NoEncoder
     assert source_error(bloodmoon.win.capture.Fault { step: .NvencLock, code: 8 }) == .System { code: 8 }
 }
 
@@ -177,4 +177,20 @@ test "the wanted codec is tried first, then the best that both know" {
     assert codec_order(all, .Some(.H264)) == [bloodmoon.wire.Codec.H264, .Hevc444, .Hevc420]
     // One that the viewer doesn't know is no wish.
     assert codec_order(3, .Some(.Hevc444)) == [bloodmoon.wire.Codec.Hevc420, .H264]
+}
+
+test "after each stream the caller hears again what may be seen" {
+    let d = empty_desk()
+    d.guard = 1
+    d.sight = status_code(.LockScreen)
+    d.tell(.LockScreen)
+    assert std.mem.replace(mut d.status, 0) == 5
+    d.tell(.LockScreen)
+    assert d.status == 0
+    d.tell_again()
+    assert std.mem.replace(mut d.status, 0) == 5
+    // Without a guard only changes count, as before.
+    let plain = empty_desk()
+    plain.tell_again()
+    assert plain.status == 0
 }

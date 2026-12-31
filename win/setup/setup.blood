@@ -1,14 +1,15 @@
 /// setup                                 by double-click: installs, or updates. The installed copy removes.
-/// setup install [--quiet] [--for COMPUTER\NAME] [--scratch FOLDER]
+/// setup install [--quiet] [--for COMPUTER\NAME --data FOLDER] [--scratch FOLDER]
 /// setup remove [--quiet] [--scratch FOLDER]
 /// setup block DEVICE                    DEVICE is a Tailscale address or a stable ID from the log
 /// setup unblock ID
 /// setup blocked                         lists the IDs
 /// setup task                            prints the task that install makes
-/// setup stop                            until the next minute, or the next start of the task
+/// setup stop                            the service and the icon, until the computer starts again
 ///
 /// One file: the host and the notices are inside, see `win/pack`. Without `--quiet` it asks one question of its own, and then
-/// Windows asks for an administrator. With `--quiet` it asks nothing and needs to be an administrator already.
+/// Windows asks for an administrator. With `--quiet` it asks nothing and needs to be an administrator already. `block` and `unblock` need
+/// one too, and have Windows ask. FOLDER of `--data` is where that person's versions up to 0.2.0 kept the list.
 /// With `--scratch`, FOLDER stands for Program Files and the Start menu: files are really written and deleted there, and
 /// everything that would change Windows itself is only printed.
 namespace bloodmoon.win.setup
@@ -22,22 +23,23 @@ fn parent(path: str) -> str {
 priv fn same(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b) }
 priv fn own_path() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "" }
 
-fn here(scratch: Option<str>, for_person: Option<str>) -> Option<Places>
-    needs { Windows, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, std.sys.Process, std.sys.Fs } {
+fn here(scratch: Option<str>, for_person: Option<str>, data: Option<str>) -> Option<Places>
+    needs { Windows, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, std.sys.Process, std.sys.Fs, std.sys.Env } {
     let system = system_folder()?
     let programs = if scratch is .Some(s) { s.clone() } else { known_folder(0x26)? }
     let menu = if scratch is .Some(s) { "${s}\\Menu" } else { known_folder(0x17)? }
     let who = if for_person is .Some(p) { p.clone() } else { person()? }
+    let folder = if data is .Some(d) { d.clone() } else if scratch is .Some(s) { "${s}\\Data" } else { bloodmoon.win.door.data_folder()? }
     let own = try std.sys.Fs.stat(own_path())
     let bytes = if own is .Ok(s) { s.len } else { 0u64 }
     if piece(.Host) is .Some(host) { bytes += host.len() }
-    .Some(Places { to: "${programs}\\${bloodmoon.product.NAME}", system, person: who, menu, kilobytes: bytes / 1024 })
+    .Some(Places { to: "${programs}\\${bloodmoon.product.NAME}", system, person: who, data: folder, menu, kilobytes: bytes / 1024 })
 }
 
 /// Does one step. The text says what went wrong.
 fn take(s: Step, scratch: bool) -> Option<str>
     needs {
-        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
     } {
     try {
@@ -63,19 +65,31 @@ fn take(s: Step, scratch: bool) -> Option<str>
                 std.sys.Fs.make_dir_all(parent(path))?
                 if !make_shortcut(path, target, args) { return .Some("Windows doesn't make ${path}") }
             }
-            .Write { path, text } => {
+            .MoveIfThere { from, to } => if std.sys.Fs.exists(from)? { return take(.Move { from: from.clone(), to: to.clone() }, scratch) }
+            .TakeOver { from, kept } => return take_over(from, kept)
+            .NotePerson { who, kept } => {
+                let .Some(sid) = sid_of(who) else { return .Some("Windows knows no person ${who}") }
+                std.sys.write_text(bloodmoon.win.door.person_file(kept), sid)?
+            }
+            .MakeService { program } => return if scratch { Option<str>.None } else { make_service(program) }
+            .StartService => return if scratch { Option<str>.None } else { start_service() }
+            .StopService => return if scratch { Option<str>.None } else { stop_service(false) }
+            .RemoveService => return if scratch { Option<str>.None } else { stop_service(true) }
+            .WaitForHost => return if scratch { Option<str>.None } else { wait_for_host() }
+            .WriteTask { path, text } => {
                 // As Windows' own tasks are written, so that any name comes through.
                 let bytes: Vec<u8> = [0xFF, 0xFE]
                 for u in std.utf16.utf8_to_utf16(text) { bytes.push((u & 0xFF).to_u8()); bytes.push((u >> 8).to_u8()) }
                 std.sys.Fs.write(path, bytes)?
             }
             .Remove(p) => if std.sys.Fs.exists(p)? { remove(p, scratch)? }
-            .RemoveFolder(p) => if std.sys.Fs.exists(p)? {
+            .RemoveEmptyList(p) => if bloodmoon.who.read_blocks(p) == .Some([]) && std.sys.Fs.exists(p)? { std.sys.Fs.remove(p)? }
+            .RemoveFolder { path: p, may_stay } => if std.sys.Fs.exists(p)? {
                 let gone = provide { std.mem.Arena } {
                     let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(p)
                     if made is .Ok(c) { Windows.remove_folder(c) != 0 } else { false }
                 }
-                if !gone { return .Some("something else is in ${p}, so it stays") }
+                if !gone && !may_stay { return .Some("something else is in ${p}, so it stays") }
             }
             .StopHost => if !scratch && !bloodmoon.win.door.stop_host() { return .Some("the running ${bloodmoon.product.NAME} doesn't stop") }
             .Run { program, args, may_fail } => {
@@ -86,6 +100,29 @@ fn take(s: Step, scratch: bool) -> Option<str>
         }
         .None
     } catch { std.sys.IoError { kind, path } => .Some("${kind.message()}: ${path}") }
+}
+
+/// Before the new version is there, so that nothing has changed when the old list can't be read.
+fn take_over(from: str, kept: str) -> Option<str> needs { std.sys.Fs } {
+    if std.sys.Fs.exists(bloodmoon.win.door.person_file(kept)) ?? false { return .None }
+    let old = bloodmoon.win.door.blocks_file(from)
+    let .Some(blocked) = bloodmoon.who.read_blocks(old) else { return .Some("${old} is damaged, so nobody knows who is blocked. Correct or delete it") }
+    for device in blocked {
+        // A list may be there already, from a version that was removed. Whoever is on either stays out.
+        let _ = bloodmoon.who.set_blocked(bloodmoon.win.door.blocks_file(kept), device, true) catch { e => { return .Some("${device} can't be blocked again: ${e}") } }
+    }
+    if bloodmoon.win.door.set_off(kept, bloodmoon.win.door.is_off(from)) { .None } else { .Some("${kept} can't be written") }
+}
+
+/// The new version has to show that it hears and sees before the old one may go. This computer may be reachable in no other way.
+priv fn wait_for_host() -> Option<str> needs { bloodmoon.who.Win, std.sys.Clock } {
+    let last: Option<bloodmoon.win.door.Facts> = .None
+    for _ in 0..150u64 {
+        last = bloodmoon.win.door.ask_host(.State)
+        if last is .Some(f) { if works(f) { return .None } }
+        std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
+    }
+    .Some(why_not(last))
 }
 
 /// Without a console window, which would flash.
@@ -111,13 +148,13 @@ fn remove(path: str, scratch: bool) needs { Windows, std.sys.Fs, std.sys.Process
 /// Does all steps and gives what it did, line by line. `None` as the second part means that all went well.
 priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> (str, Option<str>)
     needs {
-        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
     } {
     let log = ""
     let bad: Option<str> = .None
     for s in steps {
-        let only_said = scratch && s is .Run { .. } | .StopHost
+        let only_said = scratch && is_only_said(s)
         log.push("${if only_said { "not done, only a trial: " } else { "" }}${describe(s)}\n")
         if take(s, scratch) is .Some(why) {
             log.push("  ${FAILED}${why}\n")
@@ -129,32 +166,44 @@ priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> (str, Option<
     (log, bad)
 }
 
+/// What a trial leaves out, because it would change Windows itself.
+priv fn is_only_said(s: Step) -> bool { match s { .Run { .. } | .StopHost | .MakeService { .. } | .StartService | .StopService | .RemoveService | .WaitForHost => true, _ => false } }
+
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
 /// Installs or removes without a word to the person. The exit code is 0 when all went well.
 priv fn quietly(t: Told, p: Places) -> u8
     needs {
-        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
     } {
     let scratch = t.scratch is .Some(_)
     if !scratch && Windows.is_admin() == 0 { say("This needs an administrator."); return 5 }
-    let steps = match t.what { .Install => install_steps(p), .Remove => remove_steps(p) }
-    let (log, bad) = carry_out(steps, scratch, t.what == .Remove)
-    if bad is .Some(_) && t.what == .Install { let (more, _) = carry_out(go_back_steps(p), scratch, true); log.push(more) }
+    let before = Before {
+        files: std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.host_file()}") ?? false, service: !scratch && has_service(),
+        person: std.sys.Fs.exists(bloodmoon.win.door.person_file(bloodmoon.win.door.kept_folder(p.to))) ?? false,
+    }
+    let (log, bad) = carry_out(match t.what { .Install => install_steps(p), .Remove => remove_steps(p) }, scratch, t.what == .Remove)
+    if t.what == .Install {
+        let (more, also) = if bad is .Some(_) { log.push("\nback to how it was\n"); carry_out(go_back_steps(p, before), scratch, true) } else { carry_out(finish_steps(p), scratch, true) }
+        log.push(more)
+        if bad is .None { bad = also }
+    }
     say(log)
-    if t.what == .Install { let _: Result<(), std.sys.IoError> = try std.sys.write_text("${p.to}\\${LOG_FILE}", log) }
+    // After a first installation that failed nothing is left but this.
+    if t.what == .Install {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(p.to)
+        let _: Result<(), std.sys.IoError> = try std.sys.write_text("${p.to}\\${LOG_FILE}", log)
+    }
     if bad is .None { 0 } else { 1 }
 }
 
-/// Whether the host came up, for up to five seconds.
-priv fn comes_up() -> bool needs { bloodmoon.win.door.Names, bloodmoon.win.capture.Win, std.sys.Clock } {
-    for _ in 0..50u64 {
-        if bloodmoon.win.door.is_running() { return true }
-        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
-    }
-    false
-}
+/// In the person's own part, or when nobody else runs this for them.
+priv fn forget(p: Places)
+    needs {
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+    } { let _ = carry_out(forget_steps(p.data), false, true) }
 
 @derive(Copy, Eq, Show)
 priv enum Tail { Missing, NoAddress, Ready }
@@ -175,7 +224,7 @@ priv fn obstacle() -> Option<Say>
 /// With windows: the question, Windows' own question, and how it ended.
 priv fn by_hand(t: Told, p: Places) -> u8
     needs {
-        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
     } {
     let install = t.what == .Install
@@ -190,13 +239,16 @@ priv fn by_hand(t: Told, p: Places) -> u8
     // This process belongs to the person, and the administrator's may not.
     if install { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
     let word = if install { "install" } else { "remove" }
-    let ran: Ran = if Windows.is_admin() != 0 { .Ended(quietly(t, p).to_u32()) } else { execute(own_path(), "${word} --quiet --for \"${p.person}\"", true) }
+    let ran: Ran = if Windows.is_admin() != 0 { .Ended(quietly(t, p).to_u32()) } else { execute(own_path(), "${word} --quiet --for \"${p.person}\" --data \"${p.data}\"", true) }
     let done = if install { "installed" } else { "removed" }
     let end: Say = match ran {
         // They know, because it was them.
         .Refused => return 0
         .NotStarted => failed(done, "Windows didn't start it.")
-        .Ended(0) => if install { installed(comes_up(), tailscale() == .Ready) } else { removed() }
+        .Ended(0) => if install { installed(tailscale() == .Ready, bloodmoon.who.runs_unattended() ?? true) } else {
+            forget(p)
+            removed(bloodmoon.who.read_blocks(bloodmoon.win.door.blocks_file(bloodmoon.win.door.kept_folder(p.to))) != .Some([]))
+        }
         .Ended(_) => failed(done, if install { reason(std.sys.Fs.read_text("${p.to}\\${LOG_FILE}") ?? "") } else { "Something of it is still in ${p.to}." })
     }
     let _ = show(end)
@@ -210,8 +262,17 @@ fn device_of(word: str) -> Option<str> needs { bloodmoon.seams.Door } {
     if bloodmoon.seams.Door.admit(ip) is .Allowed { device } { .Some(device) } else { .None }
 }
 
-fn change_block(file: str, word: str, on: bool) -> u8 needs { bloodmoon.seams.Door, std.sys.Fs, std.sys.Stdio } {
+/// `file` belongs to the administrators. So the device is found here, and Windows asks for one if this isn't one.
+fn change_block(file: str, word: str, on: bool) -> u8
+    needs { Windows, bloodmoon.win.capture.Win, std.Unsafe, bloodmoon.seams.Door, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(device) = device_of(word) else { say("That address belongs to no device that may connect. Use its ID from the log."); return 1 }
+    if Windows.is_admin() == 0 {
+        if !is_plain(device) { say("Not changed: ${bloodmoon.who.NotChanged.NotAnId}"); return 1 }
+        if execute(own_path(), "${if on { "block" } else { "unblock" }} ${device}", true) != .Ended(0) { say("Not changed. An administrator has to allow it."); return 1 }
+        say("${device} is ${if on { "blocked" } else { "not blocked" }}")
+        return 0
+    }
+    std.sys.Fs.make_dir_all(parent(file)) catch { std.sys.IoError { .. } => { say("${parent(file)} can't be made."); return 1 } }
     let changed = bloodmoon.who.set_blocked(file, device, on) catch { e => { say("Not changed: ${e}"); return 1 } }
     say("${device} is ${if on { "blocked" } else { "not blocked" }}${if changed { "" } else { " already" }}")
     0
@@ -220,25 +281,27 @@ fn change_block(file: str, word: str, on: bool) -> u8 needs { bloodmoon.seams.Do
 /// The words for a person at a command line, or for one who helps them.
 priv fn command(args: Vec<str>) -> u8
     needs {
-        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
     } {
     let what = args[0]
     if what == "task" && args.len() == 1 {
-        let .Some(p) = here(.None, .None) else { return 1 }
+        let .Some(p) = here(.None, .None, .None) else { return 1 }
         std.sys.Stdio.write_out(task_text(p)) catch { std.sys.IoError { .. } => { return 1 } }
         return 0
     }
-    if what == "stop" && args.len() == 1 { return if bloodmoon.win.door.stop_host() { 0 } else { say("the host doesn't stop"); 1 } }
-    let .Some(folder) = bloodmoon.win.door.data_folder() else { say("Windows names no folder for this person."); return 1 }
-    let file = bloodmoon.win.door.blocks_file(folder)
+    if what == "stop" && args.len() == 1 {
+        if stop_service(false) is .Some(why) { say(why); return 1 }
+        return if bloodmoon.win.door.stop_host() { 0 } else { say("the icon doesn't stop"); 1 }
+    }
+    let .Some(programs) = known_folder(0x26) else { say("Windows doesn't say where its folders are."); return 1 }
+    let file = bloodmoon.win.door.blocks_file(bloodmoon.win.door.kept_folder("${programs}\\${bloodmoon.product.NAME}"))
     if what == "blocked" && args.len() == 1 {
         let .Some(list) = bloodmoon.who.read_blocks(file) else { say("${file} can't be read. Until it can, nobody may connect."); return 1 }
         for d in list { say(d) }
         return 0
     }
     if (what == "block" || what == "unblock") && args.len() == 2 {
-        std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => { say("${folder} can't be made."); return 1 } }
         return provide { bloodmoon.who.FixedBlocks([]), bloodmoon.who.TailscaleDoor } { change_block(file, args[1], what == "block") }
     }
     say("usage: ${bloodmoon.win.door.setup_file()} [install | remove] [--quiet] [--scratch FOLDER]\n       ${bloodmoon.win.door.setup_file()} block ADDRESS-OR-ID | unblock ADDRESS-OR-ID | blocked | stop")
@@ -247,7 +310,7 @@ priv fn command(args: Vec<str>) -> u8
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.Unsafe, Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
+        std.sys.Host, std.Unsafe, Windows, Services, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
         bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
     } {
         let _ = Windows.library_folders(0x800)
@@ -256,7 +319,7 @@ pub fn main() -> u8 {
         if !args.is_empty() && Windows.output(0xFFFF_FFF4) == 0 { let _ = Windows.attach_console(std.u32.MAX) }
         let installed = if known_folder(0x26) is .Some(f) { same(parent(own_path()), "${f}\\${bloodmoon.product.NAME}") } else { false }
         let .Some(t) = told(args, installed) else { return command(args) }
-        let .Some(p) = here(t.scratch, t.person) else { say("Windows doesn't say where its folders are, or who is signed in."); return 1 }
+        let .Some(p) = here(t.scratch, t.person, t.data) else { say("Windows doesn't say where its folders are, or who is signed in."); return 1 }
         if t.what == .Install && same(parent(own_path()), p.to) {
             say("This is the installed copy. Start the new one.")
             return 1
@@ -267,6 +330,8 @@ pub fn main() -> u8 {
             if obstacle() is .Some(s) { say("${s.head}. ${s.text}"); return 1 }
             if t.scratch is .None { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
         }
-        quietly(t, p)
+        let code = quietly(t, p)
+        if code == 0 && t.what == .Remove && t.person is .None && t.scratch is .None { forget(p) }
+        code
     }
 }

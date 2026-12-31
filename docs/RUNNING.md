@@ -1,17 +1,23 @@
 # The host on a Windows computer: install, block, run for long
 
-**State: installed for real on one PC, over ssh.** Windows' question for an administrator and a real sign-in were not tried. Measurements:
-[proofs/release.md](proofs/release.md) and [proofs/running.md](proofs/running.md).
+**State: tried in a virtual machine, not yet on a real PC with an NVIDIA card.** What was tried and what wasn't: [LOCKSCREEN.md](LOCKSCREEN.md),
+section 7. Measurements of 0.2.0 on one PC: [proofs/release.md](proofs/release.md) and [proofs/running.md](proofs/running.md).
 
 ## Install, update and remove
 
     scripts/to-windows.sh 'scripts\build-setup.cmd'        # out\bloodmoon-setup.exe
 
 That one file has everything in it. Double-click, "Install", and Yes when Windows asks for an administrator. Doing it again, or
-with a newer version, updates in place and keeps what is blocked. To remove it: Installed apps, Blood Moon.
+with a newer version, updates in place and keeps what is blocked and whether sharing is off. To remove it: Installed apps, Blood Moon.
 
 It needs Windows 10 or 11, an NVIDIA card with a video encoder, and Tailscale, and says so when one is missing. The file isn't signed,
 so Windows warns about it when it was downloaded.
+
+**To connect before anybody has signed in, Tailscale must "Run unattended"** (its menu next to the clock, Preferences). Without it Tailscale has no
+address until then. Setup reads the setting and says so at the end when it is off. It doesn't change it.
+
+**The update from 0.2.0 needs somebody at the PC, or ssh, for one click:** 0.2.0 shows nothing of Windows' question for an administrator and can't
+answer it. Later updates can be done through the connection. It ends for a moment while the new version starts.
 
 For scripts, from an administrator's command line of the person whose screen is shared:
 
@@ -19,22 +25,24 @@ For scripts, from an administrator's command line of the person whose screen is 
     bloodmoon-setup install --quiet --scratch FOLDER    # a trial: files go to FOLDER, and changes to Windows are only printed
     bloodmoon-setup remove --quiet
 
-It has no console window, so a script must wait for it: `start /wait` in cmd, or a pipe in PowerShell.
+It has no console window, so a script must wait for it: `start /wait` in cmd, or a pipe in PowerShell. `--for COMPUTER\NAME` and `--data FOLDER`
+go together: setup itself uses them when an administrator with another account says yes.
 
 `win/setup/plan.blood` is the whole list of steps, and changes nothing by itself. Installing
 
-1. writes the new files beside the old ones in `Program Files\Blood Moon`, where only administrators can change them,
-2. stops a running host and puts the new files in their places,
-3. makes one firewall rule: this program, UDP 24870, in, and both ends within Tailscale's 100.64.0.0/10,
-4. makes one task that starts the host when that person signs in, with ordinary rights and no time limit. It also looks every minute
-   whether the host is there: "restart on failure" doesn't bring a crashed program back (tried, see the proofs),
-5. adds the entry in Installed apps and the line in the Start menu, and starts the host.
+1. writes the new files as `.new` beside the old ones in `Program Files\Blood Moon`, where only administrators can change them,
+2. takes over, once, what 0.2.0 kept in the person's folder: the blocked devices, and "off". A list that can't be read stops it here,
+3. stops the running host, keeps its files as `.old`, and puts the new ones in their places,
+4. makes one firewall rule: this program, UDP 24870, in, and both ends within Tailscale's 100.64.0.0/10,
+5. notes whose computer it is, makes the service `bloodmoon` and starts it,
+6. makes the task "Blood Moon icon", which starts the icon when that person signs in, with ordinary rights, and looks every minute whether it is there,
+7. waits up to 30 seconds until the new host answers, listens and reaches the screen. **If not, everything goes back:** the old files, the old
+   service or task, and the old version runs again. After a first installation nothing is left but `setup.log` and the block list,
+8. deletes the `.old` files and the task of 0.2.0, and adds the entry in Installed apps and the line in the Start menu.
 
-An administrator with another account may do this too: the host's stop signal is open to administrators.
-
-If a step fails, it stops, lets the old version go on, and says why. `setup.log` in that folder has the steps. `remove` goes on after
-a failure, and deletes only what `install` made. It keeps the list of blocked devices, so that installing again doesn't let a lost
-phone in. A running program can't be deleted, so setup moves itself to `Windows\Temp`, and Windows deletes it at its next start.
+`setup.log` in that folder has the steps and why it failed. `remove` goes on after a failure, and deletes only what `install` made. It keeps the
+list of blocked devices if anybody is on it, so that installing again doesn't let a lost phone in. A running program can't be deleted, so setup moves
+itself to `Windows\Temp`, and Windows deletes it at its next start.
 
 ## Block a device
 
@@ -42,35 +50,40 @@ phone in. A running program can't be deleted, so setup moves itself to `Windows\
     bloodmoon-setup blocked
     bloodmoon-setup unblock ID
 
-No administrator is needed, and no restart. The list is `%LOCALAPPDATA%\bloodmoon\blocked.txt`, one stable ID in each line. It is
-read for every question, so a device that is watching is sent away within about 2 seconds. **A list that can't be read lets
-nobody in**, and `block` refuses to overwrite it. A missing file is an empty list.
-
-A program with the person's rights can change this list. That changes when the supervisor gets a protected folder (milestone 1b).
+Blocking and unblocking need an administrator, and Windows asks for one. No restart. The list is `blocked.txt` in `Program Files\Blood Moon\kept`, one
+stable ID in each line. It is read for every question, so a device that is watching is sent away within about 2 seconds. **A list that can't be read
+lets nobody in**, and `block` refuses to overwrite it. A missing file is an empty list.
 
 ## What runs
 
-`bloodmoon-host.exe` twice: the supervisor, and under it the worker (`bloodmoon-host.exe work`). For tests, `bloodmoon-host look` shares
-the real screen and presses no key.
+`bloodmoon-host.exe` four times. Why, and what each may do: [LOCKSCREEN.md](LOCKSCREEN.md).
 
-- The supervisor asks Tailscale and reads the list. The worker captures, encodes and sends, and never talks to Tailscale.
-- The worker asks every 2 seconds where to listen. That is also its sign of life: after 30 seconds without one it is stopped.
-- A worker that ends is started again after 250 ms, then after twice as long each time, up to 10 seconds. It never gives up.
-- When the supervisor ends, however it ends, Windows ends the worker.
-- Without a Tailscale address the worker waits and looks again every second. When an address of the computer comes or goes, it
-  opens a new socket within about a second, and the viewer goes on in the same session.
-- The worker writes down which keys it holds in memory that the supervisor sees too. When a worker is gone, the supervisor lets go of
-  them at once. Only when the supervisor itself is killed while a key is down, that key stays down until somebody presses it.
-- The supervisor shows the icon next to the clock. Off is the file `off` in the person's folder, and stays off after a restart. Quit is
-  the file `quit` with the number of this sign-in: the task leaves the host alone until the next one, or until it is opened from the
-  Start menu. "Check for updates" in its menu asks GitHub once, on a thread of its own, and can open the download page.
-- A viewer's keys don't reach windows that run as an administrator, because the host has ordinary rights.
-- `bloodmoon-setup stop` ends both in order: the viewer is told, and keys are let go. The task brings it back within a minute.
-- A second supervisor ends at once with code 1.
+| | As | Does |
+|---|---|---|
+| the service, no argument | SYSTEM | Starts the others, asks Tailscale, reads the list, writes the log. No network packet, no screen |
+| `net` | LocalService, no privilege, level Low | The network. It has no file, and reaches the screen only through one pipe |
+| `screen` | SYSTEM, in the session on the screen | Pictures, keys and mouse, also at the sign-in screen, the lock screen and an administrator's question |
+| `icon` | the person | The icon next to the clock |
 
-The log is `%LOCALAPPDATA%\bloodmoon\host.log`, in UTC, with one older file beside it. It is put aside when it is longer than
-256 KB and a worker ends. It names devices by their ID, and never says anything about the screen.
-Refusals are written at most once a minute, so a stranger can't fill it.
+- A part that ends is started again: the screen's at once, then after 250 ms, doubled up to 10 seconds. It never gives up. Windows starts the service
+  again after a second. When the service ends, however it ends, so do the network and the screen parts.
+- `net` asks every 2 seconds where to listen. That is also its sign of life: after 30 seconds without one it is stopped.
+- Without a Tailscale address it waits and looks again every second. When an address of the computer comes or goes, it opens a new socket within
+  about a second, and the viewer goes on in the same session.
+- Keys that are held are let go when the viewer goes, when the screen changes to or from the lock screen, and when any of the parts ends or is killed.
+- **Only the person it was installed for is shared.** While somebody else is at work on that computer, the viewer gets no picture and no key goes
+  there. Lock and sign-in screens are seen, whoever is signed in, so the person can change to their own account.
+- A viewer's keys now reach windows that run as an administrator too.
+- The display is turned on when a viewer comes, and stays on while they watch.
+- The icon: off is the file `kept\off`, and stays off after a restart. Quit ends the sharing and the icon until the next sign-in or restart, or until it is
+  opened from the Start menu. "Check for updates" asks GitHub once, with the person's rights, and can open the download page.
+- `bloodmoon-setup stop`, as an administrator, ends all in order: the viewer is told, and keys are let go. `sc start bloodmoon` starts it again.
+
+**Ctrl+Alt+Del can't be sent.** A computer of an organisation that asks for it before signing in can't be signed in to from a viewer. Windows also
+ignores Win+L from a program.
+
+The log is `kept\host.log`, in UTC, with one older file beside it. It is put aside when it is longer than 256 KB. It names devices by their ID, and
+never says anything about the screen or about keys. Refusals are written at most once a minute, so a stranger can't fill it.
 
 ## How long a session stays allowed
 

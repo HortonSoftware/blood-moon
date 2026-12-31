@@ -4,6 +4,25 @@ namespace bloodmoon.win.door
 pub fn host_file() -> str { "${bloodmoon.product.SLUG}-host.exe" }
 pub fn setup_file() -> str { "${bloodmoon.product.SLUG}-setup.exe" }
 
+/// Where the host keeps what it remembers: a folder beside the programs, so only administrators change what lies in it.
+pub fn kept_folder(programs: str) -> str { "${programs}\\kept" }
+/// The account whose computer it is, as Windows writes a SID. While it is missing, only the sign-in and lock screens are shared.
+pub fn person_file(kept: str) -> str { "${kept}\\person" }
+pub fn log_file(kept: str) -> str { "${kept}\\host.log" }
+
+/// While this file is there, nothing is shared. So it stays off after a restart.
+priv fn off_file(kept: str) -> str { "${kept}\\off" }
+pub fn is_off(kept: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(off_file(kept)) ?? false }
+/// False when it can't be written.
+pub fn set_off(kept: str, off: bool) -> bool needs { std.sys.Fs } { mark(off_file(kept), if off { .Some("") } else { .None }) }
+
+/// Writes a small file, or removes it with `.None`.
+pub fn mark(path: str, text: Option<str>) -> bool needs { std.sys.Fs } {
+    if text is .Some(t) { return (try std.sys.write_text(path, t)) is .Ok(_) }
+    if !(std.sys.Fs.exists(path) ?? false) { return true }
+    (try std.sys.Fs.remove(path)) is .Ok(_)
+}
+
 /// A file inside the setup program.
 @derive(Copy, Eq, Show)
 pub enum Piece { Host, License, Notices }
