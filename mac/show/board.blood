@@ -1,0 +1,45 @@
+/// What the window and the picture tell each other. The window belongs to the main thread, and the picture may be drawn
+/// on another, so this lies in memory with a lock of its own, and both sides know only its address.
+namespace remote.mac.show
+
+/// The state of the window and of the stream.
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Board {
+    priv lock: u32,
+    /// The window's: the person closed it.
+    pub closed: u32,
+    /// The window's: some of it can be seen.
+    pub visible: u32,
+    /// The window's: the size of its inside in real pixels.
+    pub pixels_wide: u32,
+    pub pixels_high: u32,
+    /// The picture's: its size, or 0 before the first one.
+    pub picture_wide: u32,
+    pub picture_high: u32,
+    /// The picture's: 0 while the host shows its screen, else the number of the `HostStatus`.
+    pub status: u32,
+}
+
+pub fn Board.make() -> u64 needs { Metal } { Metal.new_memory(1, 32) }
+
+pub fn Board.look(address: u64) -> Board needs { std.Unsafe, Metal } {
+    Metal.lock(address)
+    let b = std.ffi.MutPtr.from_raw<Board>(address).read()
+    Metal.unlock(address)
+    b
+}
+
+/// Changes the fields after the lock.
+pub fn Board.change(address: u64, f: (mut Board) -> ()) needs { std.Unsafe, Metal } {
+    Metal.lock(address)
+    let p = std.ffi.MutPtr.from_raw<Board>(address)
+    let b = p.read()
+    f(mut b)
+    // The lock's own word stays as it is.
+    let words: Vec<u32> = [b.closed, b.visible, b.pixels_wide, b.pixels_high, b.picture_wide, b.picture_high, b.status]
+    let w = std.ffi.MutPtr.from_raw<u32>(address + 4)
+    for i in 0..words.len() { w.write_at(i, words[i]) }
+    Metal.unlock(address)
+}
+
+pub fn Board.picture(b: Board) -> remote.picture.Size { remote.picture.Size { width: b.picture_wide, height: b.picture_high } }

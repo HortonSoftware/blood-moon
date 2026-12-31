@@ -1,0 +1,281 @@
+/// proof MODE CLIP [CODEC] [MATRIX] [RANGE]
+///
+/// `measure` times the decoder and the drawing without a window. `hidden` runs the whole window for some seconds without
+/// showing it. `window` shows it: it takes the focus, plays the clip until it is closed, draws a pointer where the mouse
+/// is, and writes every key and button to the terminal.
+/// CODEC is hevc420, hevc444 or h264; MATRIX is bt709 or bt601; RANGE is limited or full.
+namespace remote.mac.proof
+
+/// What the picture's thread gets from the window's. It is only addresses, because Blood lets nothing else into a thread
+/// that the system makes.
+@derive(Copy) @repr(C)
+pub struct Job { layer: u64, board: u64, inbox: u64 }
+
+pub extern service Threads {
+    @c_symbol("remote_mac_play") fn play() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
+    fn start(mut thread: u64, options: u64, call: std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>, job: std.ffi.MutPtr<Job>) -> i32 = "pthread_create"
+    fn join(thread: u64, result: u64) -> i32 = "pthread_join"
+    fn sleep(us: u32) -> i32 = "usleep"
+}
+
+@derive(Copy)
+pub enum Bad {
+    Usage,
+    Clip,
+    Sink(remote.seams.SinkError),
+    Decoder(remote.mac.decode.NoPicture),
+}
+
+priv struct Play { frames: Vec<Vec<u8>>, stream: remote.wire.StreamConfig }
+
+/// The clip and its description from the program's arguments.
+priv fn load() -> Play needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let args = std.os.args()
+    if args.len() < 2 { fail .Usage }
+    let codec: remote.wire.Codec = .Hevc420
+    let color = remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
+    for i in 2..args.len() {
+        match args[i] {
+            "hevc420" => ()
+            "hevc444" => codec = .Hevc444
+            "h264" => codec = .H264
+            "bt709" => ()
+            "bt601" => color.matrix = .Bt601
+            "limited" => ()
+            "full" => color.range = .Full
+            _ => fail .Usage
+        }
+    }
+    let bytes = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => fail .Clip }
+    let frames = remote.mac.decode.clip_frames(bytes, codec == .H264) catch { _ => fail .Clip }
+    // Any size will do to decode the first picture, and that one says how large the clip is.
+    let one = remote.picture.Size { width: 1, height: 1 }
+    Play { frames, stream: remote.wire.StreamConfig { config: 1, codec, size: one, rate: 60, color } }
+}
+
+/// The frame `n` of the clip played over and over.
+priv fn frame(p: Play, n: u64) -> remote.wire.Frame {
+    let i = n % p.frames.len()
+    let number = n.to_u32() + 1
+    remote.wire.Frame { config: 1, frame: number, base: if i == 0 { 0 } else { number - 1 }, shown_us: 0, encoded_us: 0, data: p.frames[i].clone() }
+}
+
+/// Finds out the size of the clip's pictures.
+priv fn measure_size(mut p: Play) needs { std.Unsafe, remote.mac.decode.Media, remote.seams.PacketClock } fails { Bad } {
+    let d = remote.mac.decode.Decoder.open(p.stream) catch { e => fail .Sink(e) }
+    defer remote.mac.decode.Decoder.close(move d)
+    let picture = d.decode(frame(p, 0)) catch { e => fail .Decoder(e) }
+    p.stream.size = picture.about().coded
+    remote.mac.decode.release(move picture)
+}
+
+priv fn times(what: str, xs: Vec<u64>) -> str {
+    if xs.is_empty() { return "$what  none" }
+    let v = xs.clone()
+    v.sort()
+    let n = v.len()
+    "$what  first ${ms(xs[0])}  median ${ms(v[n / 2])}  p95 ${ms(v[n * 95 / 100])}  worst ${ms(v[n - 1])}"
+}
+
+priv fn ms(us: u64) -> str {
+    let part = "${us % 1000 + 1000}"
+    "${us / 1000}.${part[1..4]}"
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, Threads, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock
+        remote.mac.show.Metal, remote.mac.show.Kit, remote.mac.input.Events
+    } {
+        try {
+            let args = std.os.args()
+            if args.len() < 2 { fail Bad.Usage }
+            match args[0] {
+                "measure" => measure()?
+                "hidden" => window(.Hidden)?
+                "window" => window(.InFront)?
+                _ => fail Bad.Usage
+            }
+            0
+        } catch {
+            Bad.Usage => { std.sys.Stdio.eprintln("usage: proof measure|hidden|window CLIP [hevc420|hevc444|h264] [bt709|bt601] [limited|full]"); 2 }
+            Bad.Clip => { std.sys.Stdio.eprintln("proof: can't read the clip"); 1 }
+            Bad.Sink(e) => { std.sys.Stdio.eprintln("proof: $e"); 1 }
+            Bad.Decoder(e) => { std.sys.Stdio.eprintln("proof: $e"); 1 }
+        }
+    }
+}
+
+priv fn measure() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.Unsafe, Threads, remote.mac.decode.Media, remote.mac.show.Metal, remote.seams.PacketClock }
+    fails { Bad } {
+    let p = load()?
+    measure_size(mut p)?
+    let size = p.stream.size
+    std.sys.Stdio.eprintln("${size.width}x${size.height}, ${p.frames.len()} frames. Times in ms.")
+    for paced in [false, true] {
+        std.sys.Stdio.eprintln(if paced { "At 60 a second:" } else { "One after the other:" })
+        measure_decoder(p, paced)?
+        measure_screen(p, paced)?
+    }
+}
+
+/// Sleeps until `due`.
+priv fn wait_until(due: u64) needs { Threads, remote.seams.PacketClock } {
+    let now = remote.seams.PacketClock.now_us()
+    if due > now { let _ = Threads.sleep((due - now).to_u32()) }
+}
+
+priv fn measure_decoder(p: Play, paced: bool)
+    needs { std.sys.Stdio, std.Unsafe, Threads, remote.mac.decode.Media, remote.seams.PacketClock } fails { Bad } {
+    let d = remote.mac.decode.Decoder.open(p.stream) catch { e => fail .Sink(e) }
+    defer remote.mac.decode.Decoder.close(move d)
+    let took: Vec<u64> = []
+    let due = remote.seams.PacketClock.now_us()
+    for n in 0..p.frames.len() {
+        let f = frame(p, n)
+        due += 16_667
+        if paced { wait_until(due) }
+        let t = remote.seams.PacketClock.now_us()
+        let picture = d.decode(f) catch { e => fail .Decoder(e) }
+        took.push(remote.seams.PacketClock.now_us() - t)
+        remote.mac.decode.release(move picture)
+    }
+    std.sys.Stdio.eprintln("  hardware ${d.in_hardware()}")
+    std.sys.Stdio.eprintln(times("  decode               ", took))
+}
+
+/// Draws into a texture with the width of this MacBook's screen.
+priv fn measure_screen(p: Play, paced: bool)
+    needs { std.sys.Stdio, std.Unsafe, Threads, remote.mac.decode.Media, remote.mac.show.Metal, remote.seams.PacketClock } fails { Bad } {
+    let s = remote.mac.show.Screen.open(.Texture { width: 3456, height: 2168 }) catch { e => fail .Sink(e) }
+    defer remote.mac.show.Screen.close(move s)
+    s.start(p.stream) catch { e => fail .Sink(e) }
+    let call: Vec<u64> = []
+    let whole: Vec<u64> = []
+    let skipped: u64 = 0
+    let shared: u64 = 0
+    let due = remote.seams.PacketClock.now_us()
+    for n in 0..p.frames.len() {
+        let f = frame(p, n)
+        due += 16_667
+        if paced { wait_until(due) }
+        let t = remote.seams.PacketClock.now_us()
+        s.show(f) catch { e => fail .Sink(e) }
+        call.push(remote.seams.PacketClock.now_us() - t)
+        s.settle()
+        if s.shares_memory() { shared += 1 }
+        while s.poll() is .Some(e) {
+            match e {
+                .Shown { shown_us, .. } => whole.push(shown_us - t)
+                _ => skipped += 1
+            }
+        }
+    }
+    std.sys.Stdio.eprintln(times("  show() returns       ", call))
+    std.sys.Stdio.eprintln(times("  decoded and drawn    ", whole))
+    std.sys.Stdio.eprintln("  drawn from the decoder's memory $shared of ${p.frames.len()}, not drawn $skipped")
+}
+
+/// The window's side, on the main thread.
+priv fn window(how: remote.mac.show.Opening)
+    needs {
+        std.sys.Env, std.sys.Fs, std.Unsafe, Threads, remote.mac.decode.Media, remote.mac.show.Metal, remote.mac.show.Kit
+        remote.mac.input.Events, remote.seams.PacketClock
+    } fails { Bad } {
+    let p = load()?
+    measure_size(mut p)?
+    let w = remote.mac.show.Window.open(remote.product.NAME, 1280.0, 720.0, how) catch { e => fail .Sink(e) }
+    defer remote.mac.show.Window.end(move w)
+    let hands = remote.mac.input.Hands.new()
+    let .Layer { layer, board } = w.target() else { fail .Usage }
+    // In memory of its own, because the thread reads it after the call that starts it.
+    let job = std.ffi.MutPtr.from_raw<Job>(remote.mac.show.Metal.new_memory(1, 24))
+    job.write(Job { layer, board, inbox: hands.inbox() })
+    let thread: u64 = 0
+    if Threads.start(mut thread, 0, Threads.play(), job) != 0 { fail .Usage }
+    let end = remote.seams.PacketClock.now_us() + 4_000_000
+    while !w.is_closed() && (how == .InFront || remote.seams.PacketClock.now_us() < end) {
+        hands.round(mut w, p.stream.size, 0.05)
+    }
+    // Also tells the other thread to stop when the window was never shown.
+    remote.mac.show.Board.change(board) { mut b => b.closed = 1 }
+    let _ = Threads.join(thread, 0)
+    remote.mac.show.Metal.free(job.raw())
+}
+
+/// The picture's side, on a thread that the system made. It has the part of the session.
+@c_fn("remote_mac_play")
+pub fn play(job: std.ffi.MutPtr<Job>) -> u64 {
+    provide { std.Unsafe } {
+        let j = job.read()
+        provide {
+            std.Unsafe, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, Threads
+            remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock, remote.mac.show.Metal
+        } {
+            try { run(j)?; 0 } catch { _ => { std.sys.Stdio.eprintln("proof: the picture's thread stopped"); 1 } }
+        }
+    }
+}
+
+priv fn run(j: Job) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.Unsafe, Threads, remote.mac.decode.Media, remote.mac.show.Metal, remote.seams.PacketClock
+} fails { Bad } {
+    let p = load()?
+    measure_size(mut p)?
+    let s = remote.mac.show.Screen.open(.Layer { layer: j.layer, board: j.board }) catch { e => fail .Sink(e) }
+    defer remote.mac.show.Screen.close(move s)
+    s.start(p.stream) catch { e => fail .Sink(e) }
+    s.learn(arrow())
+    let shown: Vec<u64> = []
+    let skipped: u64 = 0
+    let broken: u64 = 0
+    let slowest: u64 = 0
+    let due = remote.seams.PacketClock.now_us()
+    let n: u64 = 0
+    let closed = false
+    while !closed {
+        let t = remote.seams.PacketClock.now_us()
+        if t >= due {
+            s.show(frame(p, n)) catch { e => fail .Sink(e) }
+            slowest = std.num.max<u64>(slowest, remote.seams.PacketClock.now_us() - t)
+            n += 1
+            due += 16_667
+        }
+        while remote.mac.input.take_act(j.inbox) is .Some(act) {
+            match act {
+                .Motion(m) => s.point(remote.wire.PointerPlace {
+                    shape: 1
+                    x: (m.at.x.to_u32() * p.stream.size.width / 65_536).to_i32(), y: (m.at.y.to_u32() * p.stream.size.height / 65_536).to_i32()
+                })
+                .Event(e) => std.sys.Stdio.eprintln("$e")
+            }
+        }
+        while s.poll() is .Some(e) {
+            match e {
+                .Shown { decoded_us, shown_us, .. } => shown.push(shown_us - decoded_us)
+                .Skipped { .. } => skipped += 1
+                .Broken { .. } => broken += 1
+                .Closed => closed = true
+            }
+        }
+        let _ = Threads.sleep(500)
+    }
+    std.sys.Stdio.eprintln("played $n, on the screen ${shown.len()}, not on the screen $skipped, broken $broken, slowest show() ${ms(slowest)} ms")
+    std.sys.Stdio.eprintln(times("from decoded to on the screen", shown))
+}
+
+/// A plain arrow, white with a black edge.
+priv fn arrow() -> remote.wire.PointerImage {
+    let data: Vec<u8> = []
+    for y in 0..32u64 {
+        for x in 0..32u64 {
+            let wide = if y < 24 { y } else { 0 }
+            let inside = x <= wide && y < 24 && x + y / 2 < 24
+            let edge = x == 0 || x == wide || y == 23
+            let light: u8 = if inside && !edge { 255 } else { 0 }
+            for _ in 0..3u64 { data.push(light) }
+            data.push(if inside { 255 } else { 0 })
+        }
+    }
+    remote.wire.PointerImage { shape: 1, blend: .Alpha, width: 32, height: 32, hot_x: 0, hot_y: 0, data }
+}

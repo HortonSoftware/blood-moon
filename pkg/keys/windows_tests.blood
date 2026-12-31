@@ -1,0 +1,75 @@
+/// The Windows table agrees with itself and with keys known by heart, and what is held can be let go.
+namespace remote.keys
+
+test "Windows knows every key that a Mac sends" {
+    let known: u64 = 0
+    for code in 0..128u32 { if mac_place(code.to_u16()) is .Key(usage) && to_windows(usage) is .Some(_) { known += 1 } }
+    // 114 places, less the pad's ten digits and its point.
+    assert known == 103
+}
+
+test "known keys reach Windows as the right scan codes" {
+    let known: Vec<(u16, u8, bool)> = [
+        (0x00, 0x1E, false), (0x0C, 0x10, false), (0x06, 0x2C, false), (0x12, 0x02, false), (0x1D, 0x0B, false),
+        (0x24, 0x1C, false), (0x4C, 0x1C, true), (0x35, 0x01, false), (0x33, 0x0E, false), (0x75, 0x53, true),
+        (0x7E, 0x48, true), (0x7D, 0x50, true), (0x7B, 0x4B, true), (0x7C, 0x4D, true), (0x73, 0x47, true),
+        (0x7A, 0x3B, false), (0x6F, 0x58, false), (0x4B, 0x35, true), (0x2C, 0x35, false), (0x45, 0x4E, false),
+        (0x3B, 0x1D, false), (0x3E, 0x1D, true), (0x3A, 0x38, false), (0x3D, 0x38, true), (0x38, 0x2A, false),
+        (0x3C, 0x36, false), (0x37, 0x5B, true), (0x36, 0x5C, true), (0x6E, 0x5D, true), (0x32, 0x29, false),
+    ]
+    for k in known {
+        let .Key(usage) = mac_place(k.0) else { fail std.NotFound {} }
+        assert to_windows(usage) == .Some(.Scan { code: k.1, extended: k.2 })
+    }
+}
+
+test "no two keys share a scan code, except the two backslashes" {
+    let seen: Vec<WindowsKey> = []
+    for usage in 0..256u64 {
+        if usage == 0x32 { continue }
+        let .Some(key) = to_windows(usage.to_u8()) else { continue }
+        assert !seen.contains(key)
+        seen.push(key)
+    }
+    assert to_windows(0x32) == to_windows(0x31)
+}
+
+test "the number pad never depends on the host's Num Lock" {
+    // Mac codes of pad 0 to 9.
+    let codes: Vec<u16> = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
+    for d in 0..10u64 {
+        let digit = remote.wire.PadKey.Digit(d.to_u8())
+        assert mac_place(codes[d]) == .Pad(digit)
+        // VK_NUMPAD0 to VK_NUMPAD9: a meaning, not a place.
+        assert pad_to_windows(digit) == 0x60 + d.to_u8()
+    }
+    assert mac_place(0x41) == .Pad(.Decimal)
+    assert pad_to_windows(.Decimal) == 0x6E
+    // No key of the pad goes by a scan code that Num Lock would change.
+    for usage in 0x59..=0x63u64 { assert to_windows(usage.to_u8()) is .Some(.Meaning(_)) }
+    assert to_windows(0x59) == .Some(.Meaning(0x23))
+    assert to_windows(0x60) == .Some(.Meaning(0x26))
+    assert to_windows(NUM_LOCK) is .None
+}
+
+test "only the pad's digits and point have a meaning of their own" {
+    assert pad_key(0x60) == .Some(.Digit(8))
+    assert pad_key(0x62) == .Some(.Digit(0))
+    assert pad_key(0x58) is .None
+    assert pad_key(0x64) is .None
+}
+
+test "what is held is known, and all of it can be let go" {
+    let held = Held.new()
+    let at = remote.wire.Spot { x: 5, y: 6 }
+    assert held.note(.Key { usage: 4, down: true })
+    assert held.note(.Key { usage: 4, down: true })
+    assert held.note(.Pad { key: .Digit(4), down: true })
+    assert held.note(.Button { button: .Left, down: true, at })
+    assert held.note(.Text("x"))
+    assert !held.note(.Key { usage: 5, down: false })
+    assert held.note(.Pad { key: .Digit(4), down: false })
+    assert held.release() == [remote.wire.InputEvent.Button { button: .Left, down: false, at }, .Key { usage: 4, down: false }]
+    assert held.is_empty()
+    assert !held.note(.Key { usage: 4, down: false })
+}

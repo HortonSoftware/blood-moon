@@ -1,0 +1,228 @@
+/// The decoder against ffmpeg's software decoder, byte for byte, and with frames that are lost, late or damaged.
+namespace remote.mac.decode
+
+priv extern service Peek {
+    fn lock(p: Ref, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    fn unlock(p: Ref, flags: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    fn plane(p: Ref, i: u64) -> std.ffi.MutPtr<u8> = "CVPixelBufferGetBaseAddressOfPlane"
+    fn stride(p: Ref, i: u64) -> u64 = "CVPixelBufferGetBytesPerRowOfPlane"
+    fn plane_width(p: Ref, i: u64) -> u64 = "CVPixelBufferGetWidthOfPlane"
+    fn plane_height(p: Ref, i: u64) -> u64 = "CVPixelBufferGetHeightOfPlane"
+    fn copy_out(@ptr mut to: [u8], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn references(p: Ref) -> i64 = "CFGetRetainCount"
+}
+
+priv fn stream(codec: remote.wire.Codec, width: u32, height: u32) -> remote.wire.StreamConfig {
+    remote.wire.StreamConfig {
+        config: 1, codec, size: remote.picture.Size { width, height }, rate: 60,
+        color: remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Bt709 },
+    }
+}
+
+priv fn frame(n: u32, base: u32, data: Vec<u8>) -> remote.wire.Frame {
+    remote.wire.Frame { config: 1, frame: n, base, shown_us: n.to_u64() * 100, encoded_us: n.to_u64() * 100, data: data.clone() }
+}
+
+priv struct Clip { frames: Vec<Vec<u8>>, sums: Vec<u32> }
+
+priv fn clip(name: str, h264: bool) -> Clip needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadFrame } {
+    let bytes = std.sys.Fs.read("mac/decode/clips/$name.clip")?
+    let sums: Vec<u32> = []
+    for l in std.sys.Fs.read_text("mac/decode/clips/$name.sums")?.lines() {
+        let b: Vec<u8> = []
+        if l.len() != 10 || b.push_hex_decoded(l[2..])? != 4 { continue }
+        sums.push((b[0].to_u32() << 24) | (b[1].to_u32() << 16) | (b[2].to_u32() << 8) | b[3].to_u32())
+    }
+    Clip { frames: clip_frames(bytes, h264)?, sums }
+}
+
+/// The Adler-32 of the planes Y, U and V, as ffmpeg's `framecrc` counts it, and gives the picture back.
+priv fn sum(move p: remote.picture.Picture) -> u32 needs { std.Unsafe, Media, Peek } {
+    let buffer: u64 = match p.handle() { .CoreVideo { buffer } => buffer, _ => 0 }
+    let r = Ref { raw: buffer }
+    let size = p.about().size
+    let _ = Peek.lock(r, 1)
+    let a: u32 = 0
+    let row: Vec<u8> = Vec.filled<u8>(Peek.stride(r, 0), 0)
+    for y in 0..size.height.to_u64() {
+        let _ = Peek.copy_out(mut row, Peek.plane(r, 0).add(y * Peek.stride(r, 0)), size.width.to_u64())
+        a = std.compress.deflate.adler32_from(a, row[..size.width.to_u64()])
+    }
+    let w = Peek.plane_width(r, 1)
+    let both: Vec<u8> = Vec.filled<u8>(Peek.stride(r, 1), 0)
+    let one: Vec<u8> = Vec.filled<u8>(w, 0)
+    for which in 0..2u64 {
+        for y in 0..Peek.plane_height(r, 1) {
+            let _ = Peek.copy_out(mut both, Peek.plane(r, 1).add(y * Peek.stride(r, 1)), w * 2)
+            for x in 0..w { one[x] = both[x * 2 + which] }
+            a = std.compress.deflate.adler32_from(a, one)
+        }
+    }
+    let _ = Peek.unlock(r, 1)
+    release(move p)
+    a
+}
+
+/// Decodes a clip in which each frame builds on the one before, and compares every picture.
+priv fn matches(name: str, s: remote.wire.StreamConfig, layout: remote.picture.Layout) -> u64
+    needs { std.sys.Fs, std.Unsafe, Media, Peek, remote.seams.PacketClock }
+    fails { std.sys.IoError, std.Malformed, BadFrame, NoPicture, remote.seams.SinkError } {
+    let c = clip(name, s.codec == .H264)?
+    let d = Decoder.open(s)?
+    defer Decoder.close(move d)
+    let right: u64 = 0
+    for i in 0..c.frames.len() {
+        let n = i.to_u32() + 1
+        let p = d.decode(frame(n, n - 1, c.frames[i]))?
+        let as_told = p.about().layout == layout && p.about().color == s.color && p.stamps().frame == n
+        if sum(move p) == c.sums[i] && as_told { right += 1 }
+    }
+    if right == c.sums.len() && d.in_hardware() { right } else { 0 }
+}
+
+@target(os: "macos")
+test "HEVC 4:2:0 pictures are the same bytes as a software decode" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        assert matches("plain", stream(.Hevc420, 640, 360), .Nv12)? == 30
+    }
+}
+
+@target(os: "macos")
+test "full range, several slices and a size that isn't a multiple of 8 stay as they were sent" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        let s = stream(.Hevc420, 638, 358)
+        s.color = remote.picture.Color { matrix: .Bt601, range: .Full, transfer: .Srgb }
+        assert matches("slices", s, .Nv12)? == 12
+    }
+}
+
+@target(os: "macos")
+test "HEVC 4:4:4 pictures keep their full colour" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        assert matches("full444", stream(.Hevc444, 640, 360), .Nv24)? == 12
+    }
+}
+
+@target(os: "macos")
+test "what an NVIDIA card encodes is decoded to the same bytes, in both kinds of colour" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        assert matches("nvenc", stream(.Hevc420, 640, 360), .Nv12)? == 12
+        let s = stream(.Hevc444, 640, 360)
+        s.color.matrix = .Bt601
+        assert matches("nvenc444", s, .Nv24)? == 12
+    }
+}
+
+@target(os: "macos")
+test "H.264 pictures are the same bytes as a software decode" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        assert matches("plain264", stream(.H264, 640, 360), .Nv12)? == 12
+    }
+}
+
+/// The outcome of one frame: its checksum, or why there is none.
+priv fn outcome(mut d: Decoder, f: remote.wire.Frame) -> Result<u32, NoPicture>
+    needs { std.Unsafe, Media, Peek, remote.seams.PacketClock } {
+    try { let p = d.decode(f)?; .Ok(sum(move p)) } catch { e => .Err(e) }
+}
+
+@target(os: "macos")
+test "lost frames that nothing builds on don't disturb the others" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        let c = clip("spare", false)?
+        let d = Decoder.open(stream(.Hevc420, 640, 360))?
+        defer Decoder.close(move d)
+        assert outcome(mut d, frame(1, 0, c.frames[0])) == .Ok(c.sums[0])
+        // Decoding order is 0, 2, 1, 4, 3 and so on. Only the even pictures arrive.
+        let base: u32 = 1
+        let i: u64 = 1
+        while i < c.frames.len() {
+            let n = i.to_u32() + 1
+            assert outcome(mut d, frame(n, base, c.frames[i])) == .Ok(c.sums[i + 1])
+            base = n
+            i += 2
+        }
+        assert d.last_good() == 30
+    }
+}
+
+@target(os: "macos")
+test "a frame that is late, stray or without its base isn't tried" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        let c = clip("plain", false)?
+        let d = Decoder.open(stream(.Hevc420, 640, 360))?
+        defer Decoder.close(move d)
+        assert outcome(mut d, frame(1, 0, c.frames[1])) == .Err(.Malformed)
+        assert outcome(mut d, frame(2, 1, c.frames[1])) == .Err(.BaseMissing)
+        assert outcome(mut d, frame(3, 0, c.frames[0])) == .Ok(c.sums[0])
+        assert outcome(mut d, frame(3, 0, c.frames[0])) == .Err(.Late)
+        assert outcome(mut d, frame(2, 0, c.frames[0])) == .Err(.Late)
+        assert outcome(mut d, frame(6, 5, c.frames[3])) == .Err(.BaseMissing)
+        let stray = frame(4, 3, c.frames[1])
+        stray.config = 2
+        assert outcome(mut d, stray) == .Err(.OtherStream)
+        // None of that did any harm.
+        assert outcome(mut d, frame(7, 3, c.frames[1])) == .Ok(c.sums[1])
+    }
+}
+
+@target(os: "macos")
+test "after a damaged frame only a complete picture helps" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        let c = clip("plain", false)?
+        let d = Decoder.open(stream(.Hevc420, 640, 360))?
+        defer Decoder.close(move d)
+        assert outcome(mut d, frame(1, 0, c.frames[0])) == .Ok(c.sums[0])
+        let hurt = c.frames[1].clone()
+        for k in 30..hurt.len() { hurt[k] = hurt[k] ^ 0x55 }
+        assert outcome(mut d, frame(2, 1, hurt)) == .Err(.Refused { code: -12909 })
+        assert d.last_good() == 0
+        assert outcome(mut d, frame(3, 1, c.frames[1])) == .Err(.BaseMissing)
+        assert outcome(mut d, frame(4, 0, c.frames[0])) == .Ok(c.sums[0])
+        assert outcome(mut d, frame(5, 4, c.frames[1])) == .Ok(c.sums[1])
+        assert d.in_hardware()
+    }
+}
+
+@target(os: "macos")
+test "damage of any kind never traps, and a complete picture always follows" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        let c = clip("plain", false)?
+        let d = Decoder.open(stream(.Hevc420, 640, 360))?
+        defer Decoder.close(move d)
+        let n: u32 = 0
+        for _ in 0..12u64 {
+            let which = t.pick(4)
+            let data = c.frames[which].clone()
+            for _ in 0..1 + t.pick(6) {
+                let at = t.pick(data.len())
+                data[at] = t.pick(256).to_u8()
+            }
+            if t.pick(3) == 0 { data.truncate(t.pick(data.len())) }
+            n += 1
+            let base = if which == 0 { 0 } else { d.last_good() }
+            let _ = outcome(mut d, frame(n, base, data))
+        }
+        n += 1
+        assert outcome(mut d, frame(n, 0, c.frames[0])) == .Ok(c.sums[0])
+    }
+}
+
+@target(os: "macos")
+test "a frame that isn't exactly one picture is refused before VideoToolbox sees it" {
+    let slice: Vec<u8> = [0, 0, 0, 1, 2, 1, 0x80, 7]
+    let rest: Vec<u8> = [0, 0, 1, 2, 1, 0x40, 7]
+    let two = slice.clone()
+    two.push_bytes(rest)
+    assert frame_units(two, false)?.slices == [Nal { at: 4, len: 4 }, Nal { at: 11, len: 4 }]
+    two.push_bytes(slice)
+    assert (try frame_units(two, false)) == .Err(.NotOnePicture)
+    assert (try frame_units(rest, false)) == .Err(.NotOnePicture)
+    let lone: Vec<u8> = [0, 0, 1, 0x40, 1, 9]
+    lone.push_bytes(slice)
+    assert (try frame_units(lone, false)) == .Err(.SetsMissing)
+    let empty: Vec<u8> = []
+    assert (try frame_units(empty, false)) == .Err(.NotAnnexB)
+    assert (try frame_units([0, 0, 1], false)) == .Err(.NotAnnexB)
+    assert (try frame_units([5, 0, 0, 1, 2, 1, 0x80], false)) == .Err(.NotAnnexB)
+}

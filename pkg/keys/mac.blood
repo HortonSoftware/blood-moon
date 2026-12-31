@@ -1,163 +1,167 @@
-/// A Mac's keyboard, as a Windows computer should feel it.
-///
-/// - Command with C, V, X, A, Z, F or S arrives as Ctrl.
-/// - Command with any other key, and Command pressed alone, is the Windows key.
-/// - Command-Tab stays on the Mac. Command-Q asks to leave. Command-L does nothing yet, because it would lock the host.
-/// - The number pad always means digits, because a Mac has no Num Lock. Its Clear key isn't sent.
-///
-/// Letters go by their place on a US keyboard.
+/// The keys of a Mac by their virtual key codes, which name places on the keyboard and not letters.
 namespace remote.keys
 
-/// What to do about a key.
-@derive(Eq, Show)
-pub enum MacAct {
-    Send(remote.wire.InputEvent),
-    /// Command-Q: leave the session.
-    Leave,
+/// What sits at a place on the keyboard.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    /// A usage of USB HID page 7.
+    Key(u8),
+    /// A Mac has no Num Lock, so its number pad always means digits.
+    Pad(remote.wire.PadKey),
+    CapsLock,
+    /// Nothing that we send: Fn, the volume keys, and Clear, which would switch the host's Num Lock.
+    Nothing,
 }
 
-@derive(Copy, Eq)
-priv enum Sent { Key(u8), Pad(remote.wire.PadKey), Nothing }
-
-/// A key that is down, what the host was told, and whether Command was down with it.
-@derive(Copy)
-priv struct Press { code: u16, sent: Sent, command: bool }
-
-/// What Command stands for while it is down.
-@derive(Copy, Eq)
-priv enum Command { Undecided, Ctrl, Windows }
-
-pub struct MacKeyboard {
-    priv iso: bool,
-    /// The keys that aren't modifiers.
-    priv presses: Vec<Press>,
-    /// The modifiers that a finger is on, and the ones that are down on the host, from `LEFT_CTRL` on.
-    priv fingers: [bool; 8],
-    priv host: [bool; 8],
-    priv command: Command,
-    /// Command is down and nothing else has happened since.
-    priv alone: bool,
-}
-
-/// `iso`: see `from_mac`.
-pub fn MacKeyboard.new(iso: bool) -> MacKeyboard {
-    MacKeyboard {
-        iso,
-        presses: [],
-        fingers: [false, false, false, false, false, false, false, false],
-        host: [false, false, false, false, false, false, false, false],
-        command: .Undecided,
-        alone: false,
+/// The place of the virtual key code `code`.
+pub fn mac_place(code: u16) -> Place {
+    match code {
+        // Letters.
+        0x00 => .Key(0x04)
+        0x0B => .Key(0x05)
+        0x08 => .Key(0x06)
+        0x02 => .Key(0x07)
+        0x0E => .Key(0x08)
+        0x03 => .Key(0x09)
+        0x05 => .Key(0x0A)
+        0x04 => .Key(0x0B)
+        0x22 => .Key(0x0C)
+        0x26 => .Key(0x0D)
+        0x28 => .Key(0x0E)
+        0x25 => .Key(0x0F)
+        0x2E => .Key(0x10)
+        0x2D => .Key(0x11)
+        0x1F => .Key(0x12)
+        0x23 => .Key(0x13)
+        0x0C => .Key(0x14)
+        0x0F => .Key(0x15)
+        0x01 => .Key(0x16)
+        0x11 => .Key(0x17)
+        0x20 => .Key(0x18)
+        0x09 => .Key(0x19)
+        0x0D => .Key(0x1A)
+        0x07 => .Key(0x1B)
+        0x10 => .Key(0x1C)
+        0x06 => .Key(0x1D)
+        // The digits above the letters, 1 to 0.
+        0x12 => .Key(0x1E)
+        0x13 => .Key(0x1F)
+        0x14 => .Key(0x20)
+        0x15 => .Key(0x21)
+        0x17 => .Key(0x22)
+        0x16 => .Key(0x23)
+        0x1A => .Key(0x24)
+        0x1C => .Key(0x25)
+        0x19 => .Key(0x26)
+        0x1D => .Key(0x27)
+        // Return, Escape, Backspace, Tab, Space.
+        0x24 => .Key(0x28)
+        0x35 => .Key(0x29)
+        0x33 => .Key(0x2A)
+        0x30 => .Key(0x2B)
+        0x31 => .Key(0x2C)
+        // - = [ ] \ ; ' ` , . / and the extra key beside the left Shift.
+        0x1B => .Key(0x2D)
+        0x18 => .Key(0x2E)
+        0x21 => .Key(0x2F)
+        0x1E => .Key(0x30)
+        0x2A => .Key(0x31)
+        0x29 => .Key(0x33)
+        0x27 => .Key(0x34)
+        0x32 => .Key(0x35)
+        0x2B => .Key(0x36)
+        0x2F => .Key(0x37)
+        0x2C => .Key(0x38)
+        0x0A => .Key(0x64)
+        0x39 => .CapsLock
+        // F1 to F12, then F13 to F20. The first three of those are Print Screen, Scroll Lock and Pause on a PC keyboard.
+        0x7A => .Key(0x3A)
+        0x78 => .Key(0x3B)
+        0x63 => .Key(0x3C)
+        0x76 => .Key(0x3D)
+        0x60 => .Key(0x3E)
+        0x61 => .Key(0x3F)
+        0x62 => .Key(0x40)
+        0x64 => .Key(0x41)
+        0x65 => .Key(0x42)
+        0x6D => .Key(0x43)
+        0x67 => .Key(0x44)
+        0x6F => .Key(0x45)
+        0x69 => .Key(0x46)
+        0x6B => .Key(0x47)
+        0x71 => .Key(0x48)
+        0x6A => .Key(0x6B)
+        0x40 => .Key(0x6C)
+        0x4F => .Key(0x6D)
+        0x50 => .Key(0x6E)
+        0x5A => .Key(0x6F)
+        // Help, which is Insert on a PC keyboard, Home, Page Up, Delete, End, Page Down, then right, left, down, up.
+        0x72 => .Key(0x49)
+        0x73 => .Key(0x4A)
+        0x74 => .Key(0x4B)
+        0x75 => .Key(0x4C)
+        0x77 => .Key(0x4D)
+        0x79 => .Key(0x4E)
+        0x7C => .Key(0x4F)
+        0x7B => .Key(0x50)
+        0x7D => .Key(0x51)
+        0x7E => .Key(0x52)
+        // The number pad: / * - + Enter =, then the digits and the point.
+        0x4B => .Key(0x54)
+        0x43 => .Key(0x55)
+        0x4E => .Key(0x56)
+        0x45 => .Key(0x57)
+        0x4C => .Key(0x58)
+        0x51 => .Key(0x67)
+        // Menu, on a PC keyboard that is plugged into the Mac.
+        0x6E => .Key(0x65)
+        0x52 => .Pad(.Digit(0))
+        0x53 => .Pad(.Digit(1))
+        0x54 => .Pad(.Digit(2))
+        0x55 => .Pad(.Digit(3))
+        0x56 => .Pad(.Digit(4))
+        0x57 => .Pad(.Digit(5))
+        0x58 => .Pad(.Digit(6))
+        0x59 => .Pad(.Digit(7))
+        0x5B => .Pad(.Digit(8))
+        0x5C => .Pad(.Digit(9))
+        0x41 => .Pad(.Decimal)
+        // Japanese keyboards.
+        0x5D => .Key(0x89)
+        0x5E => .Key(0x87)
+        0x5F => .Key(0x85)
+        0x68 => .Key(0x90)
+        0x66 => .Key(0x91)
+        // Control, Shift, Option and Command, left and right.
+        0x3B => .Key(0xE0)
+        0x38 => .Key(0xE1)
+        0x3A => .Key(0xE2)
+        0x37 => .Key(0xE3)
+        0x3E => .Key(0xE4)
+        0x3C => .Key(0xE5)
+        0x3D => .Key(0xE6)
+        0x36 => .Key(0xE7)
+        _ => .Nothing
     }
 }
 
-priv fn command_down(m: MacKeyboard) -> bool { m.fingers[3] || m.fingers[7] }
+/// The modifier flags of an `NSEvent`.
+pub const MAC_CAPS_LOCK: u64 = 0x10000
 
-priv fn send_key(mut out: Vec<MacAct>, sent: Sent, down: bool) {
-    match sent {
-        .Key(usage) => out.push(.Send(.Key { usage, down }))
-        .Pad(key) => out.push(.Send(.Pad { key, down }))
-        .Nothing => ()
+/// The flag for this very key, and the one for its kind on either side. `.None` for a key that isn't a modifier.
+priv fn mac_flags(usage: u8) -> Option<(u64, u64)> {
+    match usage {
+        0xE0 => .Some((0x1, 0x40000))
+        0xE4 => .Some((0x2000, 0x40000))
+        0xE1 => .Some((0x2, 0x20000))
+        0xE5 => .Some((0x4, 0x20000))
+        0xE2 => .Some((0x20, 0x80000))
+        0xE6 => .Some((0x40, 0x80000))
+        0xE3 => .Some((0x8, 0x100000))
+        0xE7 => .Some((0x10, 0x100000))
+        _ => .None
     }
 }
 
-/// Makes the host's modifiers what they should be. Ups go first.
-priv fn match_modifiers(mut m: MacKeyboard, mut out: Vec<MacAct>) {
-    for down in [false, true] {
-        for i in 0..8u64 {
-            let want = match i {
-                0 => m.fingers[0] || m.command == .Ctrl
-                3 => m.command == .Windows
-                7 => false
-                _ => m.fingers[i]
-            }
-            if want == down && m.host[i] != want {
-                m.host[i] = want
-                send_key(mut out, .Key(LEFT_CTRL + i.to_u8()), want)
-            }
-        }
-    }
-}
-
-/// Lets go of every key that was pressed with Command: macOS often doesn't tell when those come up.
-priv fn drop_command_keys(mut m: MacKeyboard, mut out: Vec<MacAct>) {
-    for p in m.presses { if p.command { send_key(mut out, p.sent, false) } }
-    m.presses.retain { p => !p.command }
-}
-
-priv fn is_shortcut(usage: u8) -> bool { usage is 0x06 | 0x19 | 0x1B | 0x04 | 0x1D | 0x09 | 0x16 }
-
-/// A key went down or up. A held key may come down again and again. Adds what to do to `out`.
-pub fn MacKeyboard.key(mut m: MacKeyboard, code: u16, down: bool, mut out: Vec<MacAct>) {
-    let .Some(usage) = from_mac(code, m.iso) else { return }
-    if usage == CAPS_LOCK || usage == NUM_LOCK { return }
-    if is_modifier(usage) { modifier(mut m, usage, down, mut out); return }
-    let held = m.presses.find_index({ p => p.code == code })
-    if !down {
-        let .Some(i) = held else { return }
-        send_key(mut out, m.presses[i].sent, false)
-        let _ = m.presses.try_remove(i)
-        return
-    }
-    m.alone = false
-    if held is .Some(i) {
-        match_modifiers(mut m, mut out)
-        send_key(mut out, m.presses[i].sent, true)
-        return
-    }
-    let command = command_down(m)
-    let sent: Sent = match pad_key(usage) { .Some(key) => .Pad(key), .None => .Key(usage) }
-    if command {
-        drop_command_keys(mut m, mut out)
-        match usage {
-            // Q, L and Tab.
-            0x14 => { out.push(.Leave); sent = .Nothing }
-            0x0F | 0x2B => sent = .Nothing
-            _ => m.command = if is_shortcut(usage) { .Ctrl } else { .Windows }
-        }
-    }
-    match_modifiers(mut m, mut out)
-    m.presses.push(Press { code, sent, command })
-    send_key(mut out, sent, true)
-}
-
-priv fn modifier(mut m: MacKeyboard, usage: u8, down: bool, mut out: Vec<MacAct>) {
-    let i = (usage - LEFT_CTRL).to_u64()
-    if m.fingers[i] == down { return }
-    let before = command_down(m)
-    m.fingers[i] = down
-    let after = command_down(m)
-    if before == after {
-        m.alone = false
-    } else if after {
-        m.alone = true
-        for f in [0u64, 1, 2, 4, 5, 6] { if m.fingers[f] { m.alone = false } }
-    } else {
-        drop_command_keys(mut m, mut out)
-        if m.alone {
-            m.command = .Windows
-            match_modifiers(mut m, mut out)
-        }
-        m.command = .Undecided
-        m.alone = false
-    }
-    match_modifiers(mut m, mut out)
-}
-
-/// The pointer was used, so a Command that is down isn't pressed alone.
-pub fn MacKeyboard.pointer_used(mut m: MacKeyboard) { m.alone = false }
-
-/// The picture lost the keyboard. Everything is let go, here and on the host.
-pub fn MacKeyboard.lost_focus(mut m: MacKeyboard, mut out: Vec<MacAct>) {
-    m = MacKeyboard.new(m.iso)
-    out.push(.Send(.ReleaseAll))
-}
-
-/// The connection broke, so the host let go of everything by itself. The modifiers that fingers are still on go down again
-/// with the next key.
-pub fn MacKeyboard.host_released(mut m: MacKeyboard) {
-    m.presses = []
-    m.host = [false, false, false, false, false, false, false, false]
-    m.command = .Undecided
-    m.alone = false
-}
+/// All flags that belong to one key alone.
+priv const MAC_SIDES: u64 = 0x207F

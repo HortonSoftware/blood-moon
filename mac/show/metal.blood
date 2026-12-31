@@ -1,0 +1,141 @@
+/// The parts of Metal and Core Animation that draw the picture.
+namespace remote.mac.show
+
+/// Any object of the system: Objective-C, CoreFoundation or Metal.
+@derive(Copy) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@derive(Copy) @repr(C)
+pub struct Region { x: u64, y: u64, z: u64, width: u64, height: u64, depth: u64 }
+@derive(Copy) @repr(C)
+pub struct Viewport { x: f64, y: f64, width: f64, height: f64, near: f64, far: f64 }
+@derive(Copy) @repr(C)
+pub struct Scissor { x: u64, y: u64, width: u64, height: u64 }
+@derive(Copy) @repr(C)
+pub struct ClearColor { red: f64, green: f64, blue: f64, alpha: f64 }
+@derive(Copy) @repr(C)
+pub struct PixelSize { width: f64, height: f64 }
+
+/// An Objective-C block in memory of our own, for "a drawable was shown". It is marked as a global one, so the system
+/// never copies or frees it, and the fields after `about` are ours.
+@derive(Copy) @repr(C)
+pub struct ShownBlock {
+    isa: u64,
+    flags: u32,
+    reserved: u32,
+    call: std.ffi.CFn<fn(std.ffi.MutPtr<ShownBlock>, Obj) -> ()>,
+    about: u64,
+    /// Guards `count` and the reports.
+    lock: u32,
+    count: u32,
+    reports: std.ffi.MutPtr<ShownReport>,
+}
+
+/// When the system showed a drawable, in seconds of `CACurrentMediaTime`, or 0 when it never did.
+@derive(Copy) @repr(C)
+pub struct ShownReport { drawable: u64, at: f64 }
+
+/// The most reports kept. There are never more drawables under way than `MAX_UNDER_WAY`.
+priv const MAX_REPORTS: u32 = 16
+
+pub extern service Metal {
+    fn device() -> Option<Obj> = "MTLCreateSystemDefaultDevice"
+    fn pool_push() -> Obj = "objc_autoreleasePoolPush"
+    fn pool_pop(p: Obj) = "objc_autoreleasePoolPop"
+    fn retain(o: Obj) -> Obj = "CFRetain"
+    fn release(o: Obj) = "CFRelease"
+    fn seconds() -> f64 = "CACurrentMediaTime"
+
+    fn new_memory(count: u64, size: u64) -> u64 = "calloc"
+    fn free(address: u64) = "free"
+    fn lock(address: u64) = "os_unfair_lock_lock"
+    fn unlock(address: u64) = "os_unfair_lock_unlock"
+    @c_symbol("_NSConcreteGlobalBlock") fn global_block() -> std.ffi.Ptr<u8>
+    @c_symbol("remote_mac_presented") fn on_shown() -> std.ffi.CFn<fn(std.ffi.MutPtr<ShownBlock>, Obj) -> ()>
+
+    fn color_space(name: Obj) -> Obj = "CGColorSpaceCreateWithName"
+    @c_symbol("kCGColorSpaceSRGB") fn srgb() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGColorSpaceITUR_709") fn bt709() -> std.ffi.Ptr<Obj>
+
+    fn new_cache(allocator: Option<Obj>, attributes: Option<Obj>, device: Obj, textures: Option<Obj>, mut out: Option<Obj>) -> i32 = "CVMetalTextureCacheCreate"
+    fn cache_texture(allocator: Option<Obj>, cache: Obj, picture: Obj, attributes: Option<Obj>, format: u64, width: u64, height: u64, plane: u64, mut out: Option<Obj>) -> i32 = "CVMetalTextureCacheCreateTextureFromImage"
+    fn cache_flush(cache: Obj, options: u64) = "CVMetalTextureCacheFlush"
+    fn plane_texture(t: Obj) -> Obj = "CVMetalTextureGetTexture"
+    fn picture_surface(p: Obj) -> Option<Obj> = "CVPixelBufferGetIOSurface"
+    fn surface_id(s: Obj) -> u32 = "IOSurfaceGetID"
+
+    @objc_class("NSString") fn string_class() -> Obj
+    @objc_class("MTLRenderPassDescriptor") fn pass_class() -> Obj
+    @objc_class("MTLRenderPipelineDescriptor") fn pipeline_class() -> Obj
+    @objc_class("MTLTextureDescriptor") fn texture_class() -> Obj
+    @objc_class("CAMetalLayer") fn layer_class() -> Obj
+    @objc("stringWithUTF8String:") fn string(c: Obj, s: std.ffi.CStr) -> Obj
+    @objc("UTF8String") fn utf8(s: Obj) -> std.ffi.CStr
+    @objc("localizedDescription") fn describe(e: Obj) -> Obj
+    @objc("new") fn make(c: Obj) -> Obj
+
+    @objc("newCommandQueue") fn queue(d: Obj) -> Obj
+    @objc("newLibraryWithSource:options:error:") fn library(d: Obj, source: Obj, options: Option<Obj>, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newFunctionWithName:") fn function(l: Obj, name: Obj) -> Obj
+    @objc("setVertexFunction:") fn set_vertex(p: Obj, f: Obj)
+    @objc("setFragmentFunction:") fn set_fragment(p: Obj, f: Obj)
+    @objc("colorAttachments") fn colors(p: Obj) -> Obj
+    @objc("objectAtIndexedSubscript:") fn at(a: Obj, i: u64) -> Obj
+    @objc("setPixelFormat:") fn set_format(a: Obj, f: u64)
+    @objc("newRenderPipelineStateWithDescriptor:error:") fn pipeline(d: Obj, about: Obj, mut error: Option<Obj>) -> Option<Obj>
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:") fn texture_about(c: Obj, format: u64, width: u64, height: u64, mipmaps: bool) -> Obj
+    @objc("setUsage:") fn set_usage(d: Obj, u: u64)
+    @objc("setStorageMode:") fn set_storage(d: Obj, m: u64)
+    @objc("newTextureWithDescriptor:") fn new_texture(d: Obj, about: Obj) -> Option<Obj>
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn fill(t: Obj, move area: Region, level: u64, @ptr from: [u8], stride: u64)
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn get_bytes(t: Obj, @ptr mut to: [u8], stride: u64, move area: Region, level: u64)
+    @objc("iosurface") fn texture_surface(t: Obj) -> Option<Obj>
+
+    @objc("renderPassDescriptor") fn pass(c: Obj) -> Obj
+    @objc("setTexture:") fn set_target(a: Obj, t: Obj)
+    @objc("setLoadAction:") fn set_load(a: Obj, v: u64)
+    @objc("setStoreAction:") fn set_store(a: Obj, v: u64)
+    @objc("setClearColor:") fn set_clear(a: Obj, move c: ClearColor)
+    @objc("commandBuffer") fn commands(q: Obj) -> Obj
+    @objc("renderCommandEncoderWithDescriptor:") fn encoder(b: Obj, pass: Obj) -> Obj
+    @objc("setRenderPipelineState:") fn use_pipeline(e: Obj, p: Obj)
+    @objc("setFragmentTexture:atIndex:") fn use_texture(e: Obj, t: Obj, i: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn use_numbers(e: Obj, @ptr n: [f32], bytes: u64, i: u64)
+    @objc("setViewport:") fn use_viewport(e: Obj, move v: Viewport)
+    @objc("setScissorRect:") fn use_scissor(e: Obj, move s: Scissor)
+    @objc("drawPrimitives:vertexStart:vertexCount:") fn draw(e: Obj, kind: u64, start: u64, count: u64)
+    @objc("endEncoding") fn end(e: Obj)
+    @objc("commit") fn commit(b: Obj)
+    @objc("waitUntilCompleted") fn wait(b: Obj)
+    @objc("status") fn progress(b: Obj) -> u64
+    @objc("GPUEndTime") fn gpu_end(b: Obj) -> f64
+
+    @objc("setDevice:") fn set_device(l: Obj, d: Obj)
+    @objc("setDrawableSize:") fn set_drawable_size(l: Obj, move s: PixelSize)
+    @objc("setMaximumDrawableCount:") fn set_drawables(l: Obj, n: u64)
+    @objc("setDisplaySyncEnabled:") fn set_sync(l: Obj, on: bool)
+    @objc("setColorspace:") fn set_color_space(l: Obj, c: Obj)
+    @objc("nextDrawable") fn next_drawable(l: Obj) -> Option<Obj>
+    @objc("texture") fn drawable_texture(d: Obj) -> Obj
+    @objc("drawableID") fn drawable_id(d: Obj) -> u64
+    @objc("presentedTime") fn presented_at(d: Obj) -> f64
+    @objc("presentDrawable:") fn present(b: Obj, d: Obj)
+    @objc("addPresentedHandler:") fn tell_when_shown(d: Obj, block: std.ffi.MutPtr<ShownBlock>)
+}
+
+/// The system calls this on a thread of its own when a drawable came on the screen, or was dropped.
+@c_fn("remote_mac_presented")
+pub fn on_shown(block: std.ffi.MutPtr<ShownBlock>, drawable: Obj) {
+    provide { std.Unsafe, Metal } {
+        let report = ShownReport { drawable: Metal.drawable_id(drawable), at: Metal.presented_at(drawable) }
+        let lock = block.raw() + 32 // `lock`, with `count` right behind it
+        Metal.lock(lock)
+        let b = block.read()
+        if b.count < MAX_REPORTS {
+            b.reports.write_at(b.count.to_u64(), report)
+            // Only `count`: the lock's own word must not be written.
+            std.ffi.MutPtr.from_raw<u32>(lock + 4).write(b.count + 1)
+        }
+        Metal.unlock(lock)
+    }
+}
