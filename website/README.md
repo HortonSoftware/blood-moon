@@ -1,7 +1,8 @@
 # The website of Blood Moon
 
 Blood Moon is a remote desktop app, written in [Blood](https://blood-lang.org/), being made so that you can use your own computers from any of
-them. It is not out yet. This repo is its page, not the app.
+them. It is not out yet. This folder is its page; the app is in the rest of the repo. The folder is a workspace of its own, and its `docs/` has
+nothing to do with the `docs/` of the app.
 
 Unofficial. Not connected with Anomaly, the makers of Blood.
 
@@ -20,14 +21,14 @@ All of it is written in Blood 0.0.28:
 - `moon/` works out the near side of the Moon from where its seas and craters are, and the shadow on it
 - `press/` draws the pictures that do not move: the name, the code, the number pad, the screens, the rim at the foot, the small moons, the card for shared links
 - `site/` is the part that moves, as WebAssembly. Its style sheet, fonts and loader are in `site/files/`
-- `start/` has the words (`start/page.blood`) and builds everything into `docs/`, for GitHub Pages
+- `start/` has the words (`start/page.blood`) and builds everything into `docs/`, for a host of plain files such as GitHub Pages
 
 The JavaScript in `site/files/js/` is [blood-web](https://github.com/anomalyco/blood-web)'s own loader, unchanged. Its `blood-motion.min.js`
 is left out: the loader asks for that only when a page moves its elements, which this one does not.
 
 ## Build
 
-Needs Blood 0.0.28 and `wasm-ld`, which comes with LLVM's linker (`brew install lld` on a Mac). From the root of the repo:
+Needs Blood 0.0.28 and `wasm-ld`, which comes with LLVM's linker (`brew install lld` on a Mac). From this folder, after `. ../scripts/env.sh`:
 
 ```sh
 blood run start.main             # writes all of docs/; with -- --dev it is faster and page.wasm larger
@@ -48,6 +49,8 @@ blood test
 
 The section "Where it stands" has a date. Change both together, in `start/page.blood`.
 
+`../scripts/website.sh check` and `../scripts/website.sh build` do these from anywhere.
+
 ## Licence
 
-MIT. blood-web and Blood (MIT), OpenMono and Anton (SIL Open Font License): see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT, for this folder. blood-web and Blood (MIT), OpenMono and Anton (SIL Open Font License): see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

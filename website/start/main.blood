@@ -18,7 +18,7 @@ priv fn say(what: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn build(dev: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn build(dev: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     copy("site/files", "docs")?
     // Without this file GitHub Pages would put the page through a program of its own.
     std.sys.Fs.write("docs/.nojekyll", [])?
@@ -41,9 +41,8 @@ priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 }
 
 /// This program runs out of one store of Blood's, so the compiler it starts gets another.
-priv fn compile(dev: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
-    let own = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
-    let call = std.sys.command(if std.sys.Fs.exists(own)? { own } else { "blood" })
+priv fn compile(dev: bool) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let call = std.sys.command("blood")
     let words: Vec<str> = [
         "--db", ".cache/db-page", "build", "site.bw_call", "-o", "docs/page.wasm", "--emit", "cdylib", "--target", "wasm32-unknown-unknown"
     ]
