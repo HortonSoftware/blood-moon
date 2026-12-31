@@ -68,3 +68,82 @@ test "a turned screen is turned back as Microsoft's sample does it" {
     let text = shrink_text(bloodmoon.picture.Size { width: 1080, height: 1920 }, bloodmoon.picture.Size { width: 1080, height: 1920 }, .By90)
     assert text.contains("#define TURN float2(at.y, 1 - at.x)")
 }
+
+/// Also over ssh, where Windows may list none.
+@target(os: "windows")
+test "what Windows itself lists makes a list for the viewer, the same each time" {
+    provide { std.Unsafe, Win, Call } {
+        let all = find_screens()
+        if all.is_empty() { return }
+        let l = list_of(all, { _ => true })
+        assert l.is_right() && l.main() is .Some(_)
+        assert find_screens() == all
+    }
+}
+
+/// Reads the slot's picture back. For this test only: the product never brings pixels into main memory.
+priv fn read_back(d: Desktop, slot: Slot) -> Vec<u32> needs { Win, Call, std.Unsafe } fails { Fault } {
+    let t = block(80)
+    defer give_back(t)
+    put32(t + TEXTURE_WIDTH, d.picture.width)
+    put32(t + TEXTURE_HEIGHT, d.picture.height)
+    put32(t + TEXTURE_MIPS, 1)
+    put32(t + TEXTURE_ARRAY, 1)
+    put32(t + TEXTURE_FORMAT, FORMAT_BGRA8)
+    put32(t + TEXTURE_SAMPLES, 1)
+    // D3D11_USAGE_STAGING, and D3D11_CPU_ACCESS_READ.
+    put32(t + 28, 3)
+    put32(t + 36, 0x20000)
+    need(Call.c4(method(d.device, DEVICE_CREATE_TEXTURE2D), d.device, t, 0, t + 48), .Texture)?
+    let staging = get64(t + 48)
+    defer release(staging)
+    let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, staging, slot.screen)
+    // ID3D11DeviceContext::Map for reading, and Unmap. Map takes six, and the ones after them aren't looked at.
+    need(Call.c9(method(d.context, 14), d.context, staging, 0, 1, 0, t + 56, 0, 0, 0), .Texture)?
+    let out: Vec<u32> = []
+    for y in 0..d.picture.height.to_u64() { for x in 0..d.picture.width.to_u64() { out.push(get32(get64(t + 56) + y * get32(t + 64).to_u64() + x * 4)) } }
+    let _ = Call.c3(method(d.context, 15), d.context, staging, 0)
+    out
+}
+
+@target(os: "windows")
+test "the card turns a picture back, pixel by pixel" {
+    provide { std.Unsafe, Win, Call } {
+        let surface = bloodmoon.picture.Size { width: 64, height: 40 }
+        // Blue says the column on the surface, and green the row.
+        let pixels: Vec<u8> = []
+        for y in 0..40u64 { for x in 0..64u64 { pixels.push((x * 3).to_u8()); pixels.push((y * 5).to_u8()); pixels.push(9); pixels.push(255) } }
+        for turned in [Turned.By90, .By180, .By270] {
+            let d = Desktop.without_screen()?
+            defer d.close()
+            d.turned = turned
+            d.surface = surface
+            d.size = if turned.is_sideways() { bloodmoon.picture.Size { width: 40, height: 64 } } else { surface }
+            let size = d.size
+            d.make_smaller(size)?
+            let slot = d.slot()?
+            defer slot.close()
+            let at = block(pixels.len())
+            defer give_back(at)
+            let _ = Win.copy_in(at, pixels, pixels.len())
+            let sheet = make_texture(d.device, surface, at, 0, BIND_RENDER_TARGET)?
+            defer release(sheet)
+            lock_side(slot.screen_lock)?
+            defer unlock_side(slot.screen_lock)
+            let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, d.canvas(slot), sheet)
+            d.finish(slot)
+            let got = read_back(d, slot)?
+            let wide = size.width.to_u64()
+            let high = size.height.to_u64()
+            assert got.len() == wide * high
+            for y in 0..high {
+                for x in 0..wide {
+                    let (from_x, from_y) = match turned { .By90 => (y, wide - 1 - x), .By180 => (wide - 1 - x, high - 1 - y), _ => (high - 1 - y, x) }
+                    let p = got[y * wide + x]
+                    assert near(p & 0xFF, from_x * 3) && near((p >> 8u8) & 0xFF, from_y * 5)
+                }
+            }
+        }
+    }
+}
+priv fn near(got: u32, want: u64) -> bool { got.to_u64() + 1 >= want && got.to_u64() <= want + 1 }

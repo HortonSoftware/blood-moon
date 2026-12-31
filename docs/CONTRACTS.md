@@ -137,12 +137,13 @@ switches meanwhile gets that screen until the question is over. This also goes f
 `GetForegroundWindow` on the desktop that has the input, and the main one when there is no such window. **Not tried on a computer with two screens.**
 
 **In `WinSource`:**
-- `win/capture/screens.blood` asks DXGI for all outputs of all cards that are part of the desktop, at each start and every 2 seconds. `number` is a hash of the monitor's
+- `win/capture/screens.blood` asks DXGI for all outputs of all cards that are part of the desktop, at each start and every 2 seconds. On the AI PC, with one screen, that takes 1 ms. `number` is a hash of the monitor's
   device path, so it survives moving, turning and a restart of the program. `label` counts from 1 in the order of `\\.\DISPLAYn`. Microsoft documents no way to ask
   for the number that its settings show, so on some computers they may differ.
 - Capture and encoder run on the card that the screen hangs on, because Windows duplicates it only there. When the screens hang on more than one card, each card is tried once
   with a real encoder. Screens on a card without one are left out and counted in `left_out`, not listed.
 - Windows gives a turned screen as the panel has it, so the shader that makes a picture smaller also turns it.
+  A test on the AI PC's card compares every pixel of all three turns with Microsoft's sample. No turned screen was tried.
 - `HostSource.start` gets `Wanted.screen` (0 is the main one) and `asks`, which rises with each wish. `SourceEvent.Screens` comes at each start before the first `Stream`, and on
   each change. `Wanted.among(list)` forgets a screen that is gone.
 - `Injector.screen(on)` finds the place in real pixels. Without that screen nothing is pressed and nothing moves, but what is down is still let go of.
