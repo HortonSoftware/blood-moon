@@ -1,0 +1,221 @@
+/// The sessions that have threads, as the window's thread knows them, and what Windows has to be asked for.
+namespace bloodmoon.win.view
+
+priv struct Running {
+    number: u64,
+    /// The session's thread and the keys' thread, or 0.
+    thread: u64,
+    keys: u64,
+    keys_id: u32,
+    /// What both got: a `Post`. Behind it is room for a message.
+    post: u64,
+    job: bloodmoon.desk.Job,
+    grip: u64,
+    pane: bloodmoon.win.show.Window,
+    /// Where the pane is, and whether it is to be seen.
+    at: Option<At>,
+    /// The window has let go of it, and `clear` has seen to that.
+    gone: bool,
+    cleared: bool,
+}
+@derive(Copy, Eq)
+priv struct At { x: i32, y: i32, size: bloodmoon.picture.Size, visible: bool }
+@derive(Copy)
+priv struct Begin { session: u64, address: u32 }
+
+/// Only the window's thread uses its box.
+pub struct Sessions {
+    /// `ui`'s window.
+    priv window: u64 = 0,
+    priv frame: u64 = 0,
+    priv mail: u64,
+    priv how: u32,
+    priv has_keys: bool,
+    /// The newest one is the last.
+    priv running: Vec<Running>,
+    /// Sessions that are to begin.
+    priv begins: Vec<Begin>,
+}
+
+/// The one that the window shows.
+pub fn Sessions.current(s: Sessions) -> Option<u64> { if s.running.is_empty() || s.running[s.running.len() - 1].gone { .None } else { .Some(s.running.len() - 1) } }
+
+/// Lets go of everything on the other computer, and tells the threads of the newest session to end. `clear` does the rest.
+pub fn Sessions.end(mut s: Sessions) {
+    let .Some(i) = s.current() else { return }
+    s.running[i].gone = true
+    in_grip<()>(s.running[i].grip, { mut g => g.end() })
+    in_frame<()>(s.frame, { mut f => f.grip = 0 })
+    bloodmoon.win.show.Board.change(s.running[i].job.board) { mut b => b.closed = true }
+}
+
+priv const NO_ROOM: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 1, height: 1 }
+
+priv fn Sessions.start(mut s: Sessions, b: Begin) -> bool
+    needs { std.Unsafe, Sys, bloodmoon.win.capture.Win, bloodmoon.win.show.Desk, bloodmoon.win.decode.Win } {
+    if s.window == 0 { return false }
+    let post = bloodmoon.win.capture.block(std.mem.size_of<Post>() + 64)
+    if post == 0 { return false }
+    let opened: Result<bloodmoon.win.show.Window, bloodmoon.win.decode.WinError> = try bloodmoon.win.show.Window.inside(s.window, 0, 0, NO_ROOM)
+    let .Ok(pane) = opened else { bloodmoon.win.capture.give_back(post); return false }
+    pane.put(0, 0, NO_ROOM, false)
+    let (board, inbox, news) = (bloodmoon.win.show.new_board(), bloodmoon.hands.new_inbox(), bloodmoon.hands.new_news())
+    let grip = std.hot.box_new_shared<Grip>(Grip.new(inbox, news, pane.handle()))
+    let job = bloodmoon.desk.Job { mail: s.mail, place: pane.handle(), board, inbox, news, session: b.session, address: b.address, how: s.how }
+    std.ffi.MutPtr.from_raw<Post>(post).write(Post { job, grip, window: s.window })
+    let caps = Sys.state(0x14) & 1 != 0
+    in_grip<()>(grip, { mut g => g.caps = caps })
+    in_frame<()>(s.frame, { mut f => f.grip = grip })
+    let _ = Sys.mark(s.window, mark(), grip)
+    let (id, keys_id) = (0u32, 0u32)
+    let thread = bloodmoon.win.capture.Win.create_thread(0, 0, Sys.session(), post, 0, mut id)
+    // Without a thread for the keys the pointer still works.
+    let keys = if thread != 0 && s.has_keys { bloodmoon.win.capture.Win.create_thread(0, 0, Sys.keys(), post, 0, mut keys_id) } else { 0u64 }
+    s.running.push(Running { number: b.session, thread, keys, keys_id, post, job, grip, pane, at: .None, gone: false, cleared: false })
+    if thread == 0 { s.bury(s.running.len() - 1) }
+    thread != 0
+}
+
+/// Hides what `end` ended, and gives this computer its pointer back.
+priv fn Sessions.clear(mut s: Sessions) needs { Sys, bloodmoon.win.show.Desk } {
+    for i in 0..s.running.len() {
+        if !s.running[i].gone || s.running[i].cleared { continue }
+        s.running[i].cleared = true
+        s.running[i].pane.put(0, 0, NO_ROOM, false)
+        let _ = Sys.unmark(s.window, mark())
+        let_go(s.running[i].grip)
+        if s.running[i].keys != 0 { let _ = Sys.tell(s.running[i].keys_id, 0, 0, 0) }
+    }
+}
+
+/// The session's threads return, so what they used can go.
+priv fn Sessions.bury(mut s: Sessions, i: u64) needs { std.Unsafe, Sys, bloodmoon.win.capture.Win, bloodmoon.win.show.Desk, bloodmoon.win.decode.Win } {
+    // It may have ended by itself.
+    if !s.running[i].gone { s.end() }
+    s.clear()
+    let removed = s.running.try_remove(i)
+    let .Some(old) = move removed else { return }
+    let r = old
+    let room = bloodmoon.win.decode.address_of(r.post + std.mem.size_of<Post>())
+    for t in [r.thread, r.keys] {
+        if t == 0 { continue }
+        // Drawing can need an answer from this thread, so messages that another thread waits for go on being answered.
+        while Sys.wait(1, [t], 0, 0xFFFF_FFFF, 0x40) == 1 { let _ = bloodmoon.win.show.Desk.peek(room, 0, 0, 0, 0) }
+        let _ = bloodmoon.win.capture.Win.close(t)
+    }
+    r.pane.close()
+    bloodmoon.win.capture.give_back(r.post)
+    let _ = std.hot.try_box_drop<Grip>(r.grip)
+    let _ = std.hot.try_box_drop<bloodmoon.win.show.Board>(r.job.board)
+    let _ = std.hot.try_box_drop<std.VecDeque<bloodmoon.seams.ViewerAct>>(r.job.inbox)
+    let _ = std.hot.try_box_drop<u64>(r.job.news)
+}
+
+/// Does all that waits.
+pub fn Sessions.work(mut s: Sessions) needs { std.Unsafe, Sys, bloodmoon.win.capture.Win, bloodmoon.win.show.Desk, bloodmoon.win.decode.Win, bloodmoon.desk.Bell } {
+    if s.window == 0 { return }
+    s.clear()
+    let over = bloodmoon.desk.in_mail<Vec<u64>>(s.mail, { mut m => std.mem.replace(mut m.over, []) })
+    for number in over { if s.running.find_index({ x => x.number == number }) is .Some(i) { s.bury(i) } }
+    let begins = std.mem.replace(mut s.begins, [])
+    for b in begins {
+        // One that was ended before it began: a newer one is there already.
+        s.end()
+        s.clear()
+        if !s.start(b) { bloodmoon.desk.post(s.mail, .NoNetwork { session: b.session }) }
+    }
+    let .Some(i) = s.current() else { return }
+    let grip = s.running[i].grip
+    let (inside, scale, full) = in_frame<(bloodmoon.picture.Size, f64, bool)>(s.frame, { mut f => (f.inside, f.scale, f.full) })
+    let (live, visible, x, y, size) = in_grip<(bool, bool, i32, i32, bloodmoon.picture.Size)>(grip, { mut g =>
+        g.reframe(inside, scale, full)
+        let (x, y, size) = g.room()
+        (g.live, g.shown, x, y, size)
+    })
+    if !live { let_go(grip) }
+    // The keys' thread looks at once.
+    if s.running[i].keys != 0 { let _ = Sys.tell(s.running[i].keys_id, 0, 0, 0) }
+    let at = At { x, y, size, visible }
+    // While the window is minimised the picture keeps its place.
+    if size.width != 0 && size.height != 0 && s.running[i].at != .Some(at) {
+        s.running[i].at = .Some(at)
+        s.running[i].pane.put(x, y, size, visible)
+    }
+}
+
+/// Our own message to `ui`'s window (WM_APP and more): there is something new for `Sessions.work`.
+priv const LOOK: u32 = 0x8B10
+/// How long the program's end may take. A session needs a round trip to say that it goes, or a second.
+priv const CLOSE_MS: u32 = 3000
+
+/// What the calling thread gets: the box with its channel, and those with `Sessions` and `Frame`.
+@derive(Copy) @repr(C)
+pub struct Calls { pub calls: u64, pub sessions: u64, pub frame: u64 }
+
+/// The thread's handle, or 0.
+priv fn start_caller(c: Calls) -> u64 needs { std.Unsafe, bloodmoon.win.capture.Win } {
+    let at = bloodmoon.win.capture.block(std.mem.size_of<Calls>())
+    if c.calls == 0 || at == 0 { return 0 }
+    std.ffi.MutPtr.from_raw<Calls>(at).write(c)
+    let id: u32 = 0
+    bloodmoon.win.capture.Win.create_thread(0, 0, bloodmoon.win.capture.Win.view_caller(), at, 0, mut id)
+}
+
+/// Turns each word in the channel into a message. It ends when the channel closes, after all other threads.
+@target(os: "windows")
+@c_fn("bloodmoon_win_view_caller")
+pub fn caller_entry(at: u64) -> u32 {
+    provide { std.Unsafe, Sys, bloodmoon.win.capture.Win } {
+        let c = std.ffi.MutPtr.from_raw<Calls>(at).read()
+        bloodmoon.win.capture.give_back(at)
+        let calls = std.hot.with_box_mut<std.sync.Channel<u64>, std.sync.Receiver<u64>>(c.calls, { mut ch => ch.with_receiver({ r => r.share() }) })
+        let window: u64 = 0
+        while (try calls.recv()) is .Ok(_) {
+            if window == 0 {
+                window = in_frame<u64>(c.frame, { mut f => f.window })
+                if window != 0 { enter(window, c.frame) }
+            }
+            if window != 0 { let _ = Sys.post(window, LOOK, 0, 0) }
+        }
+        calls.release()
+        // The window's thread waits for this one, so nobody changes the list. What is left in it goes with the program.
+        let threads = std.hot.with_box_mut<Sessions, Vec<u64>>(c.sessions, { mut s => s.threads() })
+        for t in threads { let _ = bloodmoon.win.capture.Win.wait(t, CLOSE_MS) }
+    }
+    0
+}
+priv fn Sessions.threads(s: Sessions) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in s.running { for t in [r.thread, r.keys] { if t != 0 { out.push(t) } } }
+    out
+}
+
+/// Only a window's own thread may put `on_message` before its messages. So `on_first` runs there once, for the first message of ours.
+priv fn enter(window: u64, frame: u64) needs { Sys, bloodmoon.win.capture.Win } {
+    let process: u32 = 0
+    let _ = Sys.mark(window, frame_mark(), frame)
+    let hook = Sys.hook(3, Sys.on_first(), 0, Sys.owner(window, mut process))
+    if hook == 0 { return }
+    let _ = Sys.post(window, LOOK, 0, 0)
+    while !in_frame<bool>(frame, { mut f => f.entered }) { let _ = bloodmoon.win.capture.Win.wait(bloodmoon.win.capture.Win.this_thread(), 5) }
+    let _ = Sys.unhook(hook)
+}
+
+/// Windows calls this for each message that the window's thread takes, as long as `enter` waits.
+@target(os: "windows")
+@c_fn("bloodmoon_win_view_first")
+pub fn on_first(code: i32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Sys, bloodmoon.win.show.Desk } {
+        // A `MSG`: the window, then the message.
+        let window = bloodmoon.win.capture.get64(l)
+        if code == 0 && window != 0 && bloodmoon.win.capture.get32(l + 8) == LOOK {
+            let frame = Sys.marked(window, frame_mark())
+            if frame != 0 && !in_frame<bool>(frame, { mut f => { let was = f.entered; f.entered = true; was } }) {
+                read_frame(window, frame)
+                let _ = Sys.follow(window, Sys.on_message(), 1, frame)
+                Sys.wake()
+            }
+        }
+        Sys.next_hook(0, code, w, l)
+    }
+}

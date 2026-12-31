@@ -21,6 +21,8 @@ pub shareable extern service Win {
     fn create_timer(security: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW";
     fn set_timer(timer: u64, mut due: i64, period: i32, routine: u64, argument: u64, resume: i32) -> i32 = "SetWaitableTimer";
     fn create_thread(security: u64, stack: u64, entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64, flags: u32, mut id: u32) -> u64 = "CreateThread";
+    /// The entry of the thread that `win/view` starts. It stands here because a program gives `Viewer.new` this service and no other.
+    @c_symbol("bloodmoon_win_view_caller") fn view_caller() -> std.ffi.CFn<fn(u64) -> u32>
     fn this_thread() -> u64 = "GetCurrentThread";
     fn set_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
     fn open_input_desktop(flags: u32, inherit: i32, access: u32) -> u64 = "OpenInputDesktop";

@@ -1,0 +1,45 @@
+/// Windows: a socket to one host, for the end that only watches.
+namespace bloodmoon.win.net
+
+/// Talks to `host` only. The socket is connected, so Windows drops what comes from anywhere else, and asks the person nothing about its firewall. It
+/// takes any free port of its own.
+pub layer HostNet(host: std.sys.SocketAddr): bloodmoon.seams.PacketNet needs { Sock, bloodmoon.win.capture.Win } fails { NoSocket } {
+    let event: u64 = new_event()
+    defer close_handle(event)
+    let timer: u64 = bloodmoon.win.capture.new_timer()
+    defer close_handle(timer)
+    let socket: u64 = open_to(host, event)?
+    defer shut(socket)
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } {
+        if to != host { fail .NotNow }
+        let .Some(address) = address_bytes(to) else { fail .NotNow }
+        if Sock.send(socket, packet, packet.len().to_i32(), 0, address, ADDRESS_LEN) >= 0 { return }
+        let code = Sock.last_error()
+        // After sleep, or with another network, the way that Windows chose at the beginning may be gone. It chooses again.
+        if code != 10035 && code != 10054 { let _ = Sock.connect(socket, address, ADDRESS_LEN) }
+        if code == 10038 { fail .Closed }
+        fail .NotNow
+    }
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
+        if quiet_take(socket, mut into)? is .Some(from) { return .Some(from) }
+        if wait_us == 0 { return .None }
+        bloodmoon.win.capture.set_timer(timer, wait_us)
+        let _ = bloodmoon.win.capture.Win.wait_any(2, [event, timer], 0, std.num.min(wait_us / 1000 + 20, 60_000).to_u32())
+        quiet_take(socket, mut into)?
+    }
+}
+
+/// Without a network there is nothing to read, and the session waits for a better time.
+priv fn quiet_take(s: u64, mut into: Vec<u8>) -> Option<std.sys.SocketAddr> needs { Sock } fails { bloodmoon.seams.NetError } {
+    match try take(s, mut into) { .Ok(from) => from, .Err(.Closed) => fail .Closed, .Err(_) => .None }
+}
+
+priv fn open_to(host: std.sys.SocketAddr, event: u64) -> u64 needs { Sock } fails { NoSocket } {
+    let .Some(address) = address_bytes(host) else { fail NoSocket { code: 10047 } }
+    let s = new_socket()?
+    errdefer shut(s)
+    // Without a way there yet, sending tries again.
+    let _ = Sock.connect(s, address, ADDRESS_LEN)
+    if Sock.select(s, event, 1) != 0 { fail NoSocket { code: Sock.last_error() } }
+    s
+}

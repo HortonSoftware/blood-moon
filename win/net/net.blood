@@ -9,6 +9,7 @@ pub shareable extern service Sock {
     fn select(s: u64, event: u64, what: i32) -> i32 = "WSAEventSelect"
     fn last_error() -> i32 = "WSAGetLastError"
     fn bind(s: u64, @ptr address: [u8], len: i32) -> i32 = "bind"
+    fn connect(s: u64, @ptr address: [u8], len: i32) -> i32 = "connect"
     fn close(s: u64) -> i32 = "closesocket"
     fn receive(s: u64, @ptr mut into: [u8], len: i32, flags: i32, @ptr mut from: [u8], mut from_len: i32) -> i32 = "recvfrom"
     fn send(s: u64, @ptr packet: [u8], len: i32, flags: i32, @ptr to: [u8], to_len: i32) -> i32 = "sendto"
@@ -41,13 +42,20 @@ priv fn read_address(b: [u8]) -> std.sys.SocketAddr {
 
 priv fn open(at: std.sys.SocketAddr, event: u64) -> u64 needs { Sock } fails { NoSocket } {
     let .Some(address) = address_bytes(at) else { fail NoSocket { code: 10047 } }
+    let s = new_socket()?
+    errdefer shut(s)
+    if Sock.bind(s, address, ADDRESS_LEN) != 0 { fail NoSocket { code: Sock.last_error() } }
+    if Sock.select(s, event, 1) != 0 { fail NoSocket { code: Sock.last_error() } }
+    s
+}
+/// It isn't bound yet.
+priv fn new_socket() -> u64 needs { Sock } fails { NoSocket } {
     let data = Vec.filled<u8>(512, 0)
     let started = Sock.startup(0x0202, mut data)
     if started != 0 { fail NoSocket { code: started } }
     // 0x81: overlapped, and no child process gets it.
     let s = Sock.socket(2, 2, 17, 0, 0, 0x81)
     if s == NO_SOCKET { fail NoSocket { code: Sock.last_error() } }
-    errdefer shut(s)
     let size: Vec<u8> = []
     size.push_u32_le(BUFFER_LEN)
     // Hints: the socket works with less.
@@ -56,8 +64,6 @@ priv fn open(at: std.sys.SocketAddr, event: u64) -> u64 needs { Sock } fails { N
     // Else a viewer that has gone makes the next `recvfrom` fail (SIO_UDP_CONNRESET).
     let done: u32 = 0
     let _ = Sock.ioctl(s, 0x9800_000c, [0u8, 0, 0, 0], 4, 0, 0, mut done, 0, 0)
-    if Sock.bind(s, address, ADDRESS_LEN) != 0 { fail NoSocket { code: Sock.last_error() } }
-    if Sock.select(s, event, 1) != 0 { fail NoSocket { code: Sock.last_error() } }
     s
 }
 priv fn shut(s: u64) needs { Sock } { let _ = Sock.close(s) }

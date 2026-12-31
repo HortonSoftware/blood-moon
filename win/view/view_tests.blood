@@ -1,0 +1,130 @@
+/// The pointer and the keys of a session as the window's messages and the hook tell them. No window and no hook.
+namespace bloodmoon.win.view
+
+/// 800 by 632 points at 150 %: the strip takes 48 pixels, and the picture of 1600 by 1200 fills what is below it.
+priv fn ready() -> Grip {
+    let g = Grip.new(bloodmoon.hands.new_inbox(), bloodmoon.hands.new_news(), 0)
+    g.reframe(bloodmoon.picture.Size { width: 1200, height: 948 }, 1.5, false)
+    g.follow(Wants { live: true, screen: true, strip: 32.0 }, bloodmoon.picture.Size { width: 1600, height: 1200 })
+    g
+}
+priv fn acts(g: Grip) -> Vec<bloodmoon.seams.ViewerAct> {
+    let out: Vec<bloodmoon.seams.ViewerAct> = []
+    while bloodmoon.hands.take_act(g.inbox) is .Some(a) { out.push(move a) }
+    out
+}
+priv fn event(move e: bloodmoon.wire.InputEvent) -> bloodmoon.seams.ViewerAct { .Event(move e) }
+priv const LEFT: u64 = 1
+
+test "the picture lies below the strip, and in full screen fills the window" {
+    let g = ready()
+    assert g.room() == (0, 48, bloodmoon.picture.Size { width: 1200, height: 900 })
+    g.reframe(bloodmoon.picture.Size { width: 1920, height: 1080 }, 1.5, true)
+    assert g.room() == (0, 0, bloodmoon.picture.Size { width: 1920, height: 1080 })
+    // Minimised, it keeps its size.
+    g.reframe(bloodmoon.picture.Size { width: 0, height: 0 }, 1.5, false)
+    assert g.inside.width == 1920
+}
+
+test "the pointer reaches the exact pixel, and the strip stays this computer's" {
+    let g = ready()
+    let on_strip = g.point(.Move, 600, 47, 0, true)
+    assert on_strip == Found { passes: true } && acts(g).is_empty()
+    // The first move below it still goes to the window as well, and hides this computer's pointer.
+    assert g.point(.Move, 0, 48, 0, true) == Found { passes: true, hide: true }
+    assert acts(g) == [bloodmoon.seams.ViewerAct.Motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0, scroll_y: 0 })]
+    assert g.point(.Move, 600, 498, 0, true) == Found { passes: false }
+    let .Some(.Motion(m)) = bloodmoon.hands.take_act(g.inbox) else { assert false; return () }
+    assert m.at.x.to_u64() * 1600 / 65_536 == 800 && m.at.y.to_u64() * 1200 / 65_536 == 600
+    assert g.point(.Move, 600, 20, 0, true) == Found { passes: true, show: true }
+}
+
+test "a button that is held keeps the pointer beside the window, and is let go of when the focus goes" {
+    let g = ready()
+    let down = g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true)
+    assert down.capture && !down.passes
+    // Over the strip and out of the window it is still the other computer's.
+    assert !g.point(.Move, 600, 10, LEFT, true).passes && !g.point(.Move, -50, 2000, LEFT, true).passes
+    let _ = acts(g)
+    assert g.point(.Button { number: 0, down: false }, -50, 2000, 0, true).release
+    assert acts(g).len() == 1
+    let _ = g.point(.Button { number: 4, down: true }, 600, 498, 16, true)
+    let _ = acts(g)
+    let _ = g.let_go()
+    let after = acts(g)
+    assert after.len() == 1 && after[0] is .Event(.Button { button: .Forward, down: false, .. })
+    // Its end comes later, and is nobody's.
+    let _ = g.point(.Button { number: 4, down: false }, 600, 498, 0, true)
+    assert acts(g).is_empty()
+}
+
+test "a button that went down on the strip belongs to the window until it is up" {
+    let g = ready()
+    assert g.point(.Button { number: 0, down: true }, 600, 20, LEFT, true).passes
+    assert g.point(.Move, 600, 498, LEFT, true).passes
+    assert g.point(.Button { number: 0, down: false }, 600, 498, 0, true).passes
+    assert acts(g).is_empty()
+    assert !g.point(.Button { number: 1, down: true }, 600, 498, 2, true).passes
+}
+
+test "nothing goes to the other computer while the window isn't in front, or its screen isn't live" {
+    let g = ready()
+    assert g.point(.Move, 600, 498, 0, false).passes && g.point(.Wheel { x: 0.0, y: 120.0 }, 600, 498, 0, false).passes
+    g.typing = true
+    g.follow(Wants { live: false, screen: true, strip: 32.0 }, bloodmoon.picture.Size { width: 1600, height: 1200 })
+    assert g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true).passes
+    assert g.key(bloodmoon.keys.Stroke { scan: 0x1E, extended: false, virtual: 0x41, down: true }, 1) == Heard { stays: true }
+    assert acts(g).is_empty()
+}
+
+test "in full screen the top edge brings the strip, and leaving it sends it away" {
+    let g = ready()
+    g.reframe(bloodmoon.picture.Size { width: 1600, height: 1200 }, 1.5, true)
+    g.follow(Wants { live: true, screen: true, strip: 0.0 }, bloodmoon.picture.Size { width: 1600, height: 1200 })
+    assert !g.point(.Move, 800, 30, 0, true).asked
+    assert g.point(.Move, 800, 1, 0, true).asked && g.asks == [bloodmoon.app.Msg.Top(true)]
+    g.follow(Wants { live: true, screen: true, strip: 32.0, top: true }, bloodmoon.picture.Size { width: 1600, height: 1200 })
+    assert g.point(.Move, 800, 40, 0, true).passes
+    assert g.point(.Move, 800, 70, 0, true).asked && g.asks[1] == .Top(false)
+    // Not while a button is down: that would tear a drag apart.
+    let _ = g.point(.Button { number: 0, down: true }, 800, 600, LEFT, true)
+    g.top = false
+    assert !g.point(.Move, 800, 0, LEFT, true).asked
+}
+
+test "keys go out only while typing, letters from no key as text, and the end lets go" {
+    let g = ready()
+    let a = bloodmoon.keys.Stroke { scan: 0x1E, extended: false, virtual: 0x41, down: true }
+    assert g.key(a, 1).stays && acts(g).is_empty()
+    g.begin_typing([])
+    assert g.key(a, 1) == Heard { stays: false }
+    assert g.key(bloodmoon.keys.Stroke { scan: 0xE9, extended: false, virtual: 0xE7, down: true }, 1) == Heard { stays: false }
+    // Half a letter, and a control character.
+    let _ = g.key(bloodmoon.keys.Stroke { scan: 0xD83D, extended: false, virtual: 0xE7, down: true }, 1)
+    let _ = g.key(bloodmoon.keys.Stroke { scan: 8, extended: false, virtual: 0xE7, down: true }, 1)
+    assert acts(g) == [event(.CapsLock(false)), event(.Key { usage: 4, down: true }), event(.Text("\u{e9}"))]
+    g.end()
+    assert acts(g) == [event(.ReleaseAll)] && g.key(a, 2).stays
+}
+
+test "after a break, buttons and keys begin again, and Caps Lock is told" {
+    let g = ready()
+    g.begin_typing([])
+    let _ = g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true)
+    let _ = acts(g)
+    g.settle(1_000_000)
+    assert acts(g).is_empty()
+    bloodmoon.hands.tell_connection(g.news)
+    g.settle(1_000_000)
+    assert acts(g) == [event(.CapsLock(false))] && g.ours == 0
+    // Another program switched it here.
+    g.caps = true
+    g.settle(1_000_000)
+    assert acts(g) == [event(.CapsLock(true))]
+}
+
+test "messages become what the pointer does" {
+    assert doing_of(0x20B, 0x0001_0020) == .Some(.Button { number: 3, down: true }) && doing_of(0x20C, 0x0002_0000) == .Some(.Button { number: 4, down: false })
+    assert doing_of(0x20A, 0xFF88_0000) == .Some(.Wheel { x: 0.0, y: -120.0 }) && doing_of(0x20E, 0x0078_0000) == .Some(.Wheel { x: 120.0, y: 0.0 })
+    assert doing_of(0x100, 0) == .None && pressed_in(0x73) == 0x1F && low(0xFFFF) == -1 && high(0x0010_0000) == 16
+}

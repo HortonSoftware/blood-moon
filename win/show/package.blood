@@ -11,7 +11,7 @@ Package {
         symbols: [
             "@indirect", "bloodmoon_win_show_window", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW",
             "GetClientRect", "GetWindowLongPtrW", "LoadCursorW", "PeekMessageW", "RegisterClassExW", "SetCursor",
-            "SetProcessDpiAwarenessContext", "SetWindowLongPtrW", "SetWindowTextW", "ShowWindow", "TranslateMessage",
+            "SetProcessDpiAwarenessContext", "SetWindowLongPtrW", "SetWindowPos", "SetWindowTextW", "ShowWindow", "TranslateMessage",
         ]
         windows: Link { libs: ["user32"] }
     }

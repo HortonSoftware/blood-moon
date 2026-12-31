@@ -1,0 +1,22 @@
+/// Windows, development only: `win/view` with the real drawing, and a host for a test machine that has no encoder. See docs/proofs/winview.md.
+Package {
+    name: "bloodmoon.win.viewtrial"
+    entry: "bloodmoon.win.viewtrial.main"
+    deps: [
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.picture" },
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.sim" },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
+        Dep { name: "bloodmoon.win.encode", allow_ffi: true },
+        Dep { name: "bloodmoon.win.view", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_win_hwnd_for_host", "blood_win_wake_ui", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos", "ShowWindow", "GetDpiForWindow",
+            "GetForegroundWindow", "GetClientRect", "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "DeleteObject",
+            "PrintWindow", "GetCurrentProcess", "GetProcessTimes",
+        ]
+        windows: Link { libs: ["user32", "gdi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

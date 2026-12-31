@@ -1,0 +1,156 @@
+/// What a PC's keyboard sends, stroke by stroke, as Windows' hook tells it.
+namespace bloodmoon.keys
+
+priv fn stroke(scan: u32, virtual: u32, down: bool) -> Stroke { Stroke { scan: scan & 0xFF | (if scan & 0xFF00 == 0x200 { 0x200u32 } else { 0u32 }), extended: scan & 0xFF00 == 0xE000, virtual, down } }
+priv fn key(usage: u8, down: bool) -> bloodmoon.wire.InputEvent { .Key { usage, down } }
+/// A keyboard with the focus, after what that says.
+priv fn ready(down: Vec<u32>) -> PcKeyboard { let k = PcKeyboard.new(); let _ = k.enter(down.clone()); k }
+/// Presses or lets go, and gives what was sent. The key must not stay here.
+priv fn sent(mut k: PcKeyboard, scan: u32, virtual: u32, down: bool) -> Vec<bloodmoon.wire.InputEvent> {
+    let a = k.key(stroke(scan, virtual, down))
+    assert !a.stays && a.ask == .Nothing
+    a.send
+}
+priv fn stays(mut k: PcKeyboard, scan: u32, virtual: u32, down: bool) -> Vec<bloodmoon.wire.InputEvent> {
+    let a = k.key(stroke(scan, virtual, down))
+    assert a.stays && a.ask == .Nothing
+    a.send
+}
+
+test "every key that Windows can be told comes back from its scan code" {
+    let n: u64 = 0
+    for usage in 0x04..0xE8u64 {
+        let .Some(.Scan { code, extended }) = to_windows(usage.to_u8()) else { continue }
+        if usage == 0x32 || (usage >= 0x7F && usage <= 0x81) { continue }
+        assert from_windows(code.to_u32(), extended) == .Some(usage.to_u8())
+        n += 1
+    }
+    assert n > 100
+    assert from_windows(0x20, true) == .None && from_windows(0x22, true) == .None && from_windows(0, false) == .None
+}
+
+test "left and right, the Windows key, and a held key that repeats" {
+    let k = ready([])
+    assert sent(mut k, 0x2A, 0xA0, true) == [key(0xE1, true)]
+    // Windows calls the right one extended.
+    assert sent(mut k, 0xE036, 0xA1, true) == [key(0xE5, true)]
+    assert sent(mut k, 0x2A, 0xA0, true) == []
+    assert sent(mut k, 0xE036, 0xA1, false) == [key(0xE5, false)]
+    assert sent(mut k, 0x2A, 0xA0, false) == [key(0xE1, false)]
+    assert sent(mut k, 0xE05B, 0x5B, true) == [key(0xE3, true)]
+    assert sent(mut k, 0xE05B, 0x5B, false) == [key(0xE3, false)]
+    assert sent(mut k, 0x38, 0xA4, true) == [key(0xE2, true)] && sent(mut k, 0x0F, 0x09, true) == [key(0x2B, true)]
+    assert sent(mut k, 0x0F, 0x09, true) == [key(0x2B, true)] && sent(mut k, 0x0F, 0x09, false) == [key(0x2B, false)]
+    assert k.leave() == [key(0xE0, true), key(0xE0, false), .ReleaseAll]
+    assert k.leave() == [bloodmoon.wire.InputEvent.ReleaseAll]
+}
+
+test "Pause, Break, Print Screen, and the keys that stay here" {
+    let k = ready([])
+    assert sent(mut k, 0x45, 0x13, true) == [key(0x48, true)] && sent(mut k, 0x45, 0x13, false) == [key(0x48, false)]
+    assert sent(mut k, 0xE046, 0x03, true) == [key(0x48, true)] && sent(mut k, 0xE046, 0x03, false) == [key(0x48, false)]
+    assert sent(mut k, 0xE037, 0x2C, true) == [key(0x46, true)] && sent(mut k, 0xE037, 0x2C, false) == [key(0x46, false)]
+    // Num Lock, louder, play.
+    for (scan, virtual) in [(0xE045u32, 0x90u32), (0xE030, 0xAF), (0xE022, 0xB3)] {
+        assert stays(mut k, scan, virtual, true) == [] && stays(mut k, scan, virtual, false) == []
+    }
+}
+
+test "the number pad means what it means here, whichever way Num Lock is" {
+    let k = ready([])
+    assert sent(mut k, 0x4B, 0x64, true) == [.Pad { key: .Digit(4), down: true }] && sent(mut k, 0x4B, 0x64, false) == [.Pad { key: .Digit(4), down: false }]
+    assert sent(mut k, 0x53, 0x6E, true) == [.Pad { key: .Decimal, down: true }] && sent(mut k, 0x53, 0x6E, false) == [.Pad { key: .Decimal, down: false }]
+    assert sent(mut k, 0x4B, 0x25, true) == [key(0x5C, true)] && sent(mut k, 0x4B, 0x25, false) == [key(0x5C, false)]
+    // The key beside it with the same scan code, and those that Num Lock doesn't change.
+    assert sent(mut k, 0xE04B, 0x25, true) == [key(0x50, true)] && sent(mut k, 0xE01C, 0x0D, true) == [key(0x58, true)] && sent(mut k, 0x4E, 0x6B, true) == [key(0x57, true)]
+    // Num Lock goes off while the digit is down: it ends as it began.
+    assert sent(mut k, 0x48, 0x68, true) == [.Pad { key: .Digit(8), down: true }] && sent(mut k, 0x48, 0x26, false) == [.Pad { key: .Digit(8), down: false }]
+}
+
+test "with Num Lock on, Shift and the number pad give a plain arrow" {
+    let k = ready([])
+    assert sent(mut k, 0x2A, 0xA0, true) == [key(0xE1, true)]
+    assert sent(mut k, 0x22A, 0xA0, false) == [key(0xE1, false)]
+    assert sent(mut k, 0x4B, 0x25, true) == [key(0x5C, true)] && sent(mut k, 0x4B, 0x25, false) == [key(0x5C, false)]
+    assert sent(mut k, 0x22A, 0xA0, true) == [key(0xE1, true)]
+    assert sent(mut k, 0x22A, 0xA0, false) == [key(0xE1, false)]
+    // The finger leaves Shift first.
+    assert sent(mut k, 0x2A, 0xA0, false) == []
+    assert sent(mut k, 0x22A, 0xA0, true) == []
+}
+
+test "AltGr is one key, without the Ctrl that Windows adds" {
+    let k = ready([])
+    assert sent(mut k, 0x21D, 0xA2, true) == [] && sent(mut k, 0xE038, 0xA5, true) == [key(0xE6, true)]
+    // Q with AltGr and Shift is a letter, not our own shortcut.
+    assert sent(mut k, 0x2A, 0xA0, true) == [key(0xE1, true)] && sent(mut k, 0x10, 0x51, true) == [key(0x14, true)]
+    assert sent(mut k, 0x21D, 0xA2, false) == [] && sent(mut k, 0xE038, 0xA5, false) == [key(0xE6, false)]
+}
+
+test "Caps Lock switches on both computers" {
+    let k = ready([])
+    assert stays(mut k, 0x3A, 0x14, true) == [.CapsLock(true)] && stays(mut k, 0x3A, 0x14, true) == []
+    assert k.set_caps(false) == .None
+    assert stays(mut k, 0x3A, 0x14, false) == []
+    assert k.set_caps(true) == .None && k.set_caps(false) == .Some(.CapsLock(false))
+    let _ = k.set_caps(true)
+    assert k.enter([]) == [.CapsLock(true)] && k.host_released() == [.CapsLock(true)]
+}
+
+test "a key from before the focus ends here, and an end without a beginning too" {
+    let k = ready([0xA4])
+    assert stays(mut k, 0x38, 0xA4, true) == [] && stays(mut k, 0x38, 0xA4, false) == []
+    assert sent(mut k, 0x38, 0xA4, true) == [key(0xE2, true)] && sent(mut k, 0x38, 0xA4, false) == [key(0xE2, false)]
+    assert stays(mut k, 0x1E, 0x41, false) == []
+}
+
+test "Ctrl+Alt+Del and Windows+L stay here and let go of everything there" {
+    let k = ready([])
+    let _ = sent(mut k, 0x1D, 0xA2, true)
+    let _ = sent(mut k, 0x38, 0xA4, true)
+    assert stays(mut k, 0xE053, 0x2E, true) == [.ReleaseAll]
+    let _ = sent(mut k, 0xE05C, 0x5C, true)
+    assert k.key(stroke(0x26, 0x4C, true)) == PcAnswer { send: [key(0xE0, true), key(0xE0, false), .ReleaseAll], stays: false, ask: .Lock }
+    // Without the Windows key it is a letter.
+    assert sent(mut k, 0x26, 0x4C, true) == [key(0x0F, true)]
+}
+
+test "Ctrl+Alt+Shift with Q, F or S is for this program, and the letter isn't sent" {
+    for (scan, virtual, want) in [(0x10u32, 0x51u32, PcAsk.Leave), (0x21, 0x46, .FullScreen), (0x1F, 0x53, .Settings)] {
+        let k = ready([])
+        for (s, v) in [(0xE01Du32, 0xA3u32), (0x38, 0xA4), (0xE036, 0xA1)] { let _ = sent(mut k, s, v, true) }
+        let a = k.key(stroke(scan, virtual, true))
+        assert a == PcAnswer { send: [], stays: false, ask: want }
+        assert sent(mut k, scan, virtual, true) == [] && sent(mut k, scan, virtual, false) == []
+        // Any other key goes there.
+        assert sent(mut k, 0x11, 0x57, true) == [key(0x1A, true)]
+    }
+}
+
+test "after a break, modifiers go down again with the next key, and letters only when they repeat" {
+    let k = ready([])
+    let _ = sent(mut k, 0x1D, 0xA2, true)
+    let _ = sent(mut k, 0x1E, 0x41, true)
+    let _ = k.host_released()
+    assert sent(mut k, 0x1E, 0x41, false) == []
+    assert sent(mut k, 0x2E, 0x43, true) == [key(0xE0, true), key(0x06, true)]
+    assert sent(mut k, 0x1D, 0xA2, false) == [key(0xE0, false)]
+}
+
+test "whatever is typed, nothing is left down after the end" {
+    // A small generator of its own, so that a failure repeats.
+    let seed: u64 = 1
+    for _ in 0..300u64 {
+        let k = ready([0xA2])
+        let there = Held.new()
+        let codes = [(0x2Au32, 0xA0u32), (0xE036, 0xA1), (0x1D, 0xA2), (0x38, 0xA4), (0xE05B, 0x5B), (0x1E, 0x41), (0x26, 0x4C), (0x4B, 0x25), (0x4B, 0x64), (0x22A, 0xA0), (0xE053, 0x2E), (0x3A, 0x14)]
+        for _ in 0..60u64 {
+            seed = (seed * 48_271) % 2_147_483_647
+            let (scan, virtual) = codes[seed / 7 % 12]
+            for e in k.key(stroke(scan, virtual, seed / 101 % 2 == 0)).send { if e == .ReleaseAll { let _ = there.release() } else { let _ = there.note(e) } }
+        }
+        // All fingers up.
+        for (scan, virtual) in codes { if scan & 0xFF00 != 0x200 { for e in k.key(stroke(scan, virtual, false)).send { let _ = there.note(e) } } }
+        assert there.is_empty()
+    }
+}
