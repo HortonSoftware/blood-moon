@@ -87,4 +87,6 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
   GitHub out of reach nothing, while the list came as before.
 - On the AI PC a program without a console asked GitHub the way the icon's menu does: 1.4 s, "up to date"; and "can't be reached" without a way out.
 - Removed computers are the key `removed` in the app's preferences, IDs only. `update` holds when GitHub was asked, and the newest version it named.
-- **Not tried:** the menu entries clicked by a person, on either computer; the box that Windows shows; the browser opening; the button in a window that somebody sees.
+- There too, in a session without a screen, the real icon's window got the message of the menu entry, twice in a row. Each time the box came within 0.7 s and
+  closed again: "Version 0.2.0 is up to date.", and built as 0.0.9 "Version 0.1.0 is out. OK opens its page." with OK and Cancel. OK wasn't pressed there.
+- **Not tried:** the menu entries clicked by a person, on either computer; the browser opening; the button in a window that somebody sees.

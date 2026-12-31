@@ -178,8 +178,8 @@ priv fn update(mut a: App, move msg: bloodmoon.app.Msg, mut cmds: ui.Cmds<bloodm
     }
     let notes = in_mail<Vec<bloodmoon.app.Note>>(a.mail, { mut m => std.mem.replace(mut m.notes, []) })
     for n in notes {
-        if n is .Newest { asked: true, .. } { cmds.after(std.time.millis(8000), .Hush) }
         take(mut a, bloodmoon.app.hear(mut a.s, n), mut cmds)
+        if n is .Newest { asked: true, .. } { cmds.after(std.time.millis(8000), .Hush { of: a.s.answers }) }
     }
 }
 

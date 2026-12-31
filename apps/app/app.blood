@@ -53,8 +53,8 @@ pub enum Msg {
     Check,
     /// Opens the page that has it.
     Update,
-    /// The answer to `Check` was there long enough.
-    Hush,
+    /// This answer to `Check` was there long enough. A later one stays.
+    Hush { of: u64 },
     /// The same computer once more.
     Again,
     /// Back to the list.
@@ -155,6 +155,8 @@ pub struct State {
     /// A version that is newer than this one.
     pub newest: Option<bloodmoon.update.Version> = .None,
     pub answer: Answer = .Nothing,
+    /// Counts the answers.
+    pub answers: u64 = 0,
     pub tailnet: Tailnet = .Unknown,
     /// The computers in the list had time to answer.
     pub asked: bool = false,
@@ -197,7 +199,7 @@ pub const GONE: u64 = 450
 pub fn step(mut s: State, msg: Msg) -> Option<Act> {
     let menu = s.menu_of.clone()
     // Whatever the person does next closes a menu, and has seen the answer. Leaving a computer comes back to the list, so it stays.
-    if !(msg is .Beat | .Mail | .Top(_) | .Hush) {
+    if !(msg is .Beat | .Mail | .Top(_) | .Hush { .. }) {
         s.menu_of = .None
         if msg != .Leave { s.answer = .Nothing }
     }
@@ -242,7 +244,7 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         }
         .Check => .Some(.Check)
         .Update => .Some(.Visit(.Download))
-        .Hush => { s.answer = .Nothing; .None }
+        .Hush { of } => { if of == s.answers { s.answer = .Nothing }; .None }
         .More => { s.more = !s.more; .None }
         .Pick(p) => choose(mut s, bloodmoon.choice.Choice { advanced: false, preset: p, ..s.choice })
         .Bits { up } => { let n = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { megabits: next_bits(n.megabits, up), ..n }) }
@@ -382,7 +384,10 @@ pub fn hear(mut s: State, note: Note) -> Option<Act> {
         .Wants(msg) => step(mut s, msg)
         .Newest { version, asked } => {
             if version is .Some(v) { s.newest = if v.is_newer(bloodmoon.update.own()) { .Some(v) } else { .None } }
-            if asked { s.answer = if version is .None { .NoAnswer } else if s.newest is .Some(_) { .Newer } else { .UpToDate } }
+            if asked {
+                s.answer = if version is .None { .NoAnswer } else if s.newest is .Some(_) { .Newer } else { .UpToDate }
+                s.answers += 1
+            }
             .None
         }
         .Picture { session } => { if session == s.session && s.stage == .Connecting { s.stage = .Live { lost: false } }; .None }

@@ -354,7 +354,10 @@ test "a newer version gets a button, and only who asked hears the rest" {
     let _ = step(mut s, .Menu { at: 0 })
     assert s.answer_text() == ""
     let _ = hear(mut s, .Newest { version: .Some(own), asked: true })
-    let _ = step(mut s, .Hush)
+    // The time of an earlier answer doesn't take away a later one.
+    let _ = step(mut s, .Hush { of: s.answers - 1 })
+    assert s.answer == .UpToDate
+    let _ = step(mut s, .Hush { of: s.answers })
     assert s.answer_text() == "" && s.menu_of is .Some(_)
     let _ = hear(mut s, .Newest { version: .Some(newer), asked: false })
     assert s.newest == .Some(newer) && s.answer == .Nothing
