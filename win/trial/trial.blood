@@ -1,0 +1,476 @@
+/// Windows, development only: proof G. See docs/proofs/windecode.md for how to run it and what came out.
+namespace remote.win.trial
+
+/// Why a trial stopped.
+@derive(Show)
+pub struct Stopped { pub why: str }
+
+
+/// A clip and how to read it.
+priv struct Clip {
+    data: Vec<u8>,
+    frames: Vec<remote.stream.Span>,
+    stream: remote.wire.StreamConfig,
+}
+
+/// Reads what follows the command: 420 or 444, the file, width, height, and 709 or 601.
+priv fn load(args: Vec<str>) -> Clip needs { std.sys.Fs } fails { Stopped, std.sys.IoError } {
+    let data = std.sys.Fs.read(args[2])?
+    let size = remote.picture.Size {
+        width: (std.num.parse_u64(args[3]) ?? 0).to_u32(),
+        height: (std.num.parse_u64(args[4]) ?? 0).to_u32(),
+    }
+    let frames = remote.stream.frames(data)
+    if frames.is_empty() || !size.is_usable() { fail Stopped { why: "no frames or no size" } }
+    let color = remote.picture.Color { matrix: if args[5] == "601" { .Bt601 } else { .Bt709 }, range: .Limited, transfer: .Bt709 }
+    let stream = remote.wire.StreamConfig { config: 1, codec: if args[1] == "444" { .Hevc444 } else { .Hevc420 }, size, rate: 60, color }
+    Clip { data, frames, stream }
+}
+
+/// The clip's frame `i` as it would come from the network.
+priv fn frame_of(c: Clip, i: u64) -> remote.wire.Frame {
+    let s = c.frames[i]
+    let n = (i + 1).to_u32()
+    let data = c.data[s.from..s.to].to_vec()
+    remote.wire.Frame { config: 1, frame: n, base: i.to_u32(), shown_us: 0, encoded_us: 0, data }
+}
+
+priv fn hex(g: remote.win.decode.Guid) -> str {
+    let out: Vec<u8> = []
+    out.push_hex(g.low, 16, .Lower)
+    out.push_hex(g.high, 16, .Lower)
+    std.text.from_utf8_lossy(out)
+}
+
+/// Lists what the driver decodes.
+priv fn modes() -> str needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let card = remote.win.decode.Card.open()?
+    let out = "vendor ${card.vendor}\n"
+    let known = [
+        ("HEVC Main -> NV12", remote.win.decode.PROFILE_HEVC_MAIN, remote.win.decode.DXGI_FORMAT_NV12),
+        ("HEVC Main 4:4:4 -> AYUV", remote.win.decode.PROFILE_HEVC_MAIN_444, remote.win.decode.DXGI_FORMAT_AYUV),
+        ("HEVC Main 10 4:4:4 -> AYUV", remote.win.decode.PROFILE_HEVC_MAIN10_444, remote.win.decode.DXGI_FORMAT_AYUV),
+        ("HEVC Main 12 4:4:4 -> AYUV", remote.win.decode.PROFILE_HEVC_MAIN12_444, remote.win.decode.DXGI_FORMAT_AYUV),
+    ]
+    for k in known { out.push("${k.0}: ${card.decodes(k.1, k.2)}\n") }
+    for g in card.profiles()? { out.push("mode ${hex(g)}\n") }
+    card.close()
+    out
+}
+
+/// A texture that the processor may read, for checking only. The product never makes one.
+priv fn readable(card: remote.win.decode.Card, size: remote.picture.Size, format: u32) -> u64
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let t = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_TEX)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_WIDTH, size.width)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_HEIGHT, size.height)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_MIPS, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_SLICES, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_FORMAT, format)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_SAMPLES, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_USAGE, remote.win.decode.D3D11_USAGE_STAGING)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_CPU, remote.win.decode.D3D11_CPU_ACCESS_READ)
+    remote.win.decode.put64(card.out, 0)
+    let code = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TEXTURE), card.device, t, 0, card.out)
+    remote.win.decode.good(code, "CreateTexture2D for reading")?
+    remote.win.decode.get64(card.out)
+}
+
+/// Copies one slice into `to`, waits for the card and returns the first `rows` rows of `row_bytes` each.
+priv fn read_back(card: remote.win.decode.Card, from: u64, slice: u32, to: u64, row_bytes: u64, rows: u64, mut into: Vec<u8>)
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let c = card.context
+    let _ = remote.win.decode.Com.c9(remote.win.decode.method(c, remote.win.decode.M_COPY_PART), c, to, 0, 0, 0, 0, from, slice.to_u64(), 0)
+    let m = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_MAPPED)
+    let code = remote.win.decode.Com.c6(remote.win.decode.method(c, remote.win.decode.M_MAP), c, to, 0, remote.win.decode.D3D11_MAP_READ.to_u64(), 0, m)
+    remote.win.decode.good(code, "Map")?
+    let data = remote.win.decode.get64(m + remote.win.decode.P_MAPPED_DATA)
+    let pitch = remote.win.decode.get32(m + remote.win.decode.P_MAPPED_PITCH).to_u64()
+    if into.len() != row_bytes * rows { into = Vec.filled(row_bytes * rows, 0u8) }
+    for y in 0..rows { remote.win.decode.get_bytes(mut into.slice_mut(y * row_bytes, (y + 1) * row_bytes), data + y * pitch) }
+    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_UNMAP), c, to, 0)
+}
+
+/// How two pictures differ.
+@derive(Copy)
+priv struct Gap {
+    bytes: u64 = 0,
+    wrong: u64 = 0,
+    worst: u64 = 0,
+}
+priv fn far(a: u8, b: u8) -> u64 { if a > b { (a - b).to_u64() } else { (b - a).to_u64() } }
+priv fn Gap.rows(mut g: Gap, a: [u8], b: [u8]) {
+    g.bytes += a.len()
+    if a == b { return }
+    for i in 0..a.len() {
+        let d = far(a[i], b[i])
+        if d > 0 { g.wrong += 1 }
+        g.worst = std.num.max(g.worst, d)
+    }
+}
+
+/// Decodes every frame on the card and compares every byte with `raw`: NV12, or three whole planes for 4:4:4.
+priv fn compare(clip: Clip, raw: str) -> str
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com, std.sys.Fs }
+    fails { remote.win.decode.WinError, remote.win.decode.DecodeError, std.sys.IoError } {
+    let card = remote.win.decode.Card.open()?
+    let decoder = remote.win.decode.Decoder.new(card, clip.stream)?
+    let sharp = clip.stream.codec == .Hevc444
+    let w = clip.stream.size.width.to_u64()
+    let h = clip.stream.size.height.to_u64()
+    let area = w * h
+    let size = if sharp { area * 3 } else { area * 3 / 2 }
+    let fd = std.sys.Fs.open(raw, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let staging: u64 = 0
+    let got: Vec<u8> = []
+    let gap = Gap {}
+    let count = std.num.min(clip.frames.len(), std.sys.Fs.lstat(raw)?.len / size)
+    let bad_frames: u64 = 0
+    let first_bad: Option<u64> = .None
+    for i in 0..count {
+        let p = decoder.decode(card, frame_of(clip, i), 1)?
+        let about = remote.picture.Picture.about(p)
+        let handle = remote.picture.Picture.handle(p)
+        let (texture, slice) = match handle { .D3d11 { texture, slice } => (texture, slice), _ => (0u64, 0u32) }
+        if staging == 0 {
+            staging = try { readable(card, about.coded, if sharp { remote.win.decode.DXGI_FORMAT_AYUV } else { remote.win.decode.DXGI_FORMAT_NV12 })? } catch { e => {
+                decoder.give_back(remote.picture.Picture.into_handle(move p))
+                fail e
+            } }
+        }
+        let coded = about.coded.height.to_u64()
+        let read = try { read_back(card, texture, slice, staging, if sharp { w * 4 } else { w }, if sharp { h } else { coded + h / 2 }, mut got)?; true } catch { remote.win.decode.WinError { .. } => false }
+        decoder.give_back(remote.picture.Picture.into_handle(move p))
+        if !read { fail remote.win.decode.WinError { what: "reading a picture back", code: 0 } }
+        let want = std.sys.Fs.read_exact_at(fd, i * size, size)?
+        let before = gap.wrong
+        if sharp {
+            let planes = [2u64, 1, 0]
+            for k in 0u64..3 {
+                gap.bytes += area
+                let from = want[k * area..(k + 1) * area]
+                for j in 0..area {
+                    let d = far(got[j * 4 + planes[k]], from[j])
+                    if d > 0 {
+                        gap.wrong += 1
+                        gap.worst = std.num.max(gap.worst, d)
+                    }
+                }
+            }
+        } else {
+            gap.rows(got[0..area], want[0..area])
+            gap.rows(got[coded * w..coded * w + area / 2], want[area..size])
+        }
+        if gap.wrong != before {
+            bad_frames += 1
+            if first_bad is .None { first_bad = .Some(i + 1) }
+        }
+    }
+    remote.win.decode.release(staging)
+    decoder.close()
+    card.close()
+    "${count} frames, ${gap.bytes} bytes compared, ${gap.wrong} differ, worst difference ${gap.worst}, frames with a difference ${bad_frames}, first $first_bad\n"
+}
+
+/// A target for drawing that is no window.
+priv fn canvas(card: remote.win.decode.Card, size: remote.picture.Size) -> (u64, u64)
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let t = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_TEX)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_WIDTH, size.width)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_HEIGHT, size.height)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_MIPS, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_SLICES, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_FORMAT, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_SAMPLES, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_BIND, remote.win.decode.D3D11_BIND_RENDER_TARGET)
+    remote.win.decode.put64(card.out, 0)
+    let code = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TEXTURE), card.device, t, 0, card.out)
+    remote.win.decode.good(code, "CreateTexture2D for drawing")?
+    let texture = remote.win.decode.get64(card.out)
+    (texture, remote.win.show.target_for(card, texture)?)
+}
+
+/// First, median, 95th percentile and worst of times in nanoseconds, printed as milliseconds.
+priv fn line(name: str, times: Vec<u64>) -> str {
+    let n = times.len()
+    if n == 0 { return "$name: none\n" }
+    let t = times.clone()
+    t.sort()
+    "$name: first ${ms(times[0])} median ${ms(t[n / 2])} p95 ${ms(t[(n * 95 - 1) / 100])} worst ${ms(t[n - 1])} ms\n"
+}
+priv fn ms(ns: u64) -> str {
+    let us = ns / 1000
+    let rest = us % 1000
+    let zeros = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${us / 1000}.$zeros$rest"
+}
+
+/// Waits, busily, until the card has done everything before the query.
+priv fn wait_for(card: remote.win.decode.Card, query: u64) needs { std.Unsafe, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    while true {
+        let code = remote.win.decode.Com.c5(remote.win.decode.method(card.context, remote.win.decode.M_GET_DATA), card.context, query, 0, 0, 1)
+        remote.win.decode.good(code, "GetData")?
+        if code == 0 { return }
+    }
+}
+
+/// Decodes and draws all frames into a texture of the picture's size. A frame begins every `pace_us`, or at once for 0, with
+/// at most `deep` frames on the card. A frame's time runs until the card has drawn it.
+priv fn speed(clip: Clip, pace_us: u64, deep: u64) -> str
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com }
+    fails { remote.win.decode.WinError, remote.win.decode.DecodeError } {
+    let card = remote.win.decode.Card.open()?
+    let decoder = remote.win.decode.Decoder.new(card, clip.stream)?
+    let painter = remote.win.show.Painter.open(card)?
+    let (texture, target) = canvas(card, clip.stream.size)?
+    let area = remote.win.show.fit(clip.stream.size, clip.stream.size)
+    let queries: Vec<u64> = []
+    for _ in 0..deep {
+        let q = remote.win.decode.blank(card.desc, 8)
+        remote.win.decode.put32(q, remote.win.decode.D3D11_QUERY_EVENT)
+        remote.win.decode.put64(card.out, 0)
+        let made = remote.win.decode.Com.c3(remote.win.decode.method(card.device, remote.win.decode.M_MAKE_QUERY), card.device, q, card.out)
+        remote.win.decode.good(made, "CreateQuery")?
+        queries.push(remote.win.decode.get64(card.out))
+    }
+    let n = clip.frames.len()
+    let begun: Vec<u64> = []
+    let handed: Vec<u64> = []
+    let whole: Vec<u64> = []
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        let frame = frame_of(clip, i)
+        if deep > 1 && i >= deep {
+            wait_for(card, queries[i % deep])?
+            whole.push(std.perf.now_ns() - begun[i - deep])
+        }
+        while std.perf.now_ns() < start + i * pace_us * 1000 { remote.win.decode.Win.sleep(0) }
+        let t = std.perf.now_ns()
+        begun.push(t)
+        let p = decoder.decode(card, frame, t / 1000)?
+        handed.push(std.perf.now_ns() - t)
+        let about = remote.picture.Picture.about(p)
+        let handle = remote.picture.Picture.into_handle(move p)
+        painter.draw(card, target, area, handle, about, .None)?
+        decoder.give_back(handle)
+        let _ = remote.win.decode.Com.c2(remote.win.decode.method(card.context, remote.win.decode.M_END), card.context, queries[i % deep])
+        let _ = remote.win.decode.Com.c1(remote.win.decode.method(card.context, remote.win.decode.M_FLUSH), card.context)
+        // With one frame at a time the time ends here, not when the next one is due.
+        if deep == 1 {
+            wait_for(card, queries[0])?
+            whole.push(std.perf.now_ns() - t)
+        }
+    }
+    if deep > 1 {
+        for i in n - deep..n {
+            wait_for(card, queries[i % deep])?
+            whole.push(std.perf.now_ns() - begun[i])
+        }
+    }
+    let all = std.perf.now_ns() - start
+    for q in queries { remote.win.decode.release(q) }
+    remote.win.decode.release(target)
+    remote.win.decode.release(texture)
+    painter.close()
+    decoder.close()
+    card.close()
+    let head = "$n frames, every $pace_us us, at most $deep on the card, ${ms(all)} ms in all, ${n * 1_000_000_000 / all} a second\n"
+    "$head${line("handing the frame to the card", handed)}${line("until decoded and drawn", whole)}"
+}
+
+/// Draws the first frames and compares with the formula applied to the decoded values, and with the clip's source `raw`
+/// (blue, green, red, nothing).
+priv fn draw(clip: Clip, raw: str) -> str
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com, std.sys.Fs }
+    fails { remote.win.decode.WinError, remote.win.decode.DecodeError, std.sys.IoError } {
+    let card = remote.win.decode.Card.open()?
+    let decoder = remote.win.decode.Decoder.new(card, clip.stream)?
+    let painter = remote.win.show.Painter.open(card)?
+    let size = clip.stream.size
+    let (texture, target) = canvas(card, size)?
+    let sharp = clip.stream.codec == .Hevc444
+    let w = size.width.to_u64()
+    let h = size.height.to_u64()
+    let drawn_copy = readable(card, size, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)?
+    let lines = remote.win.show.mixes(clip.stream.color)
+    let source = std.sys.Fs.read(raw)?
+    let count = std.num.min(clip.frames.len(), source.len() / (w * h * 4))
+    let staging: u64 = 0
+    let video: Vec<u8> = []
+    let drawn: Vec<u8> = []
+    let worst = 0.0f64
+    let sum = 0.0f64
+    let source_sum: u64 = 0
+    let source_worst: u64 = 0
+    for i in 0..count {
+        let p = decoder.decode(card, frame_of(clip, i), 1)?
+        let about = remote.picture.Picture.about(p)
+        let handle = remote.picture.Picture.into_handle(move p)
+        painter.draw(card, target, remote.win.show.fit(size, size), handle, about, .None)?
+        let coded = about.coded.height.to_u64()
+        if staging == 0 { staging = readable(card, about.coded, if sharp { remote.win.decode.DXGI_FORMAT_AYUV } else { remote.win.decode.DXGI_FORMAT_NV12 })? }
+        if handle is .D3d11 { texture: from, slice } {
+            read_back(card, from, slice, staging, if sharp { w * 4 } else { w }, if sharp { h } else { coded + h / 2 }, mut video)?
+        }
+        read_back(card, texture, 0, drawn_copy, w * 4, h, mut drawn)?
+        decoder.give_back(handle)
+        for y in 0..h {
+            for x in 0..w {
+                let at = (y * w + x) * 4
+                let (l, u, v) = if sharp { (video[at + 2].to_f64(), video[at + 1].to_f64(), video[at].to_f64()) } else {
+                    (video[y * w + x].to_f64(), chroma(video, coded * w, w, h, x, y, 0), chroma(video, coded * w, w, h, x, y, 1))
+                }
+                for k in 0u64..3 {
+                    let is = drawn[at + 2 - k]
+                    let off = std.f64.abs(is.to_f64() - lines[k].apply(l, u, v))
+                    sum += off
+                    if off > worst { worst = off }
+                    let gap = far(is, source[i * w * h * 4 + at + 2 - k])
+                    source_sum += gap
+                    source_worst = std.num.max(source_worst, gap)
+                }
+            }
+        }
+    }
+    for object in [target, texture, drawn_copy, staging] { remote.win.decode.release(object) }
+    painter.close()
+    decoder.close()
+    card.close()
+    let values = (count * w * h * 3).to_f64()
+    "$count frames drawn. Against the formula: mean ${sum / values}, worst $worst. Against the source: mean ${source_sum.to_f64() / values}, worst $source_worst (of 255)\n"
+}
+/// The colour value at a pixel in 4:2:0, between its neighbours as the shader does it.
+priv fn chroma(video: [u8], base: u64, w: u64, h: u64, x: u64, y: u64, which: u64) -> f64 {
+    let x0 = x / 2
+    let x1 = std.num.min(if x % 2 == 0 { x0 } else { x0 + 1 }, w / 2 - 1)
+    let y0 = if y % 2 == 0 { if y == 0 { 0u64 } else { y / 2 - 1 } } else { y / 2 }
+    let y1 = std.num.min(y0 + if y == 0 { 0u64 } else { 1u64 }, h / 2 - 1)
+    let top = if y % 2 == 0 { 0.25f64 } else { 0.75 }
+    let row0 = (video[base + y0 * w + x0 * 2 + which].to_f64() + video[base + y0 * w + x1 * 2 + which].to_f64()) / 2.0
+    let row1 = (video[base + y1 * w + x0 * 2 + which].to_f64() + video[base + y1 * w + x1 * 2 + which].to_f64()) / 2.0
+    row0 * top + row1 * (1.0 - top)
+}
+
+/// Time for the sink.
+priv layer TrialClock: remote.seams.PacketClock { fn now_us() -> u64 { std.perf.now_ns() / 1000 } }
+
+/// What a sink said.
+@derive(Copy)
+priv struct Told {
+    shown: u64 = 0,
+    skipped: u64 = 0,
+    broken: u64 = 0,
+}
+priv fn listen(mut t: Told) needs { remote.seams.ViewerSink } {
+    while remote.seams.ViewerSink.poll() is .Some(e) {
+        match e {
+            .Shown { .. } => { t.shown += 1 }
+            .Skipped { .. } => { t.skipped += 1 }
+            .Broken { .. } => { t.broken += 1 }
+            .Closed => ()
+        }
+    }
+}
+
+/// Plays the clip twice into the real `ViewerSink`, whose window is made but never shown. The second time is a new stream in
+/// the same window, and frame `lose` of it never arrives (0 for none).
+priv fn sink(clip: Clip, pace_us: u64, lose: u64) -> str needs { remote.seams.ViewerSink, remote.win.decode.Win } fails { remote.seams.SinkError } {
+    let out = ""
+    let arrow = Vec.filled(32 * 32 * 4, 200u8)
+    remote.seams.ViewerSink.shape(remote.wire.PointerImage { shape: 1, blend: .Alpha, width: 32, height: 32, hot_x: 0, hot_y: 0, data: arrow })
+    for turn in 1u16..=2 {
+        remote.seams.ViewerSink.open(remote.wire.StreamConfig { config: turn, ..clip.stream })?
+        if turn == 1 {
+            let cross = Vec.filled(32 * 32 * 4, 255u8)
+            remote.seams.ViewerSink.shape(remote.wire.PointerImage { shape: 2, blend: .Invert, width: 32, height: 32, hot_x: 16, hot_y: 16, data: cross })
+        }
+        let told = Told {}
+        let took: Vec<u64> = []
+        let start = std.perf.now_ns()
+        for i in 0..clip.frames.len() {
+            if turn == 2 && i + 1 == lose { continue }
+            let frame = remote.wire.Frame { config: turn, ..frame_of(clip, i) }
+            while std.perf.now_ns() < start + i * pace_us * 1000 {
+                listen(mut told)
+                remote.win.decode.Win.sleep(0)
+            }
+            remote.seams.ViewerSink.pointer(remote.wire.PointerPlace { shape: 2, x: (i % 600).to_i32(), y: 100 })
+            let t = std.perf.now_ns()
+            remote.seams.ViewerSink.show(move frame)?
+            took.push(std.perf.now_ns() - t)
+            listen(mut told)
+        }
+        let end = std.perf.now_ns() + 100_000_000
+        while std.perf.now_ns() < end { listen(mut told) }
+        out.push("stream $turn: ${took.len()} frames, ${told.shown} taken by Windows, ${told.skipped} replaced by newer ones, ${told.broken} broken\n${line("show", took)}")
+    }
+    out
+}
+
+/// Makes a window that is never shown, and presents a few sizes to it.
+priv fn chain() -> str
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com, remote.win.show.Desk } fails { remote.win.decode.WinError } {
+    let card = remote.win.decode.Card.open()?
+    let size = remote.picture.Size { width: 1280, height: 720 }
+    let window = remote.win.show.Window.open("Trial", size, false)?
+    let c = remote.win.show.Chain.open(card, window, size)?
+    let out = "inside ${window.room_for_picture()}, tearing ${c.tearing}\n"
+    for side in [1280u32, 1, 3456, 640, 3840] {
+        c.resize(card, remote.picture.Size { width: side, height: side / 2 + 1 })?
+        out.push("${c.size}: ${c.present()?}\n")
+        window.pump()
+    }
+    c.close()
+    window.close()
+    card.close()
+    out
+}
+
+/// trial modes
+/// trial compare 420|444 CLIP WIDTH HEIGHT 709|601 RAW
+/// trial draw    420|444 CLIP WIDTH HEIGHT 709|601 SOURCE
+/// trial speed   420|444 CLIP WIDTH HEIGHT 709|601 PACE_US FRAMES_ON_THE_CARD
+/// trial sink    420|444 CLIP WIDTH HEIGHT 709|601 PACE_US LOSE_FRAME
+/// trial chain
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, remote.win.decode.Win, remote.win.show.Desk } { provide { remote.win.decode.Com, TrialClock } {
+        let args = std.os.args()
+        // A program without a console can't print, so the scripts add a last argument that names a file.
+        let report = ""
+        if !args.is_empty() && args[args.len() - 1].starts_with("report=") {
+            let last = args.len() - 1
+            report = args[last]["report=".len()..].clone()
+            args.truncate(last)
+        }
+        let text = try {
+            let what = if args.is_empty() { "" } else { args[0].clone() }
+            if what == "modes" { modes()? }
+            else if what == "chain" { chain()? }
+            else if what == "compare" && args.len() == 7 { compare(load(args)?, args[6])? }
+            else if what == "draw" && args.len() == 7 { draw(load(args)?, args[6])? }
+            else if what == "speed" && args.len() == 8 {
+                speed(load(args)?, std.num.parse_u64(args[6]) ?? 0, std.num.clamp(std.num.parse_u64(args[7]) ?? 1, 1, 8))?
+            }
+            else if what == "sink" && args.len() == 8 {
+                let clip = load(args)?
+                provide { remote.win.show.WinSink("Trial", false) } { sink(clip, std.num.parse_u64(args[6]) ?? 0, std.num.parse_u64(args[7]) ?? 0)? }
+            }
+            else { fail Stopped { why: "see the comment above main" } }
+        } catch {
+            Stopped { why } => "FAILED: $why\n"
+            remote.win.decode.WinError { what, code } => "FAILED: $what gave $code\n"
+            std.sys.IoError { path, .. } => "FAILED: file $path\n"
+            remote.seams.SinkError.NoDecoder => "FAILED: the sink has no decoder for it\n"
+            remote.seams.SinkError.System { code } => "FAILED: the sink got $code from Windows\n"
+            remote.win.decode.DecodeError.Broken(s) => "FAILED: broken, $s\n"
+            remote.win.decode.DecodeError.NotAsAnnounced => "FAILED: not as announced\n"
+            remote.win.decode.DecodeError.NoDecoder => "FAILED: no decoder on this card\n"
+            remote.win.decode.DecodeError.System(w) => "FAILED: ${w.what} gave ${w.code}\n"
+        }
+        try {
+            if report.is_empty() { std.sys.Stdio.write_out(text)? } else { std.sys.write_text(report, text)? }
+        } catch { std.sys.IoError { .. } => { return 3 } }
+        if text.starts_with("FAILED") { 1 } else { 0 }
+    } }
+}

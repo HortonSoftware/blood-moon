@@ -1,0 +1,329 @@
+/// From a whole frame to what a hardware decoder must be told, with the pictures that later frames may build on.
+namespace remote.stream
+
+/// A long-term reference as a slice names it.
+@derive(Copy)
+priv struct LongRef {
+    poc: u32,
+    whole: bool,
+    used: bool,
+}
+
+/// The start of a slice, as far as it matters here (section 7.3.6.1).
+priv struct Head {
+    first: bool,
+    pps: u32,
+    /// Not known for a dependent slice.
+    intra: Option<bool>,
+    lsb: u32,
+    set: ShortSet,
+    set_bits: u32,
+    deltas: u32,
+    long: Vec<LongRef>,
+}
+
+/// One picture that is kept.
+@derive(Copy, Eq, Show)
+pub struct Ref {
+    pub slot: u32,
+    pub poc: i32,
+    pub long: bool,
+}
+
+/// How to decode one frame.
+@derive(Eq, Show)
+pub struct Plan {
+    /// Where the picture goes.
+    pub slot: u32,
+    /// How many places there are. When this or the format changes, all earlier pictures are void.
+    pub slots: u32,
+    /// Its place in display order.
+    pub poc: i32,
+    pub sps: Sps,
+    pub pps: Pps,
+    /// A picture where decoding can begin, and whether it is the kind that forgets everything before it.
+    pub entry: bool,
+    pub instant: bool,
+    /// No slice builds on another picture.
+    pub intra: bool,
+    /// The length of the reference set in the slice, and the size of the set that it was predicted from.
+    pub set_bits: u32,
+    pub deltas: u32,
+    /// All kept pictures, at most 15.
+    pub refs: Vec<Ref>,
+    /// Which of `refs` this frame uses: earlier ones, later ones, long-term ones.
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+    pub long: Vec<u8>,
+    /// The slices in the frame's bytes, without start codes.
+    pub slices: Vec<Span>,
+}
+
+@derive(Copy, Eq)
+priv enum Use { Free, Short, Long }
+
+@derive(Copy)
+priv struct Slot {
+    use: Use = .Free,
+    poc: i32 = 0,
+    /// Someone outside still shows it.
+    held: bool = false,
+}
+
+/// The state between frames.
+pub struct Hevc {
+    priv sps: Vec<Option<Sps>>,
+    priv pps: Vec<Option<Pps>>,
+    priv slots: Vec<Slot>,
+    priv last: u32,
+    /// Display order of the last picture that others can always build on.
+    priv anchor: i32,
+    priv started: bool,
+}
+
+/// Places beyond those that the stream asks for: one on the screen, one about to be, and one for the frame between.
+pub const SPARE_SLOTS: u32 = 3
+
+pub fn Hevc.new() -> Hevc {
+    Hevc {
+        sps: [Option<Sps>.None for _ in 0..16],
+        pps: [Option<Pps>.None for _ in 0..64],
+        slots: [], last: 0, anchor: 0, started: false,
+    }
+}
+
+/// The picture in `slot` is shown, so nothing may be decoded over it.
+pub fn Hevc.hold(mut h: Hevc, slot: u32) {
+    if slot.to_u64() < h.slots.len() { h.slots[slot.to_u64()].held = true }
+}
+/// The opposite of `hold`.
+pub fn Hevc.let_go(mut h: Hevc, slot: u32) {
+    if slot.to_u64() < h.slots.len() { h.slots[slot.to_u64()].held = false }
+}
+/// The decoder failed: nothing may build on `slot`.
+pub fn Hevc.lost(mut h: Hevc, slot: u32) {
+    if slot.to_u64() < h.slots.len() { h.slots[slot.to_u64()].use = .Free }
+}
+
+priv fn is_entry(kind: u8) -> bool { kind >= 16 && kind <= 23 }
+priv fn is_instant(kind: u8) -> bool { kind == 19 || kind == 20 }
+
+priv fn active(h: Hevc, pps: u32) -> (Sps, Pps) fails { StreamError } {
+    if h.pps[pps.to_u64()] is .Some(p) {
+        if h.sps[p.sps.to_u64()] is .Some(s) { return (s.clone(), p.clone()) }
+    }
+    fail .NoParameters
+}
+
+priv fn take_head(h: Hevc, unit: [u8], kind: u8) -> Head fails { StreamError } {
+    let data = content(unit[2..], 1024)
+    let b = Bits { data, at: 0 }
+    let first = flag(mut b)?
+    if is_entry(kind) { skip(mut b, 1)? }
+    let id = ue(mut b, 63)?
+    let (sps, pps) = active(h, id)?
+    let head = Head { first, pps: id, intra: .None, lsb: 0, set: ShortSet { before: [], after: [] }, set_bits: 0, deltas: 0, long: [] }
+    if !first {
+        let dependent = pps.dependent_slices && flag(mut b)?
+        let blocks = tree_blocks(sps)
+        let address = bits(mut b, bits_for(blocks))?
+        need(address > 0 && address < blocks)?
+        if dependent { return head }
+    }
+    skip(mut b, pps.extra_bits.to_u64())?
+    head.intra = .Some(ue(mut b, 2)? == 2)
+    if pps.output_flag { skip(mut b, 1)? }
+    if is_instant(kind) { return head }
+    head.lsb = bits(mut b, sps.log2_poc.to_u64())?
+    if flag(mut b)? {
+        let n = sps.short_sets.len().to_u32()
+        need(n > 0)?
+        let i = bits(mut b, bits_for(n))?
+        need(i < n)?
+        head.set = sps.short_sets[i.to_u64()].clone()
+    } else {
+        let from = b.at
+        let (set, deltas) = take_short_set(mut b, sps.short_sets, true)?
+        head.set = set
+        head.deltas = deltas
+        head.set_bits = (b.at - from).to_u32()
+    }
+    if sps.long_allowed {
+        let known = sps.long_lsb.len().to_u32()
+        let from_sps: u32 = 0
+        if known > 0 { from_sps = ue(mut b, known)? }
+        let own = ue(mut b, 16)?
+        need(from_sps + own <= 16)?
+        let cycles: u32 = 0
+        for i in 0..from_sps + own {
+            let lsb: u32 = 0
+            let used = false
+            if i < from_sps {
+                let k = bits(mut b, bits_for(known))?
+                need(k < known)?
+                lsb = sps.long_lsb[k.to_u64()]
+                used = sps.long_used[k.to_u64()]
+            } else {
+                lsb = bits(mut b, sps.log2_poc.to_u64())?
+                used = flag(mut b)?
+            }
+            if i == from_sps { cycles = 0 }
+            let whole = flag(mut b)?
+            if whole {
+                cycles += ue(mut b, 65_535)?
+                need(cycles <= 65_535)?
+                // Kept as the distance in whole turns; `find_long` puts it together.
+                head.long.push(LongRef { poc: lsb + (cycles << 16), whole, used })
+            } else {
+                head.long.push(LongRef { poc: lsb, whole, used })
+            }
+        }
+    }
+    head
+}
+
+/// Section 8.3.1. Order numbers stay far from the ends of `i32`, so a damaged stream can't make the sums run over.
+priv fn order_of(anchor: i32, lsb: u32, log2: u32) -> i32 fails { StreamError } {
+    let turn = 1i32 << log2.to_i32()
+    let low = lsb.to_i32()
+    let anchor_low = anchor & (turn - 1)
+    let high = anchor - anchor_low
+    let poc = if low < anchor_low && anchor_low - low >= turn / 2 { high + turn + low }
+        else if low > anchor_low && low - anchor_low > turn / 2 { high - turn + low }
+        else { high + low }
+    need(poc > -0x3000_0000 && poc < 0x3000_0000)?
+    poc
+}
+
+priv fn find_short(slots: Vec<Slot>, poc: i32) -> Option<u64> {
+    for i in 0..slots.len() {
+        if slots[i].use == .Short && slots[i].poc == poc { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_long(slots: Vec<Slot>, r: LongRef, poc: i32, log2: u32) -> Option<u64> {
+    let turn = 1i64 << log2.to_i64()
+    let low = (r.poc & 0xffff).to_i64()
+    let now = poc.to_i64()
+    let full = now - (r.poc >> 16).to_i64() * turn - (now & (turn - 1)) + low
+    for i in 0..slots.len() {
+        let p = slots[i].poc.to_i64()
+        let same = if r.whole { p == full } else { (p & (turn - 1)) == low }
+        if slots[i].use != .Free && same { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds a kept picture to `refs`, and to `list` when the frame uses it. A picture that is only kept may be missing.
+priv fn add(mut refs: Vec<Ref>, mut list: Vec<u8>, slots: Vec<Slot>, found: Option<u64>, long: bool, used: bool)
+    fails { StreamError } {
+    let .Some(i) = found else {
+        if used { fail .NoReference }
+        return
+    }
+    need(refs.len() < 15)?
+    for r in refs { need(r.slot.to_u64() != i)? }
+    if used {
+        need(list.len() < 8)?
+        list.push(refs.len().to_u8())
+    }
+    refs.push(Ref { slot: i.to_u32(), poc: slots[i].poc, long })
+}
+
+/// The tiles must lie inside the picture. The last column and row take what is left, so there must be something.
+priv fn tiles_fit(s: Sps, p: Pps) -> bool {
+    let .Some(t) = p.tiles else { return true }
+    let side = 1u32 << (s.log2_min_cb + s.log2_diff_cb)
+    let across = (s.width + side - 1) / side
+    let down = (s.height + side - 1) / side
+    let wide: u32 = if t.even { t.columns - 1 } else { 0 }
+    let high: u32 = if t.even { t.rows - 1 } else { 0 }
+    for w in t.widths { wide += w }
+    for h in t.heights { high += h }
+    wide < across && high < down
+}
+
+/// Reads one whole frame. After a failure everything is as before it, apart from new parameter sets.
+pub fn Hevc.plan(mut h: Hevc, data: [u8]) -> Plan fails { StreamError } {
+    let slices: Vec<Span> = []
+    let start: Option<Head> = .None
+    let kind: u8 = 0
+    let layer: u8 = 0
+    let intra = true
+    for s in units(data) {
+        let k = kind_of(data, s)
+        let unit = data[s.from..s.to]
+        // Only the base layer.
+        if (unit[0] & 1) != 0 || (unit[1] >> 3) != 0 { continue }
+        if k == 33 {
+            let (id, sps) = take_sps(unit)?
+            h.sps[id.to_u64()] = .Some(sps)
+        } else if k == 34 {
+            let (id, pps) = take_pps(unit)?
+            h.pps[id.to_u64()] = .Some(pps)
+        } else if k <= 9 || is_entry(k) {
+            let head = take_head(h, unit, k)?
+            need(head.first == slices.is_empty())?
+            if head.intra is .Some(i) { intra = intra && i }
+            if head.first {
+                kind = k
+                layer = unit[1] & 7
+                start = .Some(head)
+            } else { need(k == kind)? }
+            slices.push(s)
+        }
+    }
+    need(layer > 0 || slices.is_empty())?
+    let .Some(head) = start else { fail .Damaged }
+    let (sps, pps) = active(h, head.pps)?
+    need(tiles_fit(sps, pps))?
+
+    let entry = is_entry(kind)
+    let fresh = entry && (is_instant(kind) || kind <= 18 || !h.started)
+    if !entry && !h.started { fail .NoReference }
+    let count = std.num.min(sps.keep, 16) + SPARE_SLOTS
+    let same_count = h.slots.len() == count.to_u64()
+    if !same_count && !fresh { fail .Damaged }
+
+    let poc = if is_instant(kind) { 0i32 }
+        else if fresh { head.lsb.to_i32() }
+        else { order_of(h.anchor, head.lsb, sps.log2_poc)? }
+
+    // All kept pictures, from the set in the frame. What isn't named is free from now on.
+    let refs: Vec<Ref> = []
+    let before: Vec<u8> = []
+    let after: Vec<u8> = []
+    let long: Vec<u8> = []
+    if !fresh {
+        for r in head.long { add(mut refs, mut long, h.slots, find_long(h.slots, r, poc, sps.log2_poc), true, r.used)? }
+        for r in head.set.before { add(mut refs, mut before, h.slots, find_short(h.slots, poc + r.delta), false, r.used)? }
+        for r in head.set.after { add(mut refs, mut after, h.slots, find_short(h.slots, poc + r.delta), false, r.used)? }
+    }
+    let slots: Vec<Slot> = if same_count { h.slots.clone() } else { [Slot {} for _ in 0..count] }
+    for i in 0..slots.len() { slots[i].use = .Free }
+    for r in refs { slots[r.slot.to_u64()].use = if r.long { .Long } else { .Short } }
+    // The place that was free the longest, so a picture on its way to the screen isn't overwritten at once.
+    let found: Option<u64> = .None
+    for i in 1..=slots.len() {
+        let at = (h.last.to_u64() + i) % slots.len()
+        if slots[at].use == .Free && !slots[at].held {
+            found = .Some(at)
+            break
+        }
+    }
+    let .Some(at) = found else { fail .NoRoom }
+    slots[at].use = .Short
+    slots[at].poc = poc
+
+    h.slots = slots
+    h.last = at.to_u32()
+    h.started = true
+    // Pictures 0 to 14 with an even number are never built on by their own layer, 6 to 9 are leading pictures.
+    let anchors = layer == 1 && !(kind <= 14 && kind % 2 == 0) && !(kind >= 6 && kind <= 9)
+    if anchors { h.anchor = poc }
+    Plan {
+        slot: at.to_u32(), slots: count, poc, sps, pps, entry, instant: is_instant(kind), intra,
+        set_bits: head.set_bits, deltas: head.deltas, refs, before, after, long, slices,
+    }
+}

@@ -1,0 +1,477 @@
+/// Sequence and picture parameter sets (H.265 sections 7.3.2.2, 7.3.2.3 and annex E).
+namespace remote.stream
+
+/// One picture in a reference set: how far away it is in display order, and whether the frame itself uses it.
+@derive(Copy, Eq, Show)
+pub struct RefStep {
+    pub delta: i32,
+    pub used: bool,
+}
+
+/// The earlier and the later pictures that must be kept.
+@derive(Eq, Show)
+pub struct ShortSet {
+    pub before: Vec<RefStep>,
+    pub after: Vec<RefStep>,
+}
+
+/// The colour that the stream states, in the numbers of ITU-T H.273.
+@derive(Copy, Eq, Show)
+pub struct StatedColor {
+    pub primaries: u32,
+    pub transfer: u32,
+    pub matrix: u32,
+    pub full: bool,
+}
+
+/// Pulse code blocks.
+@derive(Copy, Eq, Show)
+pub struct Pcm {
+    pub luma_bits: u32,
+    pub chroma_bits: u32,
+    pub log2_min: u32,
+    pub log2_diff: u32,
+    pub no_loop_filter: bool,
+}
+
+/// What a whole sequence has in common.
+@derive(Eq, Show)
+pub struct Sps {
+    /// 1 is 4:2:0, 3 is 4:4:4.
+    pub chroma: u32,
+    /// The whole picture.
+    pub width: u32,
+    pub height: u32,
+    /// The part to show, and where it begins.
+    pub shown: remote.picture.Size,
+    pub left: u32,
+    pub top: u32,
+    pub luma_bits: u32,
+    pub chroma_bits: u32,
+    pub log2_poc: u32,
+    /// The most pictures to keep, the current one included.
+    pub keep: u32,
+    pub log2_min_cb: u32,
+    pub log2_diff_cb: u32,
+    pub log2_min_tb: u32,
+    pub log2_diff_tb: u32,
+    pub depth_inter: u32,
+    pub depth_intra: u32,
+    pub amp: bool,
+    pub sao: bool,
+    pub pcm: Option<Pcm>,
+    pub short_sets: Vec<ShortSet>,
+    pub long_allowed: bool,
+    pub long_lsb: Vec<u32>,
+    pub long_used: Vec<bool>,
+    pub motion_from_before: bool,
+    pub strong_smoothing: bool,
+    pub color: Option<StatedColor>,
+    /// The nine switches of the range extension, the first in the lowest bit.
+    pub range_flags: u32,
+}
+
+/// The number of coding tree blocks.
+priv fn Sps.tree_blocks(s: Sps) -> u32 {
+    let log2 = s.log2_min_cb + s.log2_diff_cb
+    let side = 1u32 << log2
+    ((s.width + side - 1) / side) * ((s.height + side - 1) / side)
+}
+priv fn tree_blocks(s: Sps) -> u32 { s.tree_blocks() }
+
+priv fn skip(mut b: Bits, n: u64) fails { StreamError } {
+    need(b.at + n <= b.data.len() * 8)?
+    b.at += n
+}
+
+priv const ANY: u32 = 0xffff_fffe
+
+priv fn skip_profile(mut b: Bits, sub_layers: u32) fails { StreamError } {
+    skip(mut b, 96)?
+    let has: Vec<(bool, bool)> = []
+    for _ in 0..sub_layers {
+        let profile = flag(mut b)?
+        let level = flag(mut b)?
+        has.push((profile, level))
+    }
+    if sub_layers > 0 { skip(mut b, (8 - sub_layers).to_u64() * 2)? }
+    for h in has {
+        if h.0 { skip(mut b, 88)? }
+        if h.1 { skip(mut b, 8)? }
+    }
+}
+
+/// Section 7.3.7 and 7.4.8. `sets` are the earlier ones; a slice's own set has `in_slice`. The second value is the number of
+/// pictures in the set it was predicted from, or 0.
+priv fn take_short_set(mut b: Bits, sets: Vec<ShortSet>, in_slice: bool) -> (ShortSet, u32) fails { StreamError } {
+    let index = sets.len()
+    let before: Vec<RefStep> = []
+    let after: Vec<RefStep> = []
+    if index > 0 && flag(mut b)? {
+        let back = if in_slice { ue(mut b, index.to_u32() - 1)?.to_u64() + 1 } else { 1u64 }
+        let minus = flag(mut b)?
+        let size = (ue(mut b, 32_767)? + 1).to_i32()
+        let shift = if minus { 0 - size } else { size }
+        let from = sets[index - back]
+        let nb = from.before.len()
+        let na = from.after.len()
+        let used: Vec<bool> = []
+        let kept: Vec<bool> = []
+        for _ in 0..nb + na + 1 {
+            let u = flag(mut b)?
+            used.push(u)
+            kept.push(if u { true } else { flag(mut b)? })
+        }
+        for k in 0..na {
+            let j = na - 1 - k
+            let d = from.after[j].delta + shift
+            if d < 0 && kept[nb + j] { before.push(RefStep { delta: d, used: used[nb + j] }) }
+        }
+        if shift < 0 && kept[nb + na] { before.push(RefStep { delta: shift, used: used[nb + na] }) }
+        for j in 0..nb {
+            let d = from.before[j].delta + shift
+            if d < 0 && kept[j] { before.push(RefStep { delta: d, used: used[j] }) }
+        }
+        for k in 0..nb {
+            let j = nb - 1 - k
+            let d = from.before[j].delta + shift
+            if d > 0 && kept[j] { after.push(RefStep { delta: d, used: used[j] }) }
+        }
+        if shift > 0 && kept[nb + na] { after.push(RefStep { delta: shift, used: used[nb + na] }) }
+        for j in 0..na {
+            let d = from.after[j].delta + shift
+            if d > 0 && kept[nb + j] { after.push(RefStep { delta: d, used: used[nb + j] }) }
+        }
+        need(before.len() + after.len() <= 16)?
+        return (ShortSet { before, after }, (nb + na).to_u32())
+    }
+    let nb = ue(mut b, 16)?
+    let na = ue(mut b, 16 - nb)?
+    let d: i32 = 0
+    for _ in 0..nb {
+        d -= (ue(mut b, 32_767)? + 1).to_i32()
+        before.push(RefStep { delta: d, used: flag(mut b)? })
+    }
+    d = 0
+    for _ in 0..na {
+        d += (ue(mut b, 32_767)? + 1).to_i32()
+        after.push(RefStep { delta: d, used: flag(mut b)? })
+    }
+    (ShortSet { before, after }, 0)
+}
+
+priv fn skip_rates(mut b: Bits, count: u32, parts: bool) fails { StreamError } {
+    for _ in 0..count {
+        let _ = ue(mut b, ANY)?
+        let _ = ue(mut b, ANY)?
+        if parts {
+            let _ = ue(mut b, ANY)?
+            let _ = ue(mut b, ANY)?
+        }
+        skip(mut b, 1)?
+    }
+}
+
+/// Annex E.2.2.
+priv fn skip_buffer_model(mut b: Bits, sub_layers: u32) fails { StreamError } {
+    let nal = flag(mut b)?
+    let vcl = flag(mut b)?
+    let parts = false
+    if nal || vcl {
+        parts = flag(mut b)?
+        if parts { skip(mut b, 19)? }
+        skip(mut b, 8)?
+        if parts { skip(mut b, 4)? }
+        skip(mut b, 15)?
+    }
+    for _ in 0..=sub_layers {
+        let fixed = flag(mut b)?
+        if !fixed { fixed = flag(mut b)? }
+        let low_delay = false
+        if fixed { let _ = ue(mut b, 2047)? } else { low_delay = flag(mut b)? }
+        let count: u32 = 1
+        if !low_delay { count = ue(mut b, 31)? + 1 }
+        if nal { skip_rates(mut b, count, parts)? }
+        if vcl { skip_rates(mut b, count, parts)? }
+    }
+}
+
+/// Annex E.2.1. Only the colour is kept.
+priv fn take_vui(mut b: Bits, sub_layers: u32) -> Option<StatedColor> fails { StreamError } {
+    let color: Option<StatedColor> = .None
+    if flag(mut b)? && bits(mut b, 8)? == 255 { skip(mut b, 32)? }
+    if flag(mut b)? { skip(mut b, 1)? }
+    if flag(mut b)? {
+        skip(mut b, 3)?
+        let full = flag(mut b)?
+        if flag(mut b)? {
+            let primaries = bits(mut b, 8)?
+            let transfer = bits(mut b, 8)?
+            let matrix = bits(mut b, 8)?
+            color = .Some(StatedColor { primaries, transfer, matrix, full })
+        }
+    }
+    if flag(mut b)? {
+        let _ = ue(mut b, 5)?
+        let _ = ue(mut b, 5)?
+    }
+    skip(mut b, 3)?
+    if flag(mut b)? {
+        for _ in 0..4 { let _ = ue(mut b, ANY)? }
+    }
+    if flag(mut b)? {
+        skip(mut b, 64)?
+        if flag(mut b)? { let _ = ue(mut b, ANY)? }
+        if flag(mut b)? { skip_buffer_model(mut b, sub_layers)? }
+    }
+    if flag(mut b)? {
+        skip(mut b, 3)?
+        for _ in 0..5 { let _ = ue(mut b, ANY)? }
+    }
+    color
+}
+
+/// The set and its number. `unit` begins with the two bytes of the unit's header.
+priv fn take_sps(unit: [u8]) -> (u32, Sps) fails { StreamError } {
+    let data = content(unit[2..], 4096)
+    let b = Bits { data, at: 0 }
+    skip(mut b, 4)?
+    let sub_layers = bits(mut b, 3)?
+    need(sub_layers <= 6)?
+    skip(mut b, 1)?
+    skip_profile(mut b, sub_layers)?
+    let id = ue(mut b, 15)?
+    let chroma = ue(mut b, 3)?
+    if chroma == 3 && flag(mut b)? { fail .Unsupported(.SeparatePlanes) }
+    let width = ue(mut b, remote.picture.MAX_SIDE)?
+    let height = ue(mut b, remote.picture.MAX_SIDE)?
+    need(width > 0 && height > 0)?
+    let left: u32 = 0
+    let right: u32 = 0
+    let top: u32 = 0
+    let bottom: u32 = 0
+    if flag(mut b)? {
+        let across: u32 = if chroma == 1 || chroma == 2 { 2 } else { 1 }
+        let down: u32 = if chroma == 1 { 2 } else { 1 }
+        left = ue(mut b, width)? * across
+        right = ue(mut b, width)? * across
+        top = ue(mut b, height)? * down
+        bottom = ue(mut b, height)? * down
+    }
+    need(left + right < width && top + bottom < height)?
+    let shown = remote.picture.Size { width: width - left - right, height: height - top - bottom }
+    let luma_bits = ue(mut b, 8)? + 8
+    let chroma_bits = ue(mut b, 8)? + 8
+    let log2_poc = ue(mut b, 12)? + 4
+    let all = flag(mut b)?
+    let keep: u32 = 1
+    for _ in (if all { 0u32 } else { sub_layers })..=sub_layers {
+        keep = ue(mut b, 15)? + 1
+        let _ = ue(mut b, 15)?
+        let _ = ue(mut b, ANY)?
+    }
+    let log2_min_cb = ue(mut b, 3)? + 3
+    let log2_diff_cb = ue(mut b, 3)?
+    need(log2_min_cb + log2_diff_cb >= 4 && log2_min_cb + log2_diff_cb <= 6)?
+    let unit_side = 1u32 << log2_min_cb
+    need(width % unit_side == 0 && height % unit_side == 0)?
+    let log2_min_tb = ue(mut b, 3)? + 2
+    let log2_diff_tb = ue(mut b, 3)?
+    need(log2_min_tb < log2_min_cb && log2_min_tb + log2_diff_tb <= 5)?
+    let depth_inter = ue(mut b, 4)?
+    let depth_intra = ue(mut b, 4)?
+    if flag(mut b)? { fail .Unsupported(.ScalingLists) }
+    let amp = flag(mut b)?
+    let sao = flag(mut b)?
+    let pcm: Option<Pcm> = .None
+    if flag(mut b)? {
+        let pcm_luma = bits(mut b, 4)? + 1
+        let pcm_chroma = bits(mut b, 4)? + 1
+        let log2_min = ue(mut b, 2)? + 3
+        let log2_diff = ue(mut b, 2)?
+        let no_loop_filter = flag(mut b)?
+        pcm = .Some(Pcm { luma_bits: pcm_luma, chroma_bits: pcm_chroma, log2_min, log2_diff, no_loop_filter })
+    }
+    let short_sets: Vec<ShortSet> = []
+    for _ in 0..ue(mut b, 64)? {
+        let (set, _) = take_short_set(mut b, short_sets, false)?
+        short_sets.push(set)
+    }
+    let long_allowed = flag(mut b)?
+    let long_lsb: Vec<u32> = []
+    let long_used: Vec<bool> = []
+    if long_allowed {
+        for _ in 0..ue(mut b, 32)? {
+            long_lsb.push(bits(mut b, log2_poc.to_u64())?)
+            long_used.push(flag(mut b)?)
+        }
+    }
+    let motion_from_before = flag(mut b)?
+    let strong_smoothing = flag(mut b)?
+    let color: Option<StatedColor> = .None
+    if flag(mut b)? { color = take_vui(mut b, sub_layers)? }
+    let range_flags: u32 = 0
+    if flag(mut b)? {
+        let range = flag(mut b)?
+        if bits(mut b, 3)? != 0 { fail .Unsupported(.Extension) }
+        skip(mut b, 4)?
+        if range {
+            for i in 0u32..9 {
+                if flag(mut b)? { range_flags += 1u32 << i }
+            }
+        }
+    }
+    (id, Sps {
+        chroma, width, height, shown, left, top, luma_bits, chroma_bits, log2_poc, keep, log2_min_cb, log2_diff_cb,
+        log2_min_tb, log2_diff_tb, depth_inter, depth_intra, amp, sao, pcm, short_sets, long_allowed, long_lsb, long_used,
+        motion_from_before, strong_smoothing, color, range_flags,
+    })
+}
+
+/// How a picture is cut into tiles. Widths and heights are given only when they aren't even.
+@derive(Eq, Show)
+pub struct Tiles {
+    pub columns: u32,
+    pub rows: u32,
+    pub even: bool,
+    pub widths: Vec<u32>,
+    pub heights: Vec<u32>,
+    pub filter_across: bool,
+}
+
+/// Fine steps for the colour's quality.
+@derive(Eq, Show)
+pub struct ChromaSteps {
+    pub depth: u32,
+    pub cb: Vec<i32>,
+    pub cr: Vec<i32>,
+}
+
+/// What pictures have in common.
+@derive(Eq, Show)
+pub struct Pps {
+    pub sps: u32,
+    pub dependent_slices: bool,
+    pub output_flag: bool,
+    pub extra_bits: u32,
+    pub sign_hiding: bool,
+    pub cabac_init: bool,
+    pub l0: u32,
+    pub l1: u32,
+    pub qp: i32,
+    pub constrained_intra: bool,
+    pub transform_skip: bool,
+    /// The depth down to which the quality may change, when it may.
+    pub qp_depth: Option<u32>,
+    pub cb: i32,
+    pub cr: i32,
+    pub slice_chroma: bool,
+    pub weighted: bool,
+    pub weighted_both: bool,
+    pub bypass: bool,
+    pub tiles: Option<Tiles>,
+    pub rows_in_parallel: bool,
+    pub filter_across_slices: bool,
+    pub deblock_override: bool,
+    pub no_deblock: bool,
+    pub beta: i32,
+    pub tc: i32,
+    pub list_changes: bool,
+    pub log2_merge: u32,
+    pub header_extension: bool,
+    pub log2_max_skip: u32,
+    pub cross_component: bool,
+    pub chroma_steps: Option<ChromaSteps>,
+    pub sao_luma: u32,
+    pub sao_chroma: u32,
+}
+
+priv fn take_pps(unit: [u8]) -> (u32, Pps) fails { StreamError } {
+    let data = content(unit[2..], 4096)
+    let b = Bits { data, at: 0 }
+    let id = ue(mut b, 63)?
+    let sps = ue(mut b, 15)?
+    let dependent_slices = flag(mut b)?
+    let output_flag = flag(mut b)?
+    let extra_bits = bits(mut b, 3)?
+    let sign_hiding = flag(mut b)?
+    let cabac_init = flag(mut b)?
+    let l0 = ue(mut b, 14)?
+    let l1 = ue(mut b, 14)?
+    let qp = se(mut b, 74)?
+    let constrained_intra = flag(mut b)?
+    let transform_skip = flag(mut b)?
+    let qp_depth: Option<u32> = .None
+    if flag(mut b)? { qp_depth = .Some(ue(mut b, 3)?) }
+    let cb = se(mut b, 12)?
+    let cr = se(mut b, 12)?
+    let slice_chroma = flag(mut b)?
+    let weighted = flag(mut b)?
+    let weighted_both = flag(mut b)?
+    let bypass = flag(mut b)?
+    let has_tiles = flag(mut b)?
+    let rows_in_parallel = flag(mut b)?
+    let tiles: Option<Tiles> = .None
+    if has_tiles {
+        let columns = ue(mut b, 19)? + 1
+        let rows = ue(mut b, 21)? + 1
+        let even = flag(mut b)?
+        let widths: Vec<u32> = []
+        let heights: Vec<u32> = []
+        if !even {
+            for _ in 1..columns { widths.push(ue(mut b, remote.picture.MAX_SIDE)? + 1) }
+            for _ in 1..rows { heights.push(ue(mut b, remote.picture.MAX_SIDE)? + 1) }
+        }
+        let filter_across = flag(mut b)?
+        tiles = .Some(Tiles { columns, rows, even, widths, heights, filter_across })
+    }
+    let filter_across_slices = flag(mut b)?
+    let deblock_override = false
+    let no_deblock = false
+    let beta: i32 = 0
+    let tc: i32 = 0
+    if flag(mut b)? {
+        deblock_override = flag(mut b)?
+        no_deblock = flag(mut b)?
+        if !no_deblock {
+            beta = se(mut b, 6)?
+            tc = se(mut b, 6)?
+        }
+    }
+    if flag(mut b)? { fail .Unsupported(.ScalingLists) }
+    let list_changes = flag(mut b)?
+    let log2_merge = ue(mut b, 4)? + 2
+    let header_extension = flag(mut b)?
+    let log2_max_skip: u32 = 2
+    let cross_component = false
+    let chroma_steps: Option<ChromaSteps> = .None
+    let sao_luma: u32 = 0
+    let sao_chroma: u32 = 0
+    if flag(mut b)? {
+        let range = flag(mut b)?
+        if bits(mut b, 3)? != 0 { fail .Unsupported(.Extension) }
+        skip(mut b, 4)?
+        if range {
+            if transform_skip { log2_max_skip = ue(mut b, 3)? + 2 }
+            cross_component = flag(mut b)?
+            if flag(mut b)? {
+                let depth = ue(mut b, 3)?
+                let cbs: Vec<i32> = []
+                let crs: Vec<i32> = []
+                for _ in 0..=ue(mut b, 5)? {
+                    cbs.push(se(mut b, 12)?)
+                    crs.push(se(mut b, 12)?)
+                }
+                chroma_steps = .Some(ChromaSteps { depth, cb: cbs, cr: crs })
+            }
+            sao_luma = ue(mut b, 8)?
+            sao_chroma = ue(mut b, 8)?
+        }
+    }
+    (id, Pps {
+        sps, dependent_slices, output_flag, extra_bits, sign_hiding, cabac_init, l0, l1, qp, constrained_intra, transform_skip,
+        qp_depth, cb, cr, slice_chroma, weighted, weighted_both, bypass, tiles, rows_in_parallel, filter_across_slices,
+        deblock_override, no_deblock, beta, tc, list_changes, log2_merge, header_extension, log2_max_skip, cross_component,
+        chroma_steps, sao_luma, sao_chroma,
+    })
+}

@@ -1,0 +1,33 @@
+namespace remote.win.show
+
+priv fn size(width: u32, height: u32) -> remote.picture.Size { remote.picture.Size { width, height } }
+
+test "the picture keeps its shape and lies in the middle" {
+    assert fit(size(3840, 2160), size(3840, 2160)) == Area { left: 0, top: 0, width: 3840, height: 2160 }
+    assert fit(size(3840, 2160), size(3456, 2234)) == Area { left: 0, top: 145, width: 3456, height: 1944 }
+    assert fit(size(3840, 2160), size(4000, 1080)) == Area { left: 1040, top: 0, width: 1920, height: 1080 }
+    assert fit(size(1, 8192), size(100, 100)) == Area { left: 49, top: 0, width: 1, height: 100 }
+    assert fit(size(3840, 2160), size(0, 100)).width == 0
+}
+
+test "known colours come out right" {
+    // Video values of white, black and the pure colours, from BT.709 and BT.601 in the usual reduced range.
+    let hd = remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Bt709 }
+    let sd = remote.picture.Color { matrix: .Bt601, range: .Limited, transfer: .Bt709 }
+    let cases = [
+        (hd, [235.0f64, 128.0, 128.0], [255.0f64, 255.0, 255.0]), (hd, [16.0, 128.0, 128.0], [0.0, 0.0, 0.0]),
+        (hd, [63.0, 102.0, 240.0], [255.0, 0.0, 0.0]), (hd, [173.0, 42.0, 26.0], [0.0, 255.0, 0.0]),
+        (hd, [32.0, 240.0, 118.0], [0.0, 0.0, 255.0]),
+        (sd, [81.0, 90.0, 240.0], [255.0, 0.0, 0.0]), (sd, [145.0, 54.0, 34.0], [0.0, 255.0, 0.0]),
+        (sd, [41.0, 240.0, 110.0], [0.0, 0.0, 255.0]),
+    ]
+    for c in cases {
+        let lines = mixes(c.0)
+        for k in 0u64..3 {
+            let got = lines[k].apply(c.1[0], c.1[1], c.1[2])
+            assert std.f64.abs(got - c.2[k]) < 2.0
+        }
+    }
+    let full = mixes(remote.picture.Color { matrix: .Bt709, range: .Full, transfer: .Srgb })
+    assert std.f64.abs(full[0].apply(200.0, 128.0, 128.0) - 200.0) < 0.01
+}

@@ -1,0 +1,58 @@
+/// Windows: the window with the picture. This file has the arithmetic, which any computer can test.
+namespace remote.win.show
+
+/// A place in a window, in pixels.
+@derive(Copy, Eq, Show)
+pub struct Area {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The largest place in `room` with the shape of `picture`, in the middle.
+pub fn fit(picture: remote.picture.Size, room: remote.picture.Size) -> Area {
+    if !picture.is_usable() || room.width == 0 || room.height == 0 { return Area { left: 0, top: 0, width: 0, height: 0 } }
+    let pw = picture.width.to_u64()
+    let ph = picture.height.to_u64()
+    let rw = room.width.to_u64()
+    let rh = room.height.to_u64()
+    let wide = rw * ph <= rh * pw
+    let width = if wide { rw } else { std.num.max((rh * pw + ph / 2) / ph, 1) }
+    let height = if wide { std.num.max((rw * ph + pw / 2) / pw, 1) } else { rh }
+    Area { left: ((rw - width) / 2).to_u32(), top: ((rh - height) / 2).to_u32(), width: width.to_u32(), height: height.to_u32() }
+}
+
+/// One line of the way from video colour to red, green or blue: `y * Y + u * U + v * V + add`. All values run from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Mix {
+    pub y: f32,
+    pub u: f32,
+    pub v: f32,
+    pub add: f32,
+}
+
+/// The lines for red, green and blue, from the definitions in ITU-T H.273.
+pub fn mixes(c: remote.picture.Color) -> [Mix; 3] {
+    let (kr, kb): (f64, f64) = if c.matrix == .Bt601 { (0.299, 0.114) } else { (0.2126, 0.0722) }
+    let kg = 1.0 - kr - kb
+    let full = c.range == .Full
+    let sy = if full { 1.0f64 } else { 255.0 / 219.0 }
+    let sc = if full { 1.0f64 } else { 255.0 / 224.0 }
+    let y0 = if full { 0.0f64 } else { 16.0 / 255.0 }
+    let c0 = 128.0f64 / 255.0
+    let rv = 2.0 * (1.0 - kr) * sc
+    let bu = 2.0 * (1.0 - kb) * sc
+    let gu = 0.0 - 2.0 * kb * (1.0 - kb) / kg * sc
+    let gv = 0.0 - 2.0 * kr * (1.0 - kr) / kg * sc
+    [mix(sy, 0.0, rv, y0, c0), mix(sy, gu, gv, y0, c0), mix(sy, bu, 0.0, y0, c0)]
+}
+priv fn mix(y: f64, u: f64, v: f64, y0: f64, c0: f64) -> Mix {
+    Mix { y: y.to_f32(), u: u.to_f32(), v: v.to_f32(), add: (0.0 - y * y0 - (u + v) * c0).to_f32() }
+}
+
+/// What the colour makes of one pixel, from 0 to 255 and not rounded. For checking what the card drew.
+pub fn Mix.apply(m: Mix, y: f64, u: f64, v: f64) -> f64 {
+    let sum = m.y.to_f64() * y + m.u.to_f64() * u + m.v.to_f64() * v + m.add.to_f64() * 255.0
+    if sum < 0.0 { 0.0 } else if sum > 255.0 { 255.0 } else { sum }
+}

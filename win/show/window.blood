@@ -1,0 +1,128 @@
+/// A plain window of our own. Nothing in this package shows it unless `Window.open` is told to.
+namespace remote.win.show
+
+/// The few calls for a window. Windows gives handles as numbers.
+pub extern service Desk {
+    fn register(class: remote.win.decode.Address) -> u16 = "RegisterClassExW"
+    fn create(style_ex: u32, class: remote.win.decode.Address, title: remote.win.decode.Address, style: u32, x: i32, y: i32, width: i32,
+        height: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn destroy(window: u64) -> i32 = "DestroyWindow"
+    fn usual(window: u64, message: u32, w: u64, l: i64) -> i64 = "DefWindowProcW"
+    fn peek(message: remote.win.decode.Address, window: u64, from: u32, to: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn translate(message: remote.win.decode.Address) -> i32 = "TranslateMessage"
+    fn dispatch(message: remote.win.decode.Address) -> i64 = "DispatchMessageW"
+    fn inside(window: u64, rect: remote.win.decode.Address) -> i32 = "GetClientRect"
+    fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    fn set_title(window: u64, title: remote.win.decode.Address) -> i32 = "SetWindowTextW"
+    fn note(window: u64, which: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_note(window: u64, which: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    fn cursor(instance: u64, name: u64) -> u64 = "LoadCursorW"
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor"
+    fn real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    @c_symbol("remote_win_show_window") fn answer() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+}
+
+/// What the window remembers for us, as bits of its one free number (`GWLP_USERDATA`).
+priv const NOTE: i32 = -21
+priv const ASKED_TO_CLOSE: i64 = 1
+/// The host's pointer is drawn, so this computer's own is hidden over the picture.
+priv const HIDE_CURSOR: i64 = 2
+
+/// Windows calls this for every message to the window, on the thread that made it.
+@c_fn("remote_win_show_window")
+pub fn answer_window(window: u64, message: u32, w: u64, l: i64) -> i64 {
+    provide { Desk } {
+        // WM_CLOSE: only take note. The sink's owner decides when the window goes.
+        if message == 0x10 {
+            let _ = Desk.set_note(window, NOTE, Desk.note(window, NOTE) | ASKED_TO_CLOSE)
+            return 0
+        }
+        // WM_ERASEBKGND: we fill the whole window.
+        if message == 0x14 { return 1 }
+        // WM_SETCURSOR inside the picture.
+        if message == 0x20 && (l & 0xffff) == 1 && (Desk.note(window, NOTE) & HIDE_CURSOR) != 0 {
+            let _ = Desk.set_cursor(0)
+            return 1
+        }
+        Desk.usual(window, message, w, l)
+    }
+}
+
+/// One window. Its calls must come from the thread that opened it.
+@derive(Copy)
+pub struct Window {
+    priv handle: u64,
+    /// Room for a message, a rectangle or a title.
+    priv room: u64,
+}
+priv const TITLE_MOST: u64 = 200
+priv const ROOM: u64 = 1024
+
+/// Writes text for Windows at `at`: two bytes for each unit, and a zero. Letters outside the first plane become "?".
+priv fn put_text(at: u64, text: str) needs { std.Unsafe } {
+    let i: u64 = 0
+    for c in text.chars() {
+        if i == TITLE_MOST { break }
+        let n: u32 = c
+        remote.win.decode.put16(at + i * 2, if n < 0x10000 { n.to_u16() } else { 63 })
+        i += 1
+    }
+    remote.win.decode.put16(at + i * 2, 0)
+}
+
+/// Makes a window that is `size` with its frame, or as large as Windows allows, and shows it only when `visible`.
+pub fn Window.open(title: str, size: remote.picture.Size, visible: bool) -> Window
+    needs { std.Unsafe, Desk, remote.win.decode.Win } fails { remote.win.decode.WinError } {
+    let room = remote.win.decode.memory(ROOM)?
+    errdefer remote.win.decode.give_back(room)
+    // Pixels are pixels, whatever the display's scale. It fails when somebody already set it, which is fine. (-4: PER_MONITOR_AWARE_V2)
+    let _ = Desk.real_pixels(-4)
+    let class = room
+    let name = room + 128
+    put_text(name, "remote.win.show")
+    remote.win.decode.put32(class, remote.win.decode.SIZE_CLASS.to_u32())
+    remote.win.decode.put64(class + remote.win.decode.P_CLASS_CALL, Desk.answer().raw())
+    remote.win.decode.put64(class + remote.win.decode.P_CLASS_CURSOR, Desk.cursor(0, 32_512))
+    remote.win.decode.put64(class + remote.win.decode.P_CLASS_NAME, name)
+    // It fails for the second window, because the class is there already. A real failure shows in the next call.
+    let _ = Desk.register(remote.win.decode.address_of(class))
+    let words = room + 512
+    put_text(words, title)
+    let handle = Desk.create(0, remote.win.decode.address_of(name), remote.win.decode.address_of(words), 0x00cf_0000, std.i32.MIN, std.i32.MIN,
+        size.width.to_i32(), size.height.to_i32(), 0, 0, 0, 0)
+    if handle == 0 { fail remote.win.decode.WinError { what: "CreateWindowExW", code: 0 } }
+    if visible { let _ = Desk.show(handle, 1) }
+    Window { handle, room }
+}
+
+pub fn Window.close(mut w: Window) needs { Desk, remote.win.decode.Win } {
+    if w.handle != 0 { let _ = Desk.destroy(w.handle) }
+    remote.win.decode.give_back(w.room)
+    w = Window { handle: 0, room: 0 }
+}
+
+/// Hands waiting messages to the window. While a person drags the window's edge or title, Windows keeps this call inside.
+pub fn Window.pump(w: Window) needs { Desk } {
+    let m = remote.win.decode.address_of(w.room)
+    while Desk.peek(m, 0, 0, 0, 1) != 0 {
+        let _ = Desk.translate(m)
+        let _ = Desk.dispatch(m)
+    }
+}
+
+/// The size of the picture's part of the window. 0 by 0 while it is minimised.
+pub fn Window.room_for_picture(w: Window) -> remote.picture.Size needs { std.Unsafe, Desk } {
+    if Desk.inside(w.handle, remote.win.decode.address_of(w.room)) == 0 { return remote.picture.Size { width: 0, height: 0 } }
+    remote.picture.Size { width: remote.win.decode.get32(w.room + 8), height: remote.win.decode.get32(w.room + 12) }
+}
+
+pub fn Window.asked_to_close(w: Window) -> bool needs { Desk } { (Desk.note(w.handle, NOTE) & ASKED_TO_CLOSE) != 0 }
+pub fn Window.hide_cursor(w: Window, hide: bool) needs { Desk } {
+    let rest = Desk.note(w.handle, NOTE) & ASKED_TO_CLOSE
+    let _ = Desk.set_note(w.handle, NOTE, rest | if hide { HIDE_CURSOR } else { 0i64 })
+}
+pub fn Window.set_title(w: Window, title: str) needs { std.Unsafe, Desk } {
+    put_text(w.room, title)
+    let _ = Desk.set_title(w.handle, remote.win.decode.address_of(w.room))
+}
+pub fn Window.handle(w: Window) -> u64 { w.handle }

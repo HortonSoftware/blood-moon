@@ -1,0 +1,117 @@
+/// Windows: frames into pictures on the graphics card. The video never comes back to main memory.
+/// This file has the few system calls, and the way COM objects are called: by address, with numbers from `table.blood`.
+namespace remote.win.decode
+
+/// Something in Windows or in the driver said no.
+@derive(Eq, Show)
+pub struct WinError {
+    pub what: str,
+    /// Its own number, or 0.
+    pub code: i32,
+}
+
+/// An address that Windows gave us.
+@derive(Copy)
+@repr(transparent)
+pub struct Address { priv raw: u64 }
+
+/// The number behind it.
+pub fn Address.number(a: Address) -> u64 { a.raw }
+
+/// The ID of an interface or a decoding mode, as it lies in memory.
+@derive(Copy, Eq, Show)
+pub struct Guid {
+    pub low: u64,
+    pub high: u64,
+}
+
+pub extern service Win {
+    fn heap() -> Address = "GetProcessHeap"
+    fn heap_alloc(heap: Address, flags: u32, size: std.ffi.CSize) -> Option<Address> = "HeapAlloc"
+    fn heap_free(heap: Address, flags: u32, at: Address) -> i32 = "HeapFree"
+    fn load(name: std.ffi.CStr, reserved: Option<Address>, flags: u32) -> Option<Address> = "LoadLibraryExA"
+    fn symbol(module: Address, name: std.ffi.CStr) -> Option<Address> = "GetProcAddress"
+    fn sleep(ms: u32) = "Sleep"
+    fn copy_in(to: Address, @ptr from: [u8], n: std.ffi.CSize) -> Address = "memcpy"
+    fn copy_out(@ptr mut to: [u8], from: Address, n: std.ffi.CSize) -> Option<Address> = "memcpy"
+    fn fill(to: Address, byte: i32, n: std.ffi.CSize) -> Address = "memset"
+}
+
+/// Calls by address. On 64-bit Windows every whole number and address fills one 8-byte place, so one shape for each count
+/// of arguments serves all methods used here. None of them takes a fraction by value.
+pub extern service Com {
+    @indirect fn c1(f: u64, a: u64) -> i32
+    @indirect fn c2(f: u64, a: u64, b: u64) -> i32
+    @indirect fn c3(f: u64, a: u64, b: u64, c: u64) -> i32
+    @indirect fn c4(f: u64, a: u64, b: u64, c: u64, d: u64) -> i32
+    @indirect fn c5(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32
+    @indirect fn c6(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64) -> i32
+    @indirect fn c7(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64) -> i32
+    @indirect fn c9(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64) -> i32
+    @indirect fn c10(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64) -> i32
+    @indirect fn c11(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64) -> i32
+    /// For the two methods that return an address or a length.
+    @indirect fn whole(f: u64, a: u64) -> u64
+}
+
+pub fn get8(at: u64) -> u8 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u8>(at).read() }
+pub fn get16(at: u64) -> u16 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u16>(at).read() }
+pub fn get32(at: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(at).read() }
+pub fn get64(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+pub fn put8(at: u64, v: u8) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(at).write(v) }
+pub fn put16(at: u64, v: u16) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u16>(at).write(v) }
+pub fn put32(at: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).write(v) }
+pub fn put64(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+pub fn put_guid(at: u64, g: Guid) needs { std.Unsafe } {
+    put64(at, g.low)
+    put64(at + 8, g.high)
+}
+/// The number in a signed value's bytes.
+priv fn low8(v: i32) -> u8 { (v & 255).to_u8() }
+
+/// Copies `from` to the address `to`, which must have room for it.
+pub fn put_bytes(to: u64, from: [u8]) needs { Win } {
+    if from.len() > 0 { let _ = Win.copy_in(Address { raw: to }, from, std.ffi.CSize.from_u64(from.len())) }
+}
+/// Fills `to` from the address `from`, which must have that much.
+pub fn get_bytes(mut to: [u8], from: u64) needs { Win } {
+    let n = to.len()
+    if n > 0 { let _ = Win.copy_out(mut to, Address { raw: from }, std.ffi.CSize.from_u64(n)) }
+}
+/// Makes `size` bytes zero and returns the same address.
+pub fn blank(at: u64, size: u64) -> u64 needs { Win } {
+    Win.fill(Address { raw: at }, 0, std.ffi.CSize.from_u64(size)).raw
+}
+
+/// Memory with zeros in it, until `give_back`.
+pub fn memory(size: u64) -> u64 needs { Win } fails { WinError } {
+    let .Some(a) = Win.heap_alloc(Win.heap(), 8, std.ffi.CSize.from_u64(size)) else { fail WinError { what: "memory", code: 0 } }
+    a.raw
+}
+pub fn give_back(at: u64) needs { Win } {
+    if at != 0 { let _ = Win.heap_free(Win.heap(), 0, Address { raw: at }) }
+}
+
+/// A function in one of Windows' own libraries. 0x800 looks only in System32.
+pub fn function(library: std.ffi.CStr, name: std.ffi.CStr, what: str) -> u64 needs { Win } fails { WinError } {
+    let .Some(module) = Win.load(library, .None, 0x800) else { fail WinError { what: "the library of ${what}", code: 0 } }
+    let .Some(f) = Win.symbol(module, name) else { fail WinError { what: what.clone(), code: 0 } }
+    f.raw
+}
+
+/// Method number `slot` of a COM object.
+pub fn method(object: u64, slot: u64) -> u64 needs { std.Unsafe } { get64(get64(object) + slot * 8) }
+
+/// Fails for the negative numbers, which are Windows' errors.
+pub fn good(code: i32, what: str) fails { WinError } {
+    if code < 0 { fail WinError { what: what.clone(), code } }
+}
+
+pub fn add_ref(object: u64) needs { std.Unsafe, Com } { let _ = Com.c1(method(object, M_ADD_REF), object) }
+/// Gives one reference back. 0 is allowed.
+pub fn release(object: u64) needs { std.Unsafe, Com } {
+    if object != 0 { let _ = Com.c1(method(object, M_RELEASE), object) }
+}
+
+/// `at` as an address for calls that take one. It must not be 0.
+pub fn address_of(at: u64) -> Address { Address { raw: at } }
