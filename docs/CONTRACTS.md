@@ -50,8 +50,37 @@ After a lost connection the viewer sends `Hello` with `resume` set to the old se
 and also that it is the same device. If `Welcome.resumed` is false, everything starts from the beginning. If it is true,
 packet, item and frame numbers go on. The address may have changed.
 
-**Versions:** `Hello` and `Refused` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
-for every later packet. Before the first release, change version 1 freely. After it, any change is a new version.
+**Versions:** `Hello`, `Refused` and `Welcome` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
+for every later packet, in both directions; a packet of the session with another version is refused. Release 0.1.0 speaks 1 and 2.
+Any change after it is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
+then repeated for ever, and nothing after it gets through.
+
+### Picture settings, from version 2 on
+- The viewer sends `Control.Wish(PictureWish)` right after every new `Welcome`, also when it wishes for nothing, and again on each change.
+  0 and `.None` leave a value to the host. `lines` is the most pixels along the shorter side.
+- **Limits, checked by the parser:** 3 to 150 Mbit/s, 10 to 120 pictures a second, 480 to 4320 lines. The host has its own limit too,
+  `HostSettings.most_bits_per_second`. `PictureWish.limited()` gives the nearest wish that is allowed, and `Viewer` always uses it.
+- The host waits up to 0.5 seconds for the first wish, so the picture starts once. Later the newest wish counts, at most one each 0.25
+  seconds. A new bitrate goes to the running stream. A new codec, rate or size is a new `HostSource.start`, with a complete picture.
+- The host answers `Control.Use(PictureUse)`: the newest wish it answers, and the codec, size, rate and bitrate limit **really** in use. It
+  comes again whenever the stream changes by itself. Show these values, not the wish.
+- The bitrate is a limit. The session still lowers it when the connection carries less.
+- A wish survives a lost connection, and is said again to a host that started anew.
+- With a host of version 1 nothing is sent, `ViewerEvent.PictureFixed` comes, and the picture is as before.
+- `StreamConfig.screen` is the host's screen and `size` the picture, which may be smaller. **Pointer places and images are in pixels of the
+  screen**; the viewer scales them. `Spot` goes across the whole picture, so it doesn't change.
+
+In the app: `Watcher.wish()` in `apps/view` is asked in every round and gives a wish once per change. `News.Picture` and
+`News.PictureFixed` come back.
+
+| `bloodmoon.choice` | Mbit/s | Pictures a second | Size | Codec | Where it comes from |
+|---|---|---|---|---|---|
+| High, the default | 40 | 60 | the screen's | HEVC 4:4:4 | The settings used so far: 60 a second, 32 to 35 ms (`docs/proofs/stream.md`) |
+| Medium | 20 | 60 | the screen's | HEVC 4:2:0 | Measured at 20 Mbit/s: 60.2 a second, 28 ms, the same as at 40 (`docs/proofs/net.md`) |
+| Low | 8 | 60 | 1080 lines | HEVC 4:2:0 | **Reckoned, not measured.** At 4K so few bits would stop at each complete picture; 1080 lines have a quarter of the pixels |
+
+There is no "automatic": every preset already goes down with the connection, and a very high limit measured worse than High. More than 60
+pictures a second was never measured, so it isn't offered. `Choice` is what the app keeps in its file, as one line.
 
 ### The kinds of traffic
 
@@ -111,6 +140,8 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - `HostSource.next` and `PacketNet.receive` may wait. Nothing else may.
 - `ViewerSink.show` shouldn't wait for the decoder: while it waits, packets fill the socket and get lost. `mac.show.MetalThread`
   decodes and draws on a thread of its own. `mac.show.MetalSink` waits, and is for tests.
+- `HostSource.start` gets `Wanted.codec`, `rate` and `lines`. The picture's size is `screen.fit(lines, largest)`. A source that can't do one
+  of them announces what it does instead, and never claims more. **`WinSource` ignores these three so far.**
 - `HostSource.set_bitrate` is called while the stream runs, when the connection carries less or again more. `HostSource.hold(true)`
   says that too much is still on its way out: make no frames until `hold(false)`, then go on with the newest picture. A picture that
   was never encoded costs nothing, but one that is dropped later costs a repair. `start` ends a hold.
@@ -137,4 +168,5 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - `Input` uses USB HID numbers, because a Mac viewer and a phone don't have Windows' scan codes.
 - The port is 24870, in `bloodmoon.product`. It was free on the AI PC on December 30, 2026.
 - `HostInput`, `ViewerInput` and `Door` were added to the four interfaces asked for, so that those tracks have an end to build to.
+- The version is in `pkg/product/product.blood` and nowhere else. Scripts ask `scripts/version.sh`.
 - The lock and Ctrl+Alt+Del requests, sound and clipboard have no messages yet. They come with their milestones.

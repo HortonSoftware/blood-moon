@@ -41,6 +41,9 @@ priv fn check_batch(first: u32, count: u64) fails { WireError } {
     need(first != 0 && first.to_u64() + count <= std.u32.MAX.to_u64(), .Number)?
 }
 
+/// The most pictures a second that a stream may announce.
+pub const MAX_RATE: u16 = 240
+
 /// What the picture will be from the first frame that names this `config` on.
 @derive(Copy, Eq, Show)
 pub struct StreamConfig {
@@ -49,6 +52,9 @@ pub struct StreamConfig {
     pub codec: Codec,
     /// The part to show.
     pub size: bloodmoon.picture.Size,
+    /// The host's screen that the picture shows, in its own pixels. The picture may be smaller, never larger. Pointer places and
+    /// pointer images are in pixels of the screen. In version 1 the two are always the same.
+    pub screen: bloodmoon.picture.Size,
     /// The most pictures a second.
     pub rate: u16,
     pub color: bloodmoon.picture.Color,
@@ -87,6 +93,10 @@ pub enum Control {
     ViewOnly(bool),
     /// Both. Nothing comes after it. `TakenOver` and `Blocked` are the host's only.
     Bye(ByeWhy),
+    /// Viewer only, from version 2 on. The newest wish counts.
+    Wish(PictureWish),
+    /// Host only, from version 2 on: its answer, also each time that the stream changes by itself.
+    Use(PictureUse),
 }
 
 /// Items `first`, `first + 1` and so on.
@@ -96,28 +106,33 @@ pub struct ControlBatch {
     pub items: Vec<Control>,
 }
 
-priv fn Control.check(c: Control, from: Side) fails { WireError } {
+priv fn Control.check(c: Control, from: Side, version: u8) fails { WireError } {
     match c {
         .Stream(s) => {
             need(from == .Host, .Tag)?
             need(s.config != 0, .Config)?
             need(s.size.is_usable(), .Size)?
-            need(s.rate >= 1 && s.rate <= 240, .Rate)?
+            need(s.screen.is_usable() && s.size.width <= s.screen.width && s.size.height <= s.screen.height, .Size)?
+            need(version >= 2 || s.screen == s.size, .Size)?
+            need(s.rate >= 1 && s.rate <= MAX_RATE, .Rate)?
             need(s.color.matrix != .Rgb, .Color)?
         }
         .Status(_) => need(from == .Host, .Tag)?
         .ViewOnly(_) => need(from == .Viewer, .Tag)?
         .Bye(why) => need(from == .Host || why is .Closed | .Stopping, .Reason)?
+        .Wish(w) => { need(from == .Viewer && version >= 2, .Tag)?; check_wish(w)? }
+        .Use(u) => { need(from == .Host && version >= 2, .Tag)?; check_use(u)? }
     }
 }
-priv fn take_control(mut r: std.bytes.Reader) -> Control fails { WireError } {
+priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { WireError } {
     match take_u8(mut r)? {
         1 => {
             let config = take_u16(mut r)?
             let codec = codec_from(take_u8(mut r)?)?
             let size = take_size(mut r)?
             let rate = take_u16(mut r)?
-            .Stream(StreamConfig { config, codec, size, rate, color: take_color(mut r)? })
+            let color = take_color(mut r)?
+            .Stream(StreamConfig { config, codec, size, screen: if version >= 2 { take_size(mut r)? } else { size }, rate, color })
         }
         2 => .Status(match take_u8(mut r)? {
             1 => .Showing
@@ -134,10 +149,13 @@ priv fn take_control(mut r: std.bytes.Reader) -> Control fails { WireError } {
             4 => .Stopping
             _ => fail .Value { field: .Reason }
         })
+        // An older program doesn't know these, so in version 1 they mean nothing.
+        5 if version >= 2 => .Wish(take_wish(mut r)?)
+        6 if version >= 2 => .Use(take_use(mut r)?)
         _ => fail .Value { field: .Tag }
     }
 }
-priv fn put_control(c: Control, mut out: Vec<u8>) {
+priv fn put_control(c: Control, mut out: Vec<u8>, version: u8) {
     match c {
         .Stream(s) => {
             out.push(1)
@@ -146,6 +164,7 @@ priv fn put_control(c: Control, mut out: Vec<u8>) {
             put_size(mut out, s.size)
             out.push_u16_le(s.rate)
             put_color(mut out, s.color)
+            if version >= 2 { put_size(mut out, s.screen) }
         }
         .Status(s) => {
             out.push(2)
@@ -156,28 +175,30 @@ priv fn put_control(c: Control, mut out: Vec<u8>) {
             out.push(4)
             out.push(match why { .Closed => 1u8, .TakenOver => 2u8, .Blocked => 3u8, .Stopping => 4u8 })
         }
+        .Wish(w) => { out.push(5); put_wish(w, mut out) }
+        .Use(u) => { out.push(6); put_use(u, mut out) }
     }
 }
 
-priv fn take_control_batch(mut r: std.bytes.Reader, from: Side) -> ControlBatch fails { WireError } {
+priv fn take_control_batch(mut r: std.bytes.Reader, from: Side, version: u8) -> ControlBatch fails { WireError } {
     let first = take_u32(mut r)?
     let count = take_u8(mut r)?.to_u64()
     check_batch(first, count)?
     let items: Vec<Control> = []
     for _ in 0..count {
-        let c = take_control(mut r)?
-        c.check(from)?
+        let c = take_control(mut r, version)?
+        c.check(from, version)?
         items.push(c)
     }
     ControlBatch { first, items }
 }
-priv fn put_control_batch(m: ControlBatch, mut out: Vec<u8>, from: Side) fails { WireError } {
+priv fn put_control_batch(m: ControlBatch, mut out: Vec<u8>, from: Side, version: u8) fails { WireError } {
     check_batch(m.first, m.items.len())?
     out.push_u32_le(m.first)
     out.push(m.items.len().to_u8())
     for c in m.items {
-        c.check(from)?
-        put_control(c, mut out)
+        c.check(from, version)?
+        put_control(c, mut out, version)
     }
 }
 

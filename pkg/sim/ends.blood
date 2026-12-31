@@ -2,7 +2,7 @@
 /// frame that was put together wrongly can't pass.
 namespace bloodmoon.sim
 
-/// One frame every 16,667 microseconds.
+/// One frame every 16,667 microseconds, unless the viewer wishes for fewer.
 pub const FRAME_US: u64 = 16_667
 /// The bytes of a complete picture and of one that builds on another.
 pub const COMPLETE_LEN: u64 = 40_000
@@ -17,12 +17,15 @@ pub fn pattern(n: u32, len: u64) -> Vec<u8> {
 }
 
 @derive(Copy)
-priv struct SourceState { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, size: bloodmoon.picture.Size }
+priv struct SourceState { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, rate: u16 = 60, size: bloodmoon.picture.Size }
 
-/// Shows a 3840x2160 HEVC screen that never rests. `next` doesn't wait: it gives a frame when the clock says it is due.
+/// The simulated screen.
+pub const SCREEN: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 3840, height: 2160 }
+
+/// Shows it in HEVC 4:2:0, whatever the viewer wishes for, and it never rests. `next` doesn't wait: it gives a frame when the clock says it is due.
 pub layer SimSource: bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketClock } {
     let state: std.sync.Shared<std.sync.Mutex<SourceState>> =
-        std.sync.Shared.new_mutex<SourceState>(SourceState { size: bloodmoon.picture.Size { width: 3840, height: 2160 } })
+        std.sync.Shared.new_mutex<SourceState>(SourceState { size: SCREEN })
     fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
         if !wanted.codecs.contains(.Hevc420) { fail .NoCodec }
         let now = bloodmoon.seams.PacketClock.now_us()
@@ -32,6 +35,8 @@ pub layer SimSource: bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketCl
             s.config += 1
             s.base = 0
             s.due_us = now
+            s.rate = if wanted.rate == 0 { 60 } else { std.num.min(wanted.rate, 60) }
+            s.size = SCREEN.fit(wanted.lines, wanted.largest)
         })
     }
     fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
@@ -52,12 +57,13 @@ priv fn step(mut s: SourceState, now: u64) -> Option<bloodmoon.seams.SourceEvent
             config: s.config,
             codec: .Hevc420,
             size: s.size,
-            rate: 60,
+            screen: SCREEN,
+            rate: s.rate,
             color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
         }))
     }
     if now < s.due_us { return .None }
-    s.due_us += FRAME_US
+    s.due_us += if s.rate == 60 { FRAME_US } else { 1_000_000 / s.rate.to_u64() }
     s.frame += 1
     let base = s.base
     s.base = s.frame

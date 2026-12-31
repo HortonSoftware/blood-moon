@@ -12,8 +12,8 @@
 /// The same checks run before sending, so what `write` accepts, `parse` accepts.
 namespace bloodmoon.wire
 
-/// The version this code speaks.
-pub const VERSION: u8 = 1
+/// The newest version this code speaks. Version 2 added `Control.Wish`, `Control.Use` and `StreamConfig.screen`.
+pub const VERSION: u8 = 2
 /// The oldest version this code still speaks.
 pub const OLDEST_VERSION: u8 = 1
 /// The largest packet. Tailscale carries 1,280 bytes with its own headers inside.
@@ -63,6 +63,7 @@ pub enum Field {
     Codec,
     Size,
     Rate,
+    Bits,
     Color,
     Config,
     Frame,
@@ -121,6 +122,9 @@ pub enum Message {
 /// A message with its header.
 @derive(Eq)
 pub struct Packet {
+    /// What the two sides agreed on, in every packet of a session. `Hello`, `Refused` and `Welcome` come before that and always go
+    /// out as version 1.
+    pub version: u8 = VERSION,
     pub session: u64,
     pub number: u64,
     pub message: Message,
@@ -157,6 +161,9 @@ priv fn may_send(from: Side, kind: u8) -> Option<bool> {
     }
 }
 
+/// Sent before the two sides have agreed on a version.
+priv fn is_early(kind: u8) -> bool { kind <= 3 }
+
 /// `Hello` and `Refused` have no session yet, and every other message has one.
 priv fn check_header(session: u64, number: u64, kind: u8) fails { WireError } {
     let early = kind == 1 || kind == 3
@@ -170,12 +177,13 @@ pub fn parse(packet: [u8], from: Side) -> Packet fails { WireError } {
     let r = std.bytes.Reader.new(packet)
     if take_u16(mut r)? != MAGIC { fail .NotOurs }
     let version = take_u8(mut r)?
-    if version != VERSION { fail .Version { got: version } }
+    if version < OLDEST_VERSION || version > VERSION { fail .Version { got: version } }
     let kind = take_u8(mut r)?
     match may_send(from, kind) {
         .None => fail .Kind { got: kind }
         .Some(ok) => if !ok { fail .Direction { kind } }
     }
+    if is_early(kind) && version != 1 { fail .Version { got: version } }
     let session = take_u64(mut r)?
     let number = take_u64(mut r)?
     let said = take_u16(mut r)?.to_u64()
@@ -191,7 +199,7 @@ pub fn parse(packet: [u8], from: Side) -> Packet fails { WireError } {
         17 => .Resend(take_resend(mut r)?)
         18 => .Refresh(take_refresh(mut r)?)
         19 => .Report(take_report(mut r)?)
-        32 => .Control(take_control_batch(mut r, from)?)
+        32 => .Control(take_control_batch(mut r, from, version)?)
         33 => .Input(take_input_batch(mut r)?)
         34 => .Confirm(take_confirm(mut r)?)
         48 => .Motion(take_motion(mut r)?)
@@ -200,7 +208,7 @@ pub fn parse(packet: [u8], from: Side) -> Packet fails { WireError } {
         _ => fail .Kind { got: kind }
     }
     if r.remaining() != 0 { fail .Trailing { count: r.remaining() } }
-    Packet { session, number, message }
+    Packet { version, session, number, message }
 }
 
 /// Puts one packet from `from` into `out`, replacing what was there. After a failure `out` is empty.
@@ -209,9 +217,11 @@ pub fn write(mut out: Vec<u8>, from: Side, packet: Packet) fails { WireError } {
     errdefer out.clear()
     let kind = packet.message.kind()
     if may_send(from, kind) != .Some(true) { fail .Direction { kind } }
+    let version = if is_early(kind) { 1u8 } else { packet.version }
+    if version < OLDEST_VERSION || version > VERSION { fail .Version { got: version } }
     check_header(packet.session, packet.number, kind)?
     out.push_u16_le(MAGIC)
-    out.push(VERSION)
+    out.push(version)
     out.push(kind)
     out.push_u64_le(packet.session)
     out.push_u64_le(packet.number)
@@ -226,7 +236,7 @@ pub fn write(mut out: Vec<u8>, from: Side, packet: Packet) fails { WireError } {
         .Resend(m) => put_resend(m, mut out)?
         .Refresh(m) => put_refresh(m, mut out)?
         .Report(m) => put_report(m, mut out)?
-        .Control(m) => put_control_batch(m, mut out, from)?
+        .Control(m) => put_control_batch(m, mut out, from, version)?
         .Input(m) => put_input_batch(m, mut out)?
         .Confirm(m) => put_confirm(m, mut out)?
         .Motion(m) => put_motion(m, mut out)?

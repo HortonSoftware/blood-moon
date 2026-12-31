@@ -416,21 +416,27 @@ test "a narrow place with little room lowers the bitrate too, and bursts of loss
     assert w.seats[0].wrong == 0
 }
 
+@timeout(ms: 120_000)
 test "far too high a bitrate comes down within seconds" {
     // With little room on the way, and with half a second of it.
     for room in [100_000u64, 5_000_000] {
-        let w = pair(GOOD, 17)
-        w.screen.fills = true
-        w.host.rate = rate_new(200_000_000)
-        w.host.pace.bits_per_second = 300_000_000
-        w.screen.bits = 200_000_000
-        set_net(mut w, 0, bloodmoon.sim.LinkShape { delay_us: 6000, bits_per_second: 80_000_000, queue_bytes: room })
-        run(mut w, 8_000_000)
-        assert w.screen.bits < 85_000_000 && w.screen.bits > 20_000_000
-        let before = w.seats[0].decoded.len()
-        run(mut w, 5_000_000)
-        assert w.seats[0].decoded.len() - before > 270
-        assert w.seats[0].wrong == 0
+        // One run says little: it gives 180 to 310 pictures, depending on when the first one falls between the session's timers.
+        let pictures: u64 = 0
+        for seed in 17..21u64 {
+            let w = pair(GOOD, seed)
+            w.screen.fills = true
+            w.host.rate = rate_new(200_000_000)
+            w.host.pace.bits_per_second = 300_000_000
+            w.screen.bits = 200_000_000
+            set_net(mut w, 0, bloodmoon.sim.LinkShape { delay_us: 6000, bits_per_second: 80_000_000, queue_bytes: room })
+            run(mut w, 8_000_000)
+            assert w.screen.bits < 85_000_000 && w.screen.bits > 20_000_000
+            let before = w.seats[0].decoded.len()
+            run(mut w, 5_000_000)
+            pictures += w.seats[0].decoded.len() - before
+            assert w.seats[0].wrong == 0
+        }
+        assert pictures / 4 > 240
     }
 }
 
@@ -718,7 +724,8 @@ priv fn edge(mut state: u64) -> u64 {
 priv fn edge32(mut state: u64) -> u32 { (edge(mut state) & 0xFFFF_FFFF).to_u32() }
 
 priv fn wild_up(mut state: u64) -> bloodmoon.wire.Message {
-    match draw(mut state) % 8 {
+    match draw(mut state) % 9 {
+        7 => .Control(bloodmoon.wire.ControlBatch { first: edge32(mut state), items: [.ViewOnly(false), .Wish(bloodmoon.wire.PictureWish { number: std.num.max(edge32(mut state), 1), lines: 1080 })] })
         0 => .Refresh(bloodmoon.wire.Refresh { lost: edge32(mut state), last_good: edge32(mut state) })
         1 => {
             let first = (edge(mut state) % 60_000).to_u16()
@@ -754,7 +761,7 @@ priv fn wild_down(mut state: u64, zeros: [u8]) -> bloodmoon.wire.Message from { 
         2 => .Pointer(bloodmoon.wire.PointerPlace { shape: edge32(mut state), x: 5, y: -5 })
         3 => .Pong(bloodmoon.wire.Pong { asked_us: edge(mut state), received_us: 0, answered_us: edge(mut state) })
         4 => .Confirm(bloodmoon.wire.Confirm { stream: .Input, next: edge32(mut state) })
-        5 => .Control(bloodmoon.wire.ControlBatch { first: edge32(mut state), items: [.Status(.Locked), .Stream(stream_of(9))] })
+        5 => .Control(bloodmoon.wire.ControlBatch { first: edge32(mut state), items: [.Status(.Locked), .Stream(stream_of(9)), .Use(bloodmoon.wire.PictureUse { wish: edge32(mut state), codec: .H264, size: big(), rate: 1, bits_per_second: 1 })] })
         _ => .Ping(bloodmoon.wire.Ping { sent_us: edge(mut state) })
     }
 }

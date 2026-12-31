@@ -71,6 +71,14 @@ pub struct Wanted {
     pub largest: bloodmoon.picture.Size,
     /// The bitrate to begin with.
     pub bits_per_second: u32,
+    /// The codec to use when it is in `codecs` and this computer can make it. Else the best one that both can: full colour first,
+    /// H.264 last.
+    pub codec: Option<bloodmoon.wire.Codec> = .None,
+    /// The most pictures a second, or 0 for as many as the screen shows. The stream announces the smaller of the two.
+    pub rate: u16 = 0,
+    /// The most pixels along the picture's shorter side, or 0 for all of them. The picture's size is
+    /// `screen.fit(lines, largest)`, and the stream announces both.
+    pub lines: u16 = 0,
 }
 
 /// Why there is no picture to send.
@@ -109,6 +117,7 @@ pub service HostSource {
     /// picture. 0 means that it has none. That frame comes promptly, also when nothing moves. Each call may make another
     /// complete picture, so the session drops repeated requests.
     fn build_on(last_good: u32);
+    /// The same stream goes on. For another codec, rate or size there is `start`.
     fn set_bitrate(bits_per_second: u32);
     /// While `on`, make no more frames: what was made is still on its way out. Afterwards go on with the newest picture. Up to
     /// about two frames may still come. `start` ends it.

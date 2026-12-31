@@ -8,7 +8,8 @@ cbuffer Look : register(b0) {
     float4 red, green, blue;
     float2 size, coded;
     float4 place;
-    uint sharp, pointer, spare0, spare1;
+    uint sharp, pointer;
+    uint2 pixels;
 };
 Texture2DArray<float4> first : register(t0);
 Texture2DArray<float2> second : register(t1);
@@ -42,7 +43,7 @@ float4 pixel(Corner c) : SV_Target {
             float4 i = image.SampleLevel(smooth, float3(at, 0), 0);
             rgb = lerp(rgb, i.rgb, i.a);
         } else {
-            float4 i = image.Load(int4(at * place.zw, 0, 0));
+            float4 i = image.Load(int4(at * pixels, 0, 0));
             uint3 under = uint3(rgb * 255 + 0.5), over = uint3(i.rgb * 255 + 0.5);
             rgb = i.a < 0.5 ? i.rgb : float3(under ^ over) / 255;
         }
@@ -71,12 +72,14 @@ pub struct Pointer {
     pub hot_x: u16,
     pub hot_y: u16,
 }
-/// A pointer image and where its hot spot is, in pixels of the host's picture.
+/// A pointer image and where its hot spot is, in pixels of the host's screen, and how large one of those is in the picture.
 @derive(Copy)
 pub struct Placed {
     pub image: Pointer,
     pub x: i32,
     pub y: i32,
+    pub wide: f32,
+    pub high: f32,
 }
 
 /// The fixed objects for drawing, and the views of the decoder's pictures that were drawn so far.
@@ -263,10 +266,12 @@ pub fn Painter.draw(mut p: Painter, card: bloodmoon.win.decode.Card, target: u64
     let image: u64 = 0
     if pointer is .Some(m) {
         image = m.image.view
-        put_real(look + 64, (m.x - m.image.hot_x.to_i32()).to_f32())
-        put_real(look + 68, (m.y - m.image.hot_y.to_i32()).to_f32())
-        put_real(look + 72, m.image.width.to_f32())
-        put_real(look + 76, m.image.height.to_f32())
+        put_real(look + 64, (m.x - m.image.hot_x.to_i32()).to_f32() * m.wide)
+        put_real(look + 68, (m.y - m.image.hot_y.to_i32()).to_f32() * m.high)
+        put_real(look + 72, m.image.width.to_f32() * m.wide)
+        put_real(look + 76, m.image.height.to_f32() * m.high)
+        bloodmoon.win.decode.put32(look + 88, m.image.width.to_u32())
+        bloodmoon.win.decode.put32(look + 92, m.image.height.to_u32())
         bloodmoon.win.decode.put32(look + 84, if m.image.blend == .Invert { 2u32 } else { 1u32 })
     }
     bloodmoon.win.decode.put32(look + 80, if sharp { 1u32 } else { 0u32 })

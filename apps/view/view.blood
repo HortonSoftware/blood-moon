@@ -8,6 +8,8 @@ pub service Watcher {
     fn should_stop() -> bool;
     /// The session's own news, but not frames, pointers and images.
     fn hear(news: News);
+    /// How the picture should be, once each time that the person changes it. Asked in every round.
+    fn wish() -> Option<bloodmoon.wire.PictureWish> { .None }
 }
 
 @derive(Copy, Eq, Show)
@@ -19,6 +21,10 @@ pub enum News {
     Stream(bloodmoon.wire.StreamConfig),
     Status(bloodmoon.wire.HostStatus),
     SinkFailed(bloodmoon.seams.SinkError),
+    /// What the other computer really uses, as an answer to the newest wish or because it changed by itself.
+    Picture(bloodmoon.wire.PictureUse),
+    /// Its program is older and takes no wishes. Comes after `Connected`.
+    PictureFixed,
 }
 
 /// Where one frame's time went. All in microseconds.
@@ -114,6 +120,7 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
         if round_us != 0 { r.rounds.gap(now, round_us) }
         round_us = now
         if Watcher.should_stop() { v.close(now) }
+        if Watcher.wish() is .Some(w) { v.set_picture(w) }
         while bloodmoon.seams.ViewerInput.poll() is .Some(act) {
             let taken = match move act {
                 .Event(e) => v.input(e, now)
@@ -133,6 +140,8 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
                     bloodmoon.seams.ViewerSink.status(s)
                     Watcher.hear(.Status(s))
                 }
+                .Picture(use) => Watcher.hear(.Picture(use))
+                .PictureFixed => Watcher.hear(.PictureFixed)
                 .Stream(c) => {
                     Watcher.hear(.Stream(c))
                     shown.stream = .Some(c)

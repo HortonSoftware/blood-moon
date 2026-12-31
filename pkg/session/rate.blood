@@ -37,8 +37,14 @@ priv struct Rate {
 
 priv fn rate_new(most: u64) -> Rate { Rate { most, now: most, bases: [] } }
 
-/// Starts over: another connection.
-priv fn rate_restart(mut r: Rate) { r = rate_new(r.most) }
+/// Another limit. A rate that was as high as it could be goes along with it. One that the connection had pushed down stays, and
+/// rises by itself. True when the rate changed.
+priv fn rate_most(mut r: Rate, most: u64) -> bool {
+    let before = r.now
+    r.now = if r.now == r.most { most } else { std.num.min(r.now, most) }
+    r.most = most
+    r.now != before
+}
 
 /// A packet that arrived, by both clocks.
 @overflow(wrap)

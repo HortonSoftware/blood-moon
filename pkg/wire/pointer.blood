@@ -6,7 +6,7 @@ namespace bloodmoon.wire
 pub struct PointerPlace {
     /// The image to draw, or 0 while the host hides its pointer.
     pub shape: u32,
-    /// The hot spot, in pixels of the host's picture. It can lie outside.
+    /// The hot spot, in pixels of the host's screen (`StreamConfig.screen`), however small the picture is. It can lie outside.
     pub x: i32,
     pub y: i32,
 }

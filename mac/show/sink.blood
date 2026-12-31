@@ -52,6 +52,8 @@ pub linear struct Screen {
     priv under_way: Vec<UnderWay>,
     priv shapes: Vec<Shape>,
     priv pointer: bloodmoon.wire.PointerPlace,
+    /// The host's screen in its own pixels, which pointers are measured in. The picture may be smaller.
+    priv screen: bloodmoon.picture.Size,
     priv events: std.VecDeque<bloodmoon.seams.SinkEvent>,
     /// Something changed since the last drawing.
     priv dirty: bool,
@@ -113,7 +115,7 @@ pub fn Screen.open(target: Target) -> Screen needs { std.Unsafe, Metal } fails {
     Screen {
         target, device: device.raw, queue: Metal.queue(device).raw, cache: need(cache, 4)?.raw, pipelines, block, texture,
         decoder: .None, held: .None, busy: [], under_way: [], shapes: [],
-        pointer: bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }, events: std.VecDeque.new(),
+        pointer: bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }, screen: bloodmoon.picture.Size { width: 1, height: 1 }, events: std.VecDeque.new(),
         dirty: false, room: (0, 0), closed: false, drawings: 0, bell: 0,
     }
 }
@@ -170,6 +172,7 @@ pub fn Screen.start(mut s: Screen, stream: bloodmoon.wire.StreamConfig) needs { 
     let next = bloodmoon.mac.decode.Decoder.open(stream)?
     next.set_bell(s.bell)
     s.set_decoder(move next)
+    s.screen = stream.screen
     if s.target is .Layer { layer, board } {
         let space = Metal.color_space(if stream.color.transfer == .Srgb { Metal.srgb().read() } else { Metal.bt709().read() })
         Metal.set_color_space(Obj { raw: layer }, space)
@@ -470,8 +473,8 @@ priv fn Screen.paint(s: Screen, e: Obj, h: Held, light: Obj, color: Obj) needs {
     if s.pointer.shape == 0 { return () }
     for shape in s.shapes {
         if shape.number != s.pointer.shape { continue }
-        let sx = a.width / h.about.size.width.to_f64()
-        let sy = a.height / h.about.size.height.to_f64()
+        let sx = a.width / s.screen.width.to_f64()
+        let sy = a.height / s.screen.height.to_f64()
         let x = a.x + (s.pointer.x.to_f64() - shape.hot_x.to_f64()) * sx
         let y = a.y + (s.pointer.y.to_f64() - shape.hot_y.to_f64()) * sy
         Metal.use_pipeline(e, Obj { raw: if shape.blend == .Alpha { s.pipelines.alpha } else { s.pipelines.invert } })

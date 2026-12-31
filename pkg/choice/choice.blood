@@ -1,0 +1,91 @@
+/// The person's choice about the picture, for everybody (`Preset`) and for those who know the words (`Custom`).
+///
+/// Every choice still follows the connection: the bitrate is a limit, and the host goes below it by itself when less gets through.
+/// So there is no "automatic": it would be `High` under another name. docs/CONTRACTS.md says where the numbers come from.
+namespace bloodmoon.choice
+
+@derive(Copy, Eq, Show)
+pub enum Preset { Low, Medium, High }
+
+/// In the order to show them.
+pub const PRESETS: [Preset; 3] = [.Low, .Medium, .High]
+
+/// Each number by itself.
+@derive(Copy, Eq, Show)
+pub struct Custom {
+    /// Megabits a second at most.
+    pub megabits: u32,
+    /// Pictures a second at most.
+    pub rate: u16,
+    /// Pixels along the shorter side at most, or 0 for as many as the other screen has.
+    pub lines: u16,
+    /// `Hevc444` is sharp coloured text. There is none in H.264.
+    pub codec: bloodmoon.wire.Codec,
+}
+
+/// What to offer. Any other number between the limits of `bloodmoon.wire` works too.
+pub const MEGABITS: [u32; 10] = [5, 8, 10, 15, 20, 30, 40, 60, 80, 120]
+/// More than 60 has never been measured.
+pub const RATES: [u16; 2] = [30, 60]
+pub const LINES: [u16; 4] = [720, 1080, 1440, 0]
+
+pub fn Preset.custom(p: Preset) -> Custom {
+    match p {
+        .Low => Custom { megabits: 8, rate: 60, lines: 1080, codec: .Hevc420 }
+        .Medium => Custom { megabits: 20, rate: 60, lines: 0, codec: .Hevc420 }
+        .High => Custom { megabits: 40, rate: 60, lines: 0, codec: .Hevc444 }
+    }
+}
+
+/// Everything that is remembered. Both sides are kept, so that going back and forth between them loses nothing.
+@derive(Copy, Eq, Show)
+pub struct Choice {
+    pub advanced: bool = false,
+    pub preset: Preset = .High,
+    pub custom: Custom = Custom { megabits: 40, rate: 60, lines: 0, codec: .Hevc444 },
+}
+
+/// The numbers that count now.
+pub fn Choice.numbers(c: Choice) -> Custom { if c.advanced { c.custom } else { c.preset.custom() } }
+
+/// What to tell the host.
+pub fn Choice.wish(c: Choice) -> bloodmoon.wire.PictureWish {
+    let n = c.numbers()
+    bloodmoon.wire.PictureWish {
+        codec: .Some(n.codec), bits_per_second: std.num.min(n.megabits, 1000) * 1_000_000, rate: n.rate, lines: n.lines,
+    }.limited()
+}
+
+/// Goes to the advanced side. It begins with the numbers of the preset, so that nothing changes by itself.
+pub fn Choice.open_advanced(c: Choice) -> Choice { if c.advanced { c } else { Choice { advanced: true, custom: c.preset.custom(), ..c } } }
+
+/// One line for a file.
+pub fn Choice.text(c: Choice) -> str {
+    let side = if c.advanced { "advanced" } else { "basic" }
+    let preset = match c.preset { .Low => "low", .Medium => "medium", .High => "high" }
+    let codec = match c.custom.codec { .H264 => "h264", .Hevc420 => "hevc420", .Hevc444 => "hevc444" }
+    "1 $side $preset ${c.custom.megabits} ${c.custom.rate} ${c.custom.lines} $codec"
+}
+
+/// Reads such a line. `.None` for anything else, also for one from a newer program: then begin with `Choice {}`.
+pub fn from_text(line: str) -> Option<Choice> {
+    let parts = std.text.trim(line).split(" ")
+    if parts.len() != 7 || parts[0] != "1" { return .None }
+    let read = Choice {
+        advanced: match parts[1] { "advanced" => true, "basic" => false, _ => return .None },
+        preset: match parts[2] { "low" => .Low, "medium" => .Medium, "high" => .High, _ => return .None },
+        custom: Custom {
+            megabits: number(parts[3], 1000)?.to_u32(), rate: number(parts[4], 1000)?.to_u16(), lines: number(parts[5], 10_000)?.to_u16(),
+            codec: match parts[6] { "h264" => .H264, "hevc420" => .Hevc420, "hevc444" => .Hevc444, _ => return .None },
+        },
+    }
+    // A line that somebody edited may ask for what can't be.
+    let one = bloodmoon.wire.PictureWish { bits_per_second: read.custom.megabits * 1_000_000, rate: read.custom.rate, lines: read.custom.lines }
+    if read.custom.megabits == 0 || read.custom.rate == 0 || one.limited() != one { return .None }
+    .Some(read)
+}
+
+priv fn number(s: str, most: u64) -> Option<u64> {
+    let n = try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None }
+    if n is .Some(x) && x > most { .None } else { n }
+}

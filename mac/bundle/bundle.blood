@@ -87,6 +87,7 @@ priv fn make(program: str, folder: str, compiler: str) needs { std.sys.Fs } fail
     copy(program, to)?
     for f in ["openmono-kinky-400.woff2", "openmono-brand-700.woff2"] { copy("$FONTS/$f", "$inside/Resources/fonts/$f")? }
     for f in ["OpenMono-OFL.txt", "anton-OFL.txt"] { copy("$FONTS/$f", "$inside/Resources/notices/$f")? }
+    copy("LICENSE", "$inside/Resources/notices/LICENSE")?
     copy("THIRD-PARTY-NOTICES.md", "$inside/Resources/notices/THIRD-PARTY-NOTICES.md")?
     for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { copy("$compiler/$f", "$inside/Resources/notices/Blood-$f")? }
     std.sys.Fs.write("$folder/icon.png", png(bloodmoon.app.icon(1024)))?

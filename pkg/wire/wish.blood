@@ -1,0 +1,98 @@
+/// The viewer's wishes for the picture, and what the host makes of them. From version 2 on.
+///
+/// A wish is never an order: the host keeps to its own limits, its card and its screen, and then says what it really uses.
+namespace bloodmoon.wire
+
+/// What a wish may ask for. A packet with a number outside of this is refused.
+pub const MIN_WISH_BITS: u32 = 3_000_000
+pub const MAX_WISH_BITS: u32 = 150_000_000
+pub const MIN_WISH_RATE: u16 = 10
+pub const MAX_WISH_RATE: u16 = 120
+pub const MIN_WISH_LINES: u16 = 480
+pub const MAX_WISH_LINES: u16 = 4320
+
+/// How the viewer would like the picture. 0 and `.None` leave it to the host, so `PictureWish {}` wishes for nothing.
+@derive(Copy, Eq, Show)
+pub struct PictureWish {
+    /// Rises with each wish of a session, from 1. The session sets it.
+    pub number: u32 = 0,
+    /// The codec to use when both computers can. Else the host takes the best one that they can.
+    pub codec: Option<Codec> = .None,
+    /// The most bits a second for the encoder. It still goes lower when the connection carries less.
+    pub bits_per_second: u32 = 0,
+    /// The most pictures a second.
+    pub rate: u16 = 0,
+    /// The most pixels along the picture's shorter side, as in "1080p". The shape stays, and nothing is ever made larger.
+    pub lines: u16 = 0,
+}
+
+/// The nearest wish that the wire takes.
+pub fn PictureWish.limited(w: PictureWish) -> PictureWish {
+    PictureWish {
+        bits_per_second: if w.bits_per_second == 0 { 0 } else { std.num.clamp(w.bits_per_second, MIN_WISH_BITS, MAX_WISH_BITS) },
+        rate: if w.rate == 0 { 0 } else { std.num.clamp(w.rate, MIN_WISH_RATE, MAX_WISH_RATE) },
+        lines: if w.lines == 0 { 0 } else { std.num.clamp(w.lines, MIN_WISH_LINES, MAX_WISH_LINES) },
+        ..w
+    }
+}
+
+/// What the host really uses.
+@derive(Copy, Eq, Show)
+pub struct PictureUse {
+    /// The newest wish that this answers, or 0 before there was one.
+    pub wish: u32,
+    pub codec: Codec,
+    /// The picture as it is sent.
+    pub size: bloodmoon.picture.Size,
+    /// The most pictures a second.
+    pub rate: u16,
+    /// The most bits a second. How many it is at a moment depends on the screen and the connection.
+    pub bits_per_second: u32,
+}
+
+priv fn check_wish(w: PictureWish) fails { WireError } {
+    need(w.number != 0, .Number)?
+    need(w.bits_per_second == 0 || (w.bits_per_second >= MIN_WISH_BITS && w.bits_per_second <= MAX_WISH_BITS), .Bits)?
+    need(w.rate == 0 || (w.rate >= MIN_WISH_RATE && w.rate <= MAX_WISH_RATE), .Rate)?
+    need(w.lines == 0 || (w.lines >= MIN_WISH_LINES && w.lines <= MAX_WISH_LINES), .Size)?
+}
+priv fn take_wish(mut r: std.bytes.Reader) -> PictureWish fails { WireError } {
+    let number = take_u32(mut r)?
+    let code = take_u8(mut r)?
+    PictureWish {
+        number,
+        codec: if code == 0 { .None } else { .Some(codec_from(code)?) },
+        bits_per_second: take_u32(mut r)?,
+        rate: take_u16(mut r)?,
+        lines: take_u16(mut r)?,
+    }
+}
+priv fn put_wish(w: PictureWish, mut out: Vec<u8>) {
+    out.push_u32_le(w.number)
+    out.push(if w.codec is .Some(c) { codec_code(c) } else { 0u8 })
+    out.push_u32_le(w.bits_per_second)
+    out.push_u16_le(w.rate)
+    out.push_u16_le(w.lines)
+}
+
+priv fn check_use(u: PictureUse) fails { WireError } {
+    need(u.size.is_usable(), .Size)?
+    need(u.rate >= 1 && u.rate <= MAX_RATE, .Rate)?
+    need(u.bits_per_second != 0, .Bits)?
+}
+priv fn take_use(mut r: std.bytes.Reader) -> PictureUse fails { WireError } {
+    PictureUse {
+        wish: take_u32(mut r)?,
+        codec: codec_from(take_u8(mut r)?)?,
+        size: take_size(mut r)?,
+        rate: take_u16(mut r)?,
+        bits_per_second: take_u32(mut r)?,
+    }
+}
+priv fn put_use(u: PictureUse, mut out: Vec<u8>) {
+    out.push_u32_le(u.wish)
+    out.push(codec_code(u.codec))
+    put_size(mut out, u.size)
+    out.push_u16_le(u.rate)
+    out.push_u32_le(u.bits_per_second)
+}

@@ -17,6 +17,23 @@ pub fn Size.is_usable(s: Size) -> bool {
     s.width >= 1 && s.height >= 1 && s.width <= MAX_SIDE && s.height <= MAX_SIDE
 }
 
+/// This size made to fit: at most `lines` pixels along the shorter side, or any number with 0, and nowhere larger than `largest`. The
+/// shape stays, nothing is made larger, and a size that changes gets even sides, because colour in 4:2:0 needs them.
+pub fn Size.fit(s: Size, lines: u16, largest: Size) -> Size {
+    if !s.is_usable() || !largest.is_usable() { return s }
+    // The strictest of the limits, as a fraction.
+    let short = std.num.min(s.width, s.height).to_u64()
+    let top: u64 = 1
+    let under: u64 = 1
+    let line_limit = if lines == 0 { short } else { lines.to_u64() }
+    for limit in [(line_limit, short), (largest.width.to_u64(), s.width.to_u64()), (largest.height.to_u64(), s.height.to_u64())] {
+        if limit.0 * under < top * limit.1 { top = limit.0; under = limit.1 }
+    }
+    if top == under { return s }
+    Size { width: even(s.width.to_u64() * top / under), height: even(s.height.to_u64() * top / under) }
+}
+priv fn even(n: u64) -> u32 { std.num.max(n - n % 2, 2).to_u32() }
+
 /// The graphics object that holds the picture. The numbers are addresses in this process.
 @derive(Copy, Eq, Show)
 pub enum Handle {

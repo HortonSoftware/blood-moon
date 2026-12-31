@@ -1,0 +1,36 @@
+namespace bloodmoon.choice
+
+test "each preset is a wish that the wire takes, and more costs more" {
+    let last: u32 = 0
+    for p in PRESETS {
+        let w = Choice { preset: p }.wish()
+        assert w == w.limited() && w.bits_per_second > last
+        last = w.bits_per_second
+        // What is offered on the advanced side can show every preset.
+        let n = p.custom()
+        assert MEGABITS.to_vec().contains(n.megabits) && RATES.to_vec().contains(n.rate) && LINES.to_vec().contains(n.lines)
+    }
+    for m in MEGABITS { assert Choice { advanced: true, custom: Custom { megabits: m, ..Preset.Low.custom() } }.wish().bits_per_second == m * 1_000_000 }
+    assert Choice {}.numbers() == Preset.High.custom() && Choice {}.custom == Preset.High.custom()
+}
+
+test "going to the advanced side changes nothing, and coming back loses nothing" {
+    let c = Choice { preset: .Low }
+    let a = c.open_advanced()
+    assert a.advanced && a.wish() == c.wish()
+    a.custom.megabits = 15
+    assert a.open_advanced() == a
+    assert Choice { advanced: false, ..a }.wish() == c.wish()
+}
+
+test "a choice survives its file, and nonsense is refused" {
+    for p in PRESETS { for advanced in [false, true] { for codec in [bloodmoon.wire.Codec.H264, .Hevc420, .Hevc444] {
+        let c = Choice { advanced, preset: p, custom: Custom { megabits: 15, rate: 30, lines: 1440, codec } }
+        assert from_text(c.text()) == .Some(c)
+        assert from_text("${c.text()}\n") == .Some(c)
+    } } }
+    assert Choice {}.text() == "1 basic high 40 60 0 hevc444"
+    for bad in ["", "1", "2 basic high 40 60 0 hevc444", "1 basic best 40 60 0 hevc444", "1 basic high 0 60 0 hevc444", "1 basic high 40 0 0 hevc444",
+        "1 basic high 151 60 0 hevc444", "1 basic high 40 60 1 hevc444", "1 basic high -4 60 0 hevc444", "1 basic high 99999999999999999999 60 0 hevc444",
+        "1 basic high 40 60 0 av1", "1 basic high 40 60 0 hevc444 x"] { assert from_text(bad) is .None }
+}

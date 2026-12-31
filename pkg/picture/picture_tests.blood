@@ -24,6 +24,26 @@ test "a picture keeps what it was given and hands its handle back" {
     assert Picture.into_handle(move p) == h
 }
 
+priv fn s(width: u32, height: u32) -> Size { Size { width, height } }
+
+test "a size is made to fit without a change of shape" {
+    let any = s(MAX_SIDE, MAX_SIDE)
+    assert s(3840, 2160).fit(0, any) == s(3840, 2160) && s(3840, 2160).fit(2160, any) == s(3840, 2160)
+    assert s(3840, 2160).fit(1080, any) == s(1920, 1080) && s(3840, 2160).fit(1440, any) == s(2560, 1440)
+    // Wide, tall, and on its side.
+    assert s(3440, 1440).fit(1080, any) == s(2580, 1080) && s(2560, 1600).fit(1080, any) == s(1728, 1080)
+    assert s(2160, 3840).fit(1080, any) == s(1080, 1920)
+    // Never larger, and a size that stays keeps odd sides.
+    assert s(1366, 768).fit(1080, any) == s(1366, 768) && s(1367, 769).fit(0, any) == s(1367, 769)
+    // What the viewer can take counts too, and the strictest limit wins.
+    assert s(3840, 2160).fit(0, s(1920, 1920)) == s(1920, 1080) && s(3840, 2160).fit(720, s(1920, 1920)) == s(1280, 720)
+    for w in [1u32, 2, 641, 1919, 3440, MAX_SIDE] { for h in [1u32, 3, 480, 1081, MAX_SIDE] { for lines in [0u16, 480, 1080, 4320] {
+        let f = s(w, h).fit(lines, s(4096, 2304))
+        assert f.is_usable() && f.width <= std.num.max(w, 2) && f.height <= std.num.max(h, 2) && f.width <= 4096 && f.height <= 2304
+        assert f == s(w, h) || (f.width % 2 == 0 && f.height % 2 == 0)
+    } } }
+}
+
 test "a picture that can't be right is refused" {
     let h = Handle.Simulated { id: 1 }
     let ok = about(.Nv12, LIMITED)

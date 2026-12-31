@@ -3,7 +3,7 @@ namespace bloodmoon.mac.show
 
 priv fn stream(codec: bloodmoon.wire.Codec, matrix: bloodmoon.picture.Matrix, range: bloodmoon.picture.Range) -> bloodmoon.wire.StreamConfig {
     bloodmoon.wire.StreamConfig {
-        config: 1, codec, size: bloodmoon.picture.Size { width: 640, height: 360 }, rate: 60,
+        config: 1, codec, size: bloodmoon.picture.Size { width: 640, height: 360 }, screen: bloodmoon.picture.Size { width: 640, height: 360 }, rate: 60,
         color: bloodmoon.picture.Color { matrix, range, transfer: .Srgb },
     }
 }

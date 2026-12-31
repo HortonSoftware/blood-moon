@@ -8,6 +8,8 @@ pub struct ViewerSettings {
     pub largest: bloodmoon.picture.Size,
     /// Only look. It stays so after a reconnect.
     pub view_only: bool = false,
+    /// How the picture should be. It is said again in every new session. A host of version 1 never hears it.
+    pub picture: bloodmoon.wire.PictureWish = bloodmoon.wire.PictureWish {},
 }
 
 /// What the viewer's app has to know or do.
@@ -28,6 +30,10 @@ pub enum ViewerEvent {
     Pointer(bloodmoon.wire.PointerPlace),
     Shape(bloodmoon.wire.PointerImage),
     Status(bloodmoon.wire.HostStatus),
+    /// What the host really uses, after the newest wish. It comes again when the stream changes by itself.
+    Picture(bloodmoon.wire.PictureUse),
+    /// The host's program is older and takes no wishes. Comes after `Connected`.
+    PictureFixed,
 }
 
 /// Where a viewer stands.
@@ -118,6 +124,10 @@ pub struct Viewer {
     priv events: std.VecDeque<ViewerEvent>,
     /// 0 before the first `Welcome`.
     priv session: u64,
+    /// What the host picked for this session.
+    priv version: u8,
+    /// Of the last wish that was sent.
+    priv wishes: u32,
     priv number: u64,
     priv nonce: u64,
     priv nonce_until_us: u64,
@@ -147,11 +157,13 @@ pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
     let random = seed
     let nonce = draw(mut random)
     Viewer {
-        settings,
+        settings: ViewerSettings { picture: settings.picture.limited(), ..settings },
         random,
         stage: .Connecting,
         events: std.VecDeque.new(),
         session: 0,
+        version: bloodmoon.wire.VERSION,
+        wishes: 0,
         number: 0,
         nonce,
         nonce_until_us: now_us + LOST_US,
@@ -204,7 +216,7 @@ pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_fr
 pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64) -> bool {
     watch(mut v, now_us)
     if v.stage != .Connected || v.settings.view_only { return false }
-    if !can_send(.Viewer, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
+    if !can_send(.Viewer, bloodmoon.wire.VERSION, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
     if v.input.items.len() >= MAX_WAITING { lose(mut v, now_us); return false }
     if event is .Button { at, .. } {
         // A pointer place from before the click must not be sent after it.
@@ -240,6 +252,21 @@ pub fn Viewer.set_view_only(mut v: Viewer, on: bool) {
         out_push(mut v.input, .ReleaseAll)
     }
     out_push(mut v.control, .ViewOnly(on))
+}
+
+/// How the picture should be from now on. The host answers with `ViewerEvent.Picture`.
+pub fn Viewer.set_picture(mut v: Viewer, wish: bloodmoon.wire.PictureWish) {
+    let next = bloodmoon.wire.PictureWish { number: 0, ..wish.limited() }
+    if v.settings.picture == next { return }
+    v.settings.picture = next
+    // Without a session it goes out with the next one. While the connection is away it waits for the old one.
+    if v.session != 0 && v.stage is .Connected | .Reconnecting { send_wish(mut v) }
+}
+
+priv fn send_wish(mut v: Viewer) {
+    if v.version < 2 { return }
+    v.wishes += 1
+    out_push(mut v.control, .Wish(bloodmoon.wire.PictureWish { number: v.wishes, ..v.settings.picture }))
 }
 
 /// The sink couldn't decode this frame: see `SinkEvent.Broken`.
@@ -311,7 +338,7 @@ pub fn Viewer.receive(mut v: Viewer, packet: [u8], now_us: u64) {
     if p.number > MAX_NUMBER { v.bad += 1; return }
     let waiting = v.stage is .Connecting | .Reconnecting
     match p.message {
-        .Welcome(m) => if waiting && m.nonce == v.nonce { welcome(mut v, p.session, p.number, m.resumed, now_us); return }
+        .Welcome(m) => if waiting && m.nonce == v.nonce { welcome(mut v, p.session, p.number, m, now_us); return }
         .Refused(m) => {
             if waiting && m.nonce == v.nonce { refused(mut v, m.why, now_us) }
             return
@@ -319,6 +346,7 @@ pub fn Viewer.receive(mut v: Viewer, packet: [u8], now_us: u64) {
         _ => ()
     }
     if v.session == 0 || p.session != v.session || p.number <= v.arrivals.floor { return }
+    if p.version != v.version { v.bad += 1; v.last_bad = .Some(.Version { got: p.version }); return }
     if p.message is .Control(b) { control(mut v, b) }
     if !(v.stage is .Connected | .Closing) { return }
     v.heard_us = now_us
@@ -359,9 +387,10 @@ priv fn shape(mut v: Viewer, part: bloodmoon.wire.ShapePart, now_us: u64) {
     }
 }
 
-priv fn welcome(mut v: Viewer, session: u64, number: u64, resumed: bool, now_us: u64) {
-    let same = resumed && session == v.session
+priv fn welcome(mut v: Viewer, session: u64, number: u64, m: bloodmoon.wire.Welcome, now_us: u64) {
+    let same = m.resumed && session == v.session
     v.session = session
+    v.version = m.version
     v.stage = .Connected
     v.heard_us = now_us
     v.before = (v.before.0 + v.arrivals.newest - v.arrivals.floor, v.before.1 + v.arrivals.came)
@@ -381,6 +410,10 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, resumed: bool, now_us:
         v.shapes = sin_new()
     }
     v.events.push_back(.Connected { resumed: same })
+    if same { return }
+    v.wishes = 0
+    // Always, even one for nothing: the host waits for it before it starts the picture.
+    if v.version >= 2 { send_wish(mut v) } else { v.events.push_back(.PictureFixed) }
 }
 
 priv fn refused(mut v: Viewer, why: bloodmoon.wire.RefusedWhy, now_us: u64) {
@@ -406,7 +439,9 @@ priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
             }
             .Status(s) => v.events.push_back(.Status(s))
             .Bye(why) => end(mut v, why)
-            .ViewOnly(_) => ()
+            // An answer to an older wish is out of date.
+            .Use(u) => if u.wish == v.wishes { v.events.push_back(.Picture(u)) }
+            .ViewOnly(_) | .Wish(_) => ()
         }
     }
 }
@@ -414,7 +449,7 @@ priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
 /// Puts `message` into `out` as the next packet.
 priv fn pack(mut v: Viewer, mut out: Vec<u8>, session: u64, move message: bloodmoon.wire.Message) -> bool {
     v.number += 1
-    (try bloodmoon.wire.write(mut out, .Viewer, bloodmoon.wire.Packet { session, number: v.number, message })) is .Ok(_)
+    (try bloodmoon.wire.write(mut out, .Viewer, bloodmoon.wire.Packet { version: v.version, session, number: v.number, message })) is .Ok(_)
 }
 
 /// Puts the next packet for the host into `out`. False when there is nothing to send now.

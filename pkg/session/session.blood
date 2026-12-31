@@ -226,13 +226,13 @@ priv fn time_local(t: Timing, other_us: u64) -> Option<u64> {
 }
 
 /// The bytes of an item on the wire.
-priv fn control_cost(_c: bloodmoon.wire.Control) -> u64 { 17 }
+priv fn control_cost(_c: bloodmoon.wire.Control) -> u64 { 25 }
 priv fn input_cost(e: bloodmoon.wire.InputEvent) -> u64 {
     match e { .Text(s) => 3 + s.len(), _ => 7 }
 }
 
 /// Whether the wire takes this event or item, so that a bad one never blocks a stream.
-priv fn can_send(from: bloodmoon.wire.Side, move message: bloodmoon.wire.Message) -> bool {
+priv fn can_send(from: bloodmoon.wire.Side, version: u8, move message: bloodmoon.wire.Message) -> bool {
     let out: Vec<u8> = []
-    (try bloodmoon.wire.write(mut out, from, bloodmoon.wire.Packet { session: 1, number: 1, message })) is .Ok(_)
+    (try bloodmoon.wire.write(mut out, from, bloodmoon.wire.Packet { version, session: 1, number: 1, message })) is .Ok(_)
 }

@@ -169,6 +169,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
                 config: o.config.to_u16(),
                 codec: codec_from(o.codec),
                 size: bloodmoon.picture.Size { width: o.width, height: o.height },
+                screen: bloodmoon.picture.Size { width: o.width, height: o.height },
                 rate: o.rate.to_u16(),
                 color: STREAM_COLOR,
             }))

@@ -23,7 +23,7 @@ priv fn load(args: Vec<str>) -> Clip needs { std.sys.Fs } fails { Stopped, std.s
     let frames = bloodmoon.stream.frames(data)
     if frames.is_empty() || !size.is_usable() { fail Stopped { why: "no frames or no size" } }
     let color = bloodmoon.picture.Color { matrix: if args[5] == "601" { .Bt601 } else { .Bt709 }, range: .Limited, transfer: .Bt709 }
-    let stream = bloodmoon.wire.StreamConfig { config: 1, codec: if args[1] == "444" { .Hevc444 } else { .Hevc420 }, size, rate: 60, color }
+    let stream = bloodmoon.wire.StreamConfig { config: 1, codec: if args[1] == "444" { .Hevc444 } else { .Hevc420 }, size, screen: size, rate: 60, color }
     Clip { data, frames, stream }
 }
 

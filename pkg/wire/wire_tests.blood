@@ -18,7 +18,12 @@ priv fn hello() -> Hello {
     }
 }
 
-priv fn config() -> StreamConfig { StreamConfig { config: 1, codec: .Hevc420, size: size(), rate: 60, color: color() } }
+priv fn config() -> StreamConfig { StreamConfig { config: 1, codec: .Hevc420, size: size(), screen: size(), rate: 60, color: color() } }
+
+/// A smaller picture of the same screen.
+priv fn small() -> StreamConfig { StreamConfig { config: 2, size: bloodmoon.picture.Size { width: 1920, height: 1080 }, ..config() } }
+priv fn wish() -> PictureWish { PictureWish { number: 3, codec: .Some(.Hevc420), bits_per_second: 8_000_000, rate: 60, lines: 1080 } }
+priv fn used() -> PictureUse { PictureUse { wish: 3, codec: .Hevc420, size: small().size, rate: 60, bits_per_second: 8_000_000 } }
 
 priv fn frame(len: u64) -> Frame {
     let data: Vec<u8> = Vec.with_capacity(len)
@@ -52,8 +57,8 @@ priv fn samples() -> Vec<(Side, Vec<u8>)> fails { WireError } {
     all.push((.Viewer, bytes(.Viewer, S, .Resend(Resend { item: .Shape(4), ranges: [Parts { first: 0, count: 65535 }] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Refresh(Refresh { lost: 9, last_good: 7 }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Report(Report { first: 40, at_us: 9000, ages: [12, MISSING, 0] }))?))
-    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Stream(config()), .Status(.Locked), .Bye(.TakenOver)] }))?))
-    all.push((.Viewer, bytes(.Viewer, S, .Control(ControlBatch { first: 2, items: [.ViewOnly(true), .Bye(.Closed)] }))?))
+    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Stream(config()), .Stream(small()), .Use(used()), .Status(.Locked), .Bye(.TakenOver)] }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Control(ControlBatch { first: 2, items: [.ViewOnly(true), .Wish(wish()), .Bye(.Closed)] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Input(InputBatch { first: 1, items: [
         .Key { usage: 0xE4, down: true },
         .Pad { key: .Digit(7), down: true },
@@ -82,7 +87,10 @@ priv fn with_body(packet: [u8], body: [u8]) -> Vec<u8> {
     out
 }
 
-/// A packet of `kind` with any body at all.
+/// The same in version 2.
+priv fn newer(move packet: Vec<u8>) -> Vec<u8> { let p = packet; p[2] = 2; p }
+
+/// A packet of `kind` with any body at all, in version 1.
 priv fn raw(kind: u8, session: u64, body: [u8]) -> Vec<u8> {
     let out: Vec<u8> = [0x52, 0x4D, 1, kind]
     out.push_u64_le(session)
@@ -119,13 +127,57 @@ test "every kind comes back the same and has only one way to be written" {
 test "the bytes of a packet are fixed" {
     let got = bytes(.Viewer, S, .Input(InputBatch { first: 258, items: [.Key { usage: 0x59, down: true }] }))?
     let want: Vec<u8> = [
-        0x52, 0x4D, 1, 33,
+        0x52, 0x4D, 2, 33,
         0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
         3, 0, 0, 0, 0, 0, 0, 0,
         8, 0,
         2, 1, 0, 0, 1, 1, 0x59, 1,
     ]
     assert got == want
+}
+
+test "the bytes of wishes and answers are fixed" {
+    let w = bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(wish())] }))?
+    let want: Vec<u8> = [1, 0, 0, 0, 1, 5, 3, 0, 0, 0, 2, 0, 0x12, 0x7A, 0, 60, 0, 56, 4]
+    assert w[2] == 2 && w[HEADER_LEN..].to_vec() == want
+    let u = bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Use(used())] }))?
+    want = [1, 0, 0, 0, 1, 6, 3, 0, 0, 0, 2, 128, 7, 0, 0, 56, 4, 0, 0, 60, 0, 0, 0x12, 0x7A, 0]
+    assert u[HEADER_LEN..].to_vec() == want
+}
+
+priv fn old(from: Side, item: Control) -> bool {
+    let out: Vec<u8> = []
+    (try write(mut out, from, Packet { version: 1, session: S, number: 3, message: .Control(ControlBatch { first: 1, items: [item] }) })) is .Ok(_)
+}
+
+test "version 1 has neither wishes nor a smaller picture" {
+    assert old(.Host, .Stream(config())) && old(.Viewer, .ViewOnly(true))
+    assert !old(.Viewer, .Wish(wish())) && !old(.Host, .Use(used())) && !old(.Host, .Stream(small()))
+    // The same bytes, called version 1, mean nothing.
+    let w = bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(wish())] }))?
+    w[2] = 1
+    assert refusal(w, .Viewer) == value(.Tag)
+}
+
+test "a wish outside of the limits is refused, and limited to what is taken" {
+    for bad in [
+        (PictureWish { number: 0, ..wish() }, Field.Number), (PictureWish { bits_per_second: MIN_WISH_BITS - 1, ..wish() }, .Bits),
+        (PictureWish { bits_per_second: MAX_WISH_BITS + 1, ..wish() }, .Bits), (PictureWish { bits_per_second: std.u32.MAX, ..wish() }, .Bits),
+        (PictureWish { rate: 9, ..wish() }, .Rate), (PictureWish { rate: 121, ..wish() }, .Rate), (PictureWish { lines: 479, ..wish() }, .Size),
+        (PictureWish { lines: 4321, ..wish() }, .Size),
+    ] {
+        assert (try bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(bad.0)] }))) == .Err(.Value { field: bad.1 })
+        if bad.1 != .Number { assert (try bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(bad.0.limited())] }))) is .Ok(_) }
+    }
+    // By hand, past our own writer.
+    let good = bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(wish())] }))?
+    for change in [(10u64, 4u8, Field.Codec), (14, 255, .Bits), (15, 1, .Rate), (18, 255, .Size)] {
+        let b = good.clone()
+        b[HEADER_LEN + change.0] = change.1
+        assert refusal(b, .Viewer) == value(change.2)
+    }
+    assert PictureWish {}.limited() == PictureWish {} && wish().limited() == wish()
+    assert refusal(good, .Host) == value(.Tag)
 }
 
 test "the bytes of a hello are fixed for every version" {
@@ -191,8 +243,8 @@ test "a wrong header is refused" {
     assert refusal(Vec.filled<u8>(1201, 0), .Viewer) == .Some(.PacketSize { len: 1201 })
     let bad = ok.clone(); bad[0] = 0
     assert refusal(bad, .Viewer) == .Some(.NotOurs)
-    bad = ok.clone(); bad[2] = 2
-    assert refusal(bad, .Viewer) == .Some(.Version { got: 2 })
+    bad = ok.clone(); bad[2] = VERSION + 1
+    assert refusal(bad, .Viewer) == .Some(.Version { got: VERSION + 1 })
     bad = ok.clone(); bad[2] = 0
     assert refusal(bad, .Viewer) == .Some(.Version { got: 0 })
     bad = ok.clone(); bad[3] = 6
@@ -204,6 +256,7 @@ test "a wrong header is refused" {
     bad = ok.clone(); bad.put_u16_le(20, 65535)
     assert refusal(bad, .Viewer) == .Some(.BodyLength { said: 65535, got: 8 })
     let early = bytes(.Viewer, 0, .Hello(hello()))?
+    assert refusal(newer(early.clone()), .Viewer) == .Some(.Version { got: 2 })
     early.put_u64_le(4, S)
     assert refusal(early, .Viewer) == value(.Session)
 }
@@ -285,6 +338,11 @@ test "control items keep to their side and their values" {
         bad[change.0] = change.1
         assert refusal(item(32, bad), .Host) == value(change.2)
     }
+    // Version 2 also says how large the screen is, and that is never less than the picture.
+    good.push_bytes([0u8, 1, 0, 0, 0, 1, 0, 0])
+    assert refusal(newer(item(32, good)), .Host) is .None
+    good[18] = 0
+    assert refusal(newer(item(32, good)), .Host) == value(.Size)
 }
 
 test "a frame splits into full parts and comes together again" {
@@ -352,9 +410,10 @@ test "what can't be read can't be sent, and nothing half-written is left" {
 
 test "two computers agree on a version or find out that they can't" {
     assert pick_version(hello_of(1, 1)) == .Some(1)
-    assert pick_version(hello_of(1, 9)) == .Some(1)
-    assert pick_version(hello_of(2, 9)) is .None
-    let newer = bytes(.Viewer, 0, .Hello(hello_of(2, 9)))?
+    assert pick_version(hello_of(1, 9)) == .Some(2)
+    assert pick_version(hello_of(2, 9)) == .Some(2)
+    assert pick_version(hello_of(3, 9)) is .None
+    let newer = bytes(.Viewer, 0, .Hello(hello_of(3, 9)))?
     assert refusal(newer, .Viewer) is .None
     // A codec from the future is ignored, not refused.
     newer.put_u16_le(HEADER_LEN + 18, 0x8004)
@@ -404,6 +463,7 @@ test "random bodies never trap" (seed: u64) {
             body.push(if b % 4 == 0 { (b >> 8).to_u8() } else { ((b >> 8) % 4).to_u8() })
         }
         let packet = raw(kind, if kind == 1 || kind == 3 { 0 } else { S }, body)
+        if kind > 3 && next(mut state) % 2 == 0 { packet[2] = 2 }
         if only_canonical(packet, .Viewer) { accepted += 1 }
         if only_canonical(packet, .Host) { accepted += 1 }
     }

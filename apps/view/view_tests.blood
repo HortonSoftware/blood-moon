@@ -51,7 +51,7 @@ priv fn play(mut f: Far, arrived: Vec<bloodmoon.sim.Parcel>, now: u64) -> Vec<Ve
                 f.tale.base = 0
                 f.tale.next_us = now
                 let _ = f.host.stream(bloodmoon.wire.StreamConfig {
-                    config: f.tale.streams, codec: f.tale.codec, size: bloodmoon.picture.Size { width: 64, height: 64 }, rate: 60,
+                    config: f.tale.streams, codec: f.tale.codec, size: bloodmoon.picture.Size { width: 64, height: 64 }, screen: bloodmoon.picture.Size { width: 64, height: 64 }, rate: 60,
                     color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
                 })
             }

@@ -43,6 +43,8 @@ priv struct Seat {
     last_us: u64 = 0,
     freeze_us: u64 = 0,
     wrong: u64 = 0,
+    /// What the host said that it uses.
+    uses: Vec<bloodmoon.wire.PictureUse>,
     log: Vec<ViewerEvent>,
 }
 
@@ -67,7 +69,16 @@ priv struct World {
     log: Vec<HostEvent>,
     /// Every packet the host sent: when, and how long.
     sent: Vec<(u64, u64)>,
+    /// Every viewer says that it knows version 1 only, so the host treats it so, and the viewer meets a host that talks like an old one.
+    old: bool = false,
     steps: u64,
+}
+
+/// In a world of old programs: makes a `Hello` say so, and checks that nothing newer goes out.
+priv fn as_old(old: bool, mut packet: Vec<u8>) {
+    if !old { return }
+    if packet[3] == 1 { packet[bloodmoon.wire.HEADER_LEN + 1] = 1 }
+    assert packet[2] == 1
 }
 
 priv fn codecs() -> bloodmoon.wire.CodecSet { bloodmoon.wire.CodecSet.new().with(.Hevc420) }
@@ -77,6 +88,7 @@ priv fn stream_of(config: u16) -> bloodmoon.wire.StreamConfig {
         config,
         codec: .Hevc420,
         size: big(),
+        screen: big(),
         rate: 60,
         color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
     }
@@ -114,6 +126,7 @@ priv fn sit(mut w: World, device: str, shape: bloodmoon.sim.LinkShape, seed: u64
         decoded: [],
         streams: [],
         delays: [],
+        uses: [],
         log: [],
         last_us: w.now,
     })
@@ -169,13 +182,14 @@ priv fn host_event(mut w: World, e: HostEvent) {
             w.host.answer(caller, answer, w.now + AHEAD_US)
         }
         .Start(wanted) => {
-            assert wanted.bits_per_second == 40_000_000
+            if w.seats.all({ s => s.viewer.settings.picture == bloodmoon.wire.PictureWish {} }) { assert wanted.bits_per_second == 40_000_000 }
+            w.screen.bits = wanted.bits_per_second.to_u64()
             w.screen.on = true
             w.screen.held = false
             w.screen.config += 1
             w.screen.base = 0
             w.screen.due_us = w.now
-            assert w.host.stream(stream_of(w.screen.config))
+            assert w.host.stream(bloodmoon.wire.StreamConfig { size: big().fit(wanted.lines, wanted.largest), ..stream_of(w.screen.config) })
             // A screen at rest still gives its first picture.
             if w.screen.rests { give_frame(mut w) }
         }
@@ -209,6 +223,7 @@ priv fn host_event(mut w: World, e: HostEvent) {
 priv fn viewer_event(mut s: Seat, e: ViewerEvent, now: u64) {
     match e {
         .Stream(c) => s.streams.push(c.config)
+        .Picture(use) => s.uses.push(use)
         .Frame(f) => {
             let known = f.base == 0 || s.decoded.contains(f.base)
             let rising = s.decoded.is_empty() || s.decoded[s.decoded.len() - 1] < f.frame
@@ -238,6 +253,7 @@ priv fn turn(mut w: World) {
             let busy = false
             while w.host.next_packet(w.now + AHEAD_US, mut packet) is .Some(to) {
                 busy = true
+                as_old(w.old, mut packet)
                 w.sent.push((w.now, packet.len()))
                 for i in 0..w.seats.len() { if w.seats[i].address == to { w.seats[i].down.send(w.now, packet) } }
             }
@@ -252,7 +268,7 @@ priv fn turn(mut w: World) {
         while w.seats[i].down.receive(w.now) is .Some(p) { w.seats[i].viewer.receive(p, now) }
         loop {
             let busy = false
-            while w.seats[i].viewer.next_packet(now, mut packet) { busy = true; w.seats[i].up.send(w.now, packet) }
+            while w.seats[i].viewer.next_packet(now, mut packet) { busy = true; as_old(w.old, mut packet); w.seats[i].up.send(w.now, packet) }
             while w.seats[i].viewer.next_event() is .Some(e) { busy = true; viewer_event(mut w.seats[i], e, w.now) }
             if !busy { break }
         }

@@ -9,8 +9,8 @@ One app that shows and controls your own computers from each other, written in [
 - Compiler and tools: [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md)
 - The website: [website](website), a workspace of its own. The app draws with its `moon` and `press`
 
-State: the app lists the computers and opens the AI PC's screen on the MacBook, so far only in a window that is never shown.
-Nobody has seen it, and no key has been pressed on Windows yet: that is built, and off. What is done and what isn't: [PLAN.md](PLAN.md).
+State: the app lists the computers, opens the AI PC's screen on the MacBook, and its keyboard and mouse work there. Its owner has used it.
+What is done and what isn't: [PLAN.md](PLAN.md). Licence: [MIT](LICENSE), and [third-party notices](THIRD-PARTY-NOTICES.md).
 
 ## Settings
 
@@ -67,6 +67,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/product` | `bloodmoon.product` | The name, and everything made from it | done |
 | `pkg/picture` | `bloodmoon.picture` | `Picture`: a picture on the graphics card | done |
 | `pkg/wire` | `bloodmoon.wire` | Every message and its parser | done |
+| `pkg/choice` | `bloodmoon.choice` | Low, Medium, High, and each number of the picture | done, not in the app yet |
 | `pkg/seams` | `bloodmoon.seams` | The interfaces between the parts | done |
 | `pkg/sim` | `bloodmoon.sim` | Simulated clock, network, screen and window | done |
 | `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |

@@ -30,6 +30,8 @@ priv struct Stage {
     works: Option<Works> = .None,
     decoder: Option<bloodmoon.win.decode.Decoder> = .None,
     config: u16 = 0,
+    /// The host's screen in its own pixels, which pointers are measured in.
+    screen: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 1, height: 1 },
     held: Option<Held> = .None,
     waiting: Option<Waiting> = .None,
     place: Option<bloodmoon.wire.PointerPlace> = .None,
@@ -134,6 +136,7 @@ priv fn fault_of_open(mut s: Stage, stream: bloodmoon.wire.StreamConfig) -> Opti
     needs { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     stop_stream(mut s)
     s.config = stream.config
+    s.screen = stream.screen
     try {
         if s.window is .None { s.window = .Some(Window.open(s.title, stream.size, s.visible)?) }
         if s.works is .None {
@@ -218,7 +221,7 @@ priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
             s.works = .Some(w)
             return .None
         }
-        let result: Result<Presented, i32> = try { Result.Ok(draw(mut w, room, held, s.place)?) } catch { bloodmoon.win.decode.WinError { code, .. } => .Err(code) }
+        let result: Result<Presented, i32> = try { Result.Ok(draw(mut w, room, held, s.place, s.screen)?) } catch { bloodmoon.win.decode.WinError { code, .. } => .Err(code) }
         s.works = .Some(w)
         match result {
             .Ok(p) => { done = p }
@@ -236,13 +239,18 @@ priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
     s.waiting = .None
     .None
 }
-priv fn draw(mut w: Works, room: bloodmoon.picture.Size, held: Held, place: Option<bloodmoon.wire.PointerPlace>) -> Presented
+priv fn draw(mut w: Works, room: bloodmoon.picture.Size, held: Held, place: Option<bloodmoon.wire.PointerPlace>, screen: bloodmoon.picture.Size) -> Presented
     needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     w.chain.resize(w.card, room)?
     let pointer: Option<Placed> = .None
     if place is .Some(at) {
         for p in w.pointers {
-            if p.shape == at.shape && at.shape != 0 { pointer = .Some(Placed { image: p, x: at.x, y: at.y }) }
+            if p.shape == at.shape && at.shape != 0 { 
+                pointer = .Some(Placed {
+                    image: p, x: at.x, y: at.y,
+                    wide: held.about.size.width.to_f32() / screen.width.to_f32(), high: held.about.size.height.to_f32() / screen.height.to_f32(),
+                })
+            }
         }
     }
     w.painter.draw(w.card, w.chain.target(), fit(held.about.size, room), held.handle, held.about, pointer)?

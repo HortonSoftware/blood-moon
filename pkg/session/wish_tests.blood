@@ -1,0 +1,167 @@
+/// What becomes of a viewer's wishes for the picture, and how old and new programs get on.
+namespace bloodmoon.session
+
+priv const LOW: bloodmoon.wire.PictureWish = bloodmoon.wire.PictureWish { codec: .Some(.Hevc420), bits_per_second: 8_000_000, rate: 60, lines: 1080 }
+priv const HIGH: bloodmoon.wire.PictureWish = bloodmoon.wire.PictureWish { codec: .Some(.Hevc444), bits_per_second: 60_000_000, rate: 60 }
+
+priv fn starts(w: World) -> Vec<bloodmoon.seams.Wanted> {
+    let all: Vec<bloodmoon.seams.Wanted> = []
+    for e in w.log { if e is .Start(s) { all.push(s) } }
+    all
+}
+priv fn last_use(w: World) -> bloodmoon.wire.PictureUse { w.seats[0].uses[w.seats[0].uses.len() - 1] }
+
+/// One viewer with a wish, connected.
+priv fn wishing(shape: bloodmoon.sim.LinkShape, wish: bloodmoon.wire.PictureWish, seed: u64) -> World {
+    let w = world(seed)
+    let _ = sit(mut w, "mac", shape, seed)
+    w.seats[0].viewer = Viewer.new(ViewerSettings { codecs: codecs().with(.Hevc444), largest: big(), picture: wish }, seed + 50, w.now)
+    run(mut w, 1_500_000)
+    assert w.seats[0].viewer.stage() == .Connected && !w.seats[0].decoded.is_empty()
+    w
+}
+
+test "the first picture is already the one wished for" (seed: u64) {
+    let w = wishing(GOOD, LOW, seed)
+    let all = starts(w)
+    assert all.len() == 1
+    assert all[0].lines == 1080 && all[0].rate == 60 && all[0].bits_per_second == 8_000_000 && all[0].codec == .Some(.Hevc420)
+    assert w.seats[0].uses == [bloodmoon.wire.PictureUse {
+        wish: 1, codec: .Hevc420, size: bloodmoon.picture.Size { width: 1920, height: 1080 }, rate: 60, bits_per_second: 8_000_000,
+    }]
+    // It costs one more way there and back, not the host's patience.
+    let s = w.seats[0]
+    assert s.decoded.len() > 85 && s.wrong == 0
+}
+
+test "wishes change the picture while it runs, also over a bad network" (seed: u64) {
+    let w = wishing(BAD, LOW, seed)
+    // Only the bitrate: the same stream goes on.
+    w.seats[0].viewer.set_picture(bloodmoon.wire.PictureWish { bits_per_second: 20_000_000, ..LOW })
+    run(mut w, 1_000_000)
+    assert starts(w).len() == 1 && w.screen.bits <= 20_000_000 && w.screen.bits > 8_000_000
+    assert last_use(w).bits_per_second == 20_000_000 && last_use(w).wish == 2
+    // Another size and codec: a new stream, which begins with a complete picture.
+    w.seats[0].viewer.set_picture(HIGH)
+    run(mut w, 1_500_000)
+    assert starts(w).len() == 2 && starts(w)[1].codec == .Some(.Hevc444) && starts(w)[1].lines == 0
+    assert w.seats[0].streams == [1u16, 2]
+    // The screen of this world makes 4:2:0 only, and the answer says so.
+    assert last_use(w) == bloodmoon.wire.PictureUse { wish: 3, codec: .Hevc420, size: big(), rate: 60, bits_per_second: 60_000_000 }
+    // The same wish again is none.
+    let said = w.seats[0].uses.len()
+    w.seats[0].viewer.set_picture(HIGH)
+    run(mut w, 500_000)
+    assert w.seats[0].uses.len() == said
+    let s = w.seats[0]
+    assert s.wrong == 0 && s.log.len() == 1 && s.freeze_us < 700_000
+    assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 6
+}
+
+test "a hundred wishes in a moment start the picture over a few times at most, and the last one wins" {
+    let w = wishing(GOOD, LOW, 5)
+    for i in 0..100u64 {
+        w.seats[0].viewer.set_picture(bloodmoon.wire.PictureWish { lines: (500 + i * 5).to_u16(), ..LOW })
+        run(mut w, 5000)
+    }
+    run(mut w, 1_000_000)
+    assert starts(w).len() <= 5
+    assert starts(w)[starts(w).len() - 1].lines == 995 && last_use(w).wish == 101
+    assert w.seats[0].wrong == 0
+}
+
+test "the host keeps to its own limit, and what the wire can't carry is limited here" {
+    let w = world(6)
+    w.host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000, most_bits_per_second: 30_000_000 }, 7)
+    let _ = sit(mut w, "mac", GOOD, 6)
+    let wild = bloodmoon.wire.PictureWish { number: 9, bits_per_second: std.u32.MAX, rate: 5000, lines: 1 }
+    w.seats[0].viewer = Viewer.new(ViewerSettings { codecs: codecs(), largest: big(), picture: wild }, 60, w.now)
+    run(mut w, 1_000_000)
+    assert last_use(w).bits_per_second == 30_000_000 && last_use(w).wish == 1
+    assert starts(w)[0].rate == bloodmoon.wire.MAX_WISH_RATE && starts(w)[0].lines == bloodmoon.wire.MIN_WISH_LINES
+    // Without a wish the host's usual rate counts.
+    w.seats[0].viewer.set_picture(bloodmoon.wire.PictureWish {})
+    run(mut w, 1_000_000)
+    assert last_use(w).bits_per_second == 40_000_000 && last_use(w).size == big()
+    assert w.host.numbers().bad_packets == 0
+}
+
+test "a higher limit doesn't push a rate that the connection had lowered" {
+    let r = rate_new(40_000_000)
+    assert rate_most(mut r, 80_000_000) && r.now == 80_000_000
+    r.now = 12_000_000
+    assert !rate_most(mut r, 120_000_000) && r.now == 12_000_000 && r.most == 120_000_000
+    assert rate_most(mut r, 8_000_000) && r.now == 8_000_000
+}
+
+test "a wish outlives a break and another session" (seed: u64) {
+    let w = wishing(GOOD, LOW, seed)
+    set_net(mut w, 0, DEAD)
+    run(mut w, 3_000_000)
+    assert w.seats[0].viewer.stage() == .Reconnecting
+    // Chosen while the connection is away.
+    let medium = bloodmoon.wire.PictureWish { bits_per_second: 20_000_000, lines: 1440, ..LOW }
+    w.seats[0].viewer.set_picture(medium)
+    set_net(mut w, 0, GOOD)
+    run(mut w, 2_500_000)
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+    assert last_use(w).bits_per_second == 20_000_000 && last_use(w).size.height == 1440
+    // Another host program: it knows nothing, and is told.
+    w.host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, seed + 999)
+    w.screen.on = false
+    let before = starts(w).len()
+    run(mut w, 5_000_000)
+    assert count_viewer(w.seats[0], .Connected { resumed: false }) == 2
+    let all = starts(w)
+    assert all.len() == before + 1 && all[before].lines == 1440 && all[before].bits_per_second == 20_000_000
+    assert last_use(w).wish == 1 && w.seats[0].viewer.stage() == .Connected
+}
+
+/// `World.old` checks every packet, both ways.
+test "with an older program on the other side everything but wishes works" (seed: u64) {
+    let w = world(seed)
+    w.old = true
+    let _ = sit(mut w, "mac", BAD, seed)
+    w.seats[0].viewer = Viewer.new(ViewerSettings { codecs: codecs(), largest: big(), picture: LOW }, seed + 50, w.now)
+    run(mut w, 2_000_000)
+    let s = w.seats[0]
+    assert s.log == [ViewerEvent.Connected { resumed: false }, .PictureFixed] && s.uses.is_empty()
+    assert starts(w).len() == 1 && starts(w)[0].bits_per_second == 40_000_000 && starts(w)[0].lines == 0
+    w.seats[0].viewer.set_picture(HIGH)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 500_000)
+    assert !w.held.is_empty() && starts(w).len() == 1
+    set_net(mut w, 0, DEAD)
+    run(mut w, 3_000_000)
+    set_net(mut w, 0, GOOD)
+    run(mut w, 2_000_000)
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+    assert w.held.is_empty() && w.seats[0].wrong == 0 && w.seats[0].last_us + 100_000 > w.now
+    // It can also be told goodbye.
+    w.host.close(w.now + AHEAD_US)
+    run(mut w, 1_000_000)
+    assert count_viewer(w.seats[0], .Ended(.Stopping)) == 1
+    assert w.host.numbers().bad_packets == 0 && w.seats[0].viewer.numbers().bad_packets == 0
+}
+
+test "a viewer that never says its wishes gets the usual picture, and another version in a session is refused" {
+    let h = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 8)
+    let hello = bloodmoon.wire.Hello {
+        oldest_version: 1, newest_version: 2, nonce: 5, resume: 0, codecs: codecs(), largest: big(), view_only: false,
+    }
+    let packet: Vec<u8> = []
+    bloodmoon.wire.write(mut packet, .Viewer, bloodmoon.wire.Packet { session: 0, number: 1, message: .Hello(hello) })?
+    h.receive(address(0), packet, 1_000_000)
+    h.answer(address(0), .Allowed { device: "mac" }, 1_000_000)
+    let began: u64 = 0
+    let now: u64 = 1_000_000
+    while now < 2_000_000 {
+        while h.next_packet(now, mut packet) is .Some(_) { () }
+        while h.next_event() is .Some(e) { if e is .Start(s) { assert began == 0 && s.lines == 0 && s.codec is .None && s.bits_per_second == 40_000_000; began = now } }
+        now = std.num.max(h.wake_at(), now + 1)
+    }
+    assert began == 1_000_000 + WISH_WAIT_US
+    bloodmoon.wire.write(mut packet, .Viewer, bloodmoon.wire.Packet { version: 1, session: h.guest.session, number: 9, message: .Ping(bloodmoon.wire.Ping { sent_us: 1 }) })?
+    h.receive(address(0), packet, now)
+    assert h.numbers().last_bad == .Some(.Version { got: 1 })
+}

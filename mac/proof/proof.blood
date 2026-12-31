@@ -50,7 +50,7 @@ priv fn load() -> Play needs { std.sys.Env, std.sys.Fs } fails { Bad } {
     let frames = bloodmoon.mac.decode.clip_frames(bytes, codec == .H264) catch { _ => fail .Clip }
     // Any size will do to decode the first picture, and that one says how large the clip is.
     let one = bloodmoon.picture.Size { width: 1, height: 1 }
-    Play { frames, stream: bloodmoon.wire.StreamConfig { config: 1, codec, size: one, rate: 60, color } }
+    Play { frames, stream: bloodmoon.wire.StreamConfig { config: 1, codec, size: one, screen: one, rate: 60, color } }
 }
 
 /// The frame `n` of the clip played over and over.

@@ -1,6 +1,6 @@
 /// Starting a session, and measuring the way there and back.
 ///
-/// The bytes of `Hello` and `Refused` never change, whatever the version, and their header always says version 1. So two
+/// The bytes of `Hello`, `Refused` and `Welcome` never change, whatever the version, and their header always says version 1. So two
 /// computers with different versions can still tell each other so.
 namespace bloodmoon.wire
 

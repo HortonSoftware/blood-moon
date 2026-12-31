@@ -14,7 +14,7 @@ priv extern service Peek {
 
 priv fn stream(codec: bloodmoon.wire.Codec, width: u32, height: u32) -> bloodmoon.wire.StreamConfig {
     bloodmoon.wire.StreamConfig {
-        config: 1, codec, size: bloodmoon.picture.Size { width, height }, rate: 60,
+        config: 1, codec, size: bloodmoon.picture.Size { width, height }, screen: bloodmoon.picture.Size { width, height }, rate: 60,
         color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Bt709 },
     }
 }

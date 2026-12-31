@@ -177,7 +177,7 @@ priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
     match news {
         // The Moon stays until there is a picture, so nobody looks at a black window.
         .Connected { .. } => { s.welcome = true; if s.stage is .Live { .. } { s.stage = .Live { lost: false } }; .None }
-        .Stream(_) => .None
+        .Stream(_) | .Picture(_) | .PictureFixed => .None
         .Lost => { if s.stage is .Live { .. } { s.stage = .Live { lost: true } }; .None }
         .Status(now) => { s.status = now; .None }
         .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoPicture))

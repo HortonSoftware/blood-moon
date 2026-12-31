@@ -135,7 +135,10 @@ pub fn serve_with(mut h: bloodmoon.session.Host, nap_us: u64)
                     bloodmoon.seams.HostSource.stop()
                 }
                 .BuildOn(good) => if running { bloodmoon.seams.HostSource.build_on(good) }
-                .Bitrate(bits) => if running { bloodmoon.seams.HostSource.set_bitrate(bits) }
+                .Bitrate(bits) => {
+                    if wanted is .Some(w) { wanted = .Some(bloodmoon.seams.Wanted { bits_per_second: bits, ..w }) }
+                    if running { bloodmoon.seams.HostSource.set_bitrate(bits) }
+                }
                 .Hold(on) => if running { bloodmoon.seams.HostSource.hold(on) }
                 .Input(e) => bloodmoon.seams.HostInput.apply(e)
                 .Motion(m) => bloodmoon.seams.HostInput.motion(m)

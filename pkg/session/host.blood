@@ -5,9 +5,17 @@ namespace bloodmoon.session
 pub struct HostSettings {
     /// What this host can make.
     pub codecs: bloodmoon.wire.CodecSet,
-    /// The encoder's bitrate at the start, and the most it gets. When the connection carries less, it goes down.
+    /// The most that the encoder gets for a viewer that has no wish about it, and what it begins with. When the connection carries
+    /// less, it goes down.
     pub bits_per_second: u32,
+    /// The most that a viewer can wish for.
+    pub most_bits_per_second: u32 = bloodmoon.wire.MAX_WISH_BITS,
 }
+
+/// A new viewer that knows how sends its wishes at once. The picture waits this long for them, so that it doesn't start twice.
+priv const WISH_WAIT_US: u64 = 500_000
+/// The least time between two wishes that are carried out. Of those that come sooner the last one counts.
+priv const WISH_GAP_US: u64 = 250_000
 
 /// Packets may leave at this many percent of the encoder's bitrate, so that a large frame doesn't hold up the next ones and
 /// repeated parts have room.
@@ -39,7 +47,7 @@ pub enum HostEvent {
     Stop,
     /// Call `HostSource.build_on`.
     BuildOn(u32),
-    /// Call `HostSource.set_bitrate`. After `Start` it is the rate in `Wanted` again.
+    /// Call `HostSource.set_bitrate`. When the source has to be started again without a new `Start`, use this rate for it too.
     Bitrate(u32),
     /// Call `HostSource.hold`. After `Start` it isn't held.
     Hold(bool),
@@ -105,6 +113,18 @@ priv struct Guest {
     sure_us: u64 = 0,
     recheck_us: u64 = 0,
     view_only: bool = false,
+    /// What it can take, from its last `Hello`.
+    codecs: bloodmoon.wire.CodecSet = bloodmoon.wire.CodecSet.new(),
+    largest: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 1, height: 1 },
+    /// The wish that is carried out, the one that waits, and when the next one may be.
+    wish: bloodmoon.wire.PictureWish = bloodmoon.wire.PictureWish {},
+    wish_next: Option<bloodmoon.wire.PictureWish> = .None,
+    wish_due_us: u64 = 0,
+    /// The picture starts without a wish at this time. 0 when it has started.
+    start_by_us: u64 = 0,
+    /// The app hasn't taken the last `Start` yet, so a stream that comes now is still the old one.
+    starting: bool = false,
+    stream: Option<bloodmoon.wire.StreamConfig> = .None,
     timing: Timing,
     control: Outbox<bloodmoon.wire.Control>,
     control_in: Inbox = Inbox {},
@@ -126,6 +146,7 @@ priv struct Leaving {
     session: u64,
     device: str,
     to: std.sys.SocketAddr,
+    version: u8,
     number: u64,
     why: bloodmoon.wire.ByeWhy,
     control: Outbox<bloodmoon.wire.Control>,
@@ -177,7 +198,7 @@ priv fn guest_new(to: std.sys.SocketAddr) -> Guest {
 pub fn Host.new(settings: HostSettings, seed: u64) -> Host {
     let rate = std.num.max(settings.bits_per_second.to_u64(), 100_000)
     Host {
-        settings: HostSettings { codecs: settings.codecs, bits_per_second: rate.to_u32() },
+        settings: HostSettings { bits_per_second: rate.to_u32(), ..settings },
         random: seed,
         events: std.VecDeque.new(),
         knocks: [],
@@ -224,7 +245,11 @@ pub fn Host.numbers(h: Host) -> HostNumbers {
 pub fn Host.last_out(h: Host) -> (u32, u64) { h.picture.out }
 
 /// The next thing for the app to do, or `.None`.
-pub fn Host.next_event(mut h: Host) -> Option<HostEvent> { h.events.pop_front() }
+pub fn Host.next_event(mut h: Host) -> Option<HostEvent> {
+    let next = h.events.pop_front()
+    if next is .Some(e) && e is .Start(_) { h.guest.starting = false }
+    next
+}
 
 priv fn let_go(mut h: Host) {
     h.guest.scroll_base = h.guest.scrolled
@@ -271,6 +296,7 @@ pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, packet: [u8], now_us:
     if p.number > MAX_NUMBER { h.bad += 1; return }
     if p.message is .Hello(m) { knock(mut h, Knock { from, hello: m, number: p.number, at_us: now_us }); return }
     if h.guest.state == .Here && p.session == h.guest.session && from == h.guest.to {
+        if p.version != h.guest.version { h.bad += 1; h.last_bad = .Some(.Version { got: p.version }); return }
         if p.number > h.guest.floor { from_guest(mut h, p, now_us) }
         return
     }
@@ -399,9 +425,10 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
     h.guest.resumed = resumed
     h.guest.welcome = true
     h.guest.followed = true
+    h.guest.codecs = k.hello.codecs
+    h.guest.largest = k.hello.largest
     pout_restart(mut h.picture)
-    rate_restart(mut h.rate)
-    h.held = false
+    h.rate = rate_new(most_bits(h))
     h.pace.bits_per_second = h.rate.now * PACE_PERCENT / 100
     if h.place is .Some(p) { newest_set(mut h.guest.pointer, p, now_us) }
     if !resumed {
@@ -409,10 +436,63 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
         if h.status != .Showing { out_push(mut h.guest.control, .Status(h.status)) }
     }
     h.events.push_back(.Joined { device: h.guest.device.clone(), resumed })
+    // One that comes back has said its wishes before.
+    if !resumed && h.guest.version >= 2 { h.guest.start_by_us = now_us + WISH_WAIT_US } else { start(mut h) }
+}
+
+/// The most bits a second for this viewer.
+priv fn most_bits(h: Host) -> u64 {
+    let wish = h.guest.wish.bits_per_second
+    if wish == 0 { h.settings.bits_per_second.to_u64() } else { std.num.max(std.num.min(wish, h.settings.most_bits_per_second), 100_000).to_u64() }
+}
+
+/// Starts the source, or starts it over, with what the viewer wishes for.
+priv fn start(mut h: Host) {
+    pout_restart(mut h.picture)
+    h.held = false
+    h.guest.start_by_us = 0
+    h.guest.starting = true
+    h.guest.stream = .None
     h.events.push_back(.Start(bloodmoon.seams.Wanted {
-        codecs: k.hello.codecs,
-        largest: k.hello.largest,
-        bits_per_second: h.settings.bits_per_second,
+        codecs: h.guest.codecs,
+        largest: h.guest.largest,
+        bits_per_second: h.rate.now.to_u32(),
+        codec: h.guest.wish.codec,
+        rate: h.guest.wish.rate,
+        lines: h.guest.wish.lines,
+    }))
+}
+
+/// Carries out the newest wish when it is time to.
+priv fn wish_turn(mut h: Host, now_us: u64) {
+    if h.guest.state != .Here { return }
+    let first = h.guest.start_by_us != 0
+    let .Some(w) = h.guest.wish_next else {
+        if first && now_us >= h.guest.start_by_us { start(mut h) }
+        return
+    }
+    if !first && now_us < h.guest.wish_due_us { return }
+    let old = h.guest.wish
+    h.guest.wish = w
+    h.guest.wish_next = .None
+    h.guest.wish_due_us = now_us + WISH_GAP_US
+    let changed = rate_most(mut h.rate, most_bits(h))
+    if first || w.codec != old.codec || w.rate != old.rate || w.lines != old.lines {
+        h.lowest = std.num.min(h.lowest, h.rate.now)
+        h.pace.bits_per_second = h.rate.now * PACE_PERCENT / 100
+        start(mut h)
+        return
+    }
+    if changed { set_rate(mut h, h.rate.now) }
+    say_use(mut h)
+}
+
+/// Tells the viewer what is really used, as soon as that is known.
+priv fn say_use(mut h: Host) {
+    if h.guest.version < 2 { return }
+    let .Some(c) = h.guest.stream else { return }
+    out_push(mut h.guest.control, .Use(bloodmoon.wire.PictureUse {
+        wish: h.guest.wish.number, codec: c.codec, size: c.size, rate: c.rate, bits_per_second: h.rate.most.to_u32(),
     }))
 }
 
@@ -425,12 +505,13 @@ priv fn dismiss(mut h: Host, why: bloodmoon.wire.ByeWhy, now_us: u64) {
     }
     h.events.push_back(.Left { device: h.guest.device.clone(), why })
     let g = std.mem.replace(mut h.guest, guest_new(std.sys.SocketAddr.localhost(0)))
-    let Guest { session, device, to, number, control, control_in, .. } = move g
+    let Guest { session, device, to, version, number, control, control_in, .. } = move g
     if h.leaving.len() >= 16 { h.leaving.drop_front(1) }
     h.leaving.push(Leaving {
         session,
         device: move device,
         to,
+        version,
         number,
         why,
         control: move control,
@@ -532,16 +613,20 @@ priv fn guest_control(mut h: Host, b: bloodmoon.wire.ControlBatch, now_us: u64) 
                 h.guest.view_only = on
             }
             .Bye(_) => { dismiss(mut h, .Closed, now_us); return }
-            .Stream(_) | .Status(_) => ()
+            .Wish(w) => h.guest.wish_next = .Some(w)
+            .Stream(_) | .Status(_) | .Use(_) => ()
         }
     }
+    wish_turn(mut h, now_us)
 }
 
 /// The source says what the picture will be. False when that can't be sent.
 pub fn Host.stream(mut h: Host, config: bloodmoon.wire.StreamConfig) -> bool {
-    if h.guest.state != .Here { return true }
-    if !can_send(.Host, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Stream(config)] })) { return false }
+    if h.guest.state != .Here || h.guest.starting { return true }
+    if !can_send(.Host, h.guest.version, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Stream(config)] })) { return false }
     out_push(mut h.guest.control, .Stream(config))
+    h.guest.stream = .Some(config)
+    say_use(mut h)
     true
 }
 
@@ -561,7 +646,7 @@ pub fn Host.frame(mut h: Host, move frame: bloodmoon.wire.Frame, now_us: u64) {
 
 /// Where the host's pointer is.
 pub fn Host.pointer(mut h: Host, place: bloodmoon.wire.PointerPlace, now_us: u64) {
-    if !can_send(.Host, .Pointer(place)) || h.place == .Some(place) { return }
+    if !can_send(.Host, bloodmoon.wire.VERSION, .Pointer(place)) || h.place == .Some(place) { return }
     h.place = .Some(place)
     if h.guest.state == .Here { newest_set(mut h.guest.pointer, place, now_us) }
 }
@@ -579,7 +664,7 @@ pub fn Host.status(mut h: Host, now: bloodmoon.wire.HostStatus) {
 /// Puts `message` for the viewer into `out`, and gives the address to send it to.
 priv fn send_guest(mut h: Host, mut out: Vec<u8>, move message: bloodmoon.wire.Message) -> Option<std.sys.SocketAddr> {
     h.guest.number += 1
-    let sent = try bloodmoon.wire.write(mut out, .Host, bloodmoon.wire.Packet { session: h.guest.session, number: h.guest.number, message })
+    let sent = try bloodmoon.wire.write(mut out, .Host, bloodmoon.wire.Packet { version: h.guest.version, session: h.guest.session, number: h.guest.number, message })
     if sent is .Err(_) { return .None }
     .Some(h.guest.to)
 }
@@ -588,6 +673,7 @@ priv fn send_guest(mut h: Host, mut out: Vec<u8>, move message: bloodmoon.wire.M
 pub fn Host.next_packet(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys.SocketAddr> {
     out.clear()
     watch_guest(mut h, now_us)
+    wish_turn(mut h, now_us)
     if h.refusals.try_pop() is .Some(r) {
         h.refused += 1
         let packet = bloodmoon.wire.Packet { session: 0, number: h.refused, message: .Refused(r.1) }
@@ -625,7 +711,7 @@ priv fn last_words(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys
         }
         let .Some(m) = move message else { continue }
         h.leaving[i].number += 1
-        let packet = bloodmoon.wire.Packet { session: h.leaving[i].session, number: h.leaving[i].number, message: move m }
+        let packet = bloodmoon.wire.Packet { version: h.leaving[i].version, session: h.leaving[i].session, number: h.leaving[i].number, message: move m }
         if (try bloodmoon.wire.write(mut out, .Host, packet)) is .Ok(_) { return .Some(h.leaving[i].to) }
     }
     .None
@@ -668,16 +754,17 @@ priv fn picture(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys.So
     if now_us < pace_wake(h.pace) { return .None }
     let packet_number = h.guest.number + 1
     let session = h.guest.session
+    let version = h.guest.version
     if sout_next(h.shapes) is .Some(s) {
         h.shapes[s.0].waits[s.1] = false
         h.shapes[s.0].sent_us[s.1] = now_us
         let .Ok(part) = try h.shapes[s.0].image.part(s.1) else { return .None }
-        let sent = try bloodmoon.wire.write(mut out, .Host, bloodmoon.wire.Packet { session, number: packet_number, message: .Shape(part) })
+        let sent = try bloodmoon.wire.write(mut out, .Host, bloodmoon.wire.Packet { version, session, number: packet_number, message: .Shape(part) })
         if sent is .Err(_) { return .None }
     } else {
         let .Some(f) = pout_next(mut h.picture, packet_number, now_us) else { return .None }
         let .Ok(part) = try h.picture.kept[f.0].frame.part(f.1) else { return .None }
-        let sent = try bloodmoon.wire.write(mut out, .Host, bloodmoon.wire.Packet { session, number: packet_number, message: .Video(part) })
+        let sent = try bloodmoon.wire.write(mut out, .Host, bloodmoon.wire.Packet { version, session, number: packet_number, message: .Video(part) })
         if sent is .Err(_) { return .None }
     }
     h.guest.number = packet_number
@@ -703,6 +790,7 @@ pub fn Host.wake_at(h: Host) -> u64 {
     at = std.num.min(at, out_wake(g.control))
     at = std.num.min(at, newest_wake(g.pointer))
     at = std.num.min(at, g.timing.due_us)
+    if g.start_by_us != 0 { at = std.num.min(at, if g.wish_next is .Some(_) { 0 } else { g.start_by_us }) } else if g.wish_next is .Some(_) { at = std.num.min(at, g.wish_due_us) }
     if !g.followed { at = std.num.min(at, g.video_us + PROBE_US) }
     if pout_waits(h.picture) || sout_next(h.shapes) is .Some(_) { at = std.num.min(at, pace_wake(h.pace)) }
     at

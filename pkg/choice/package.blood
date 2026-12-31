@@ -1,0 +1,6 @@
+/// What a person can choose about the picture: Low, Medium or High, or each number. No system calls.
+Package {
+    name: "bloodmoon.choice"
+    caps: []
+    deps: [Dep { name: "bloodmoon.wire" }]
+}
