@@ -29,3 +29,31 @@ test "packets cross this computer's loopback, and a wait ends on time" {
         }
     }
 }
+
+@target(os: "windows")
+test "no other program can listen at the same address" {
+    provide { std.sys.Host, std.Unsafe, Sock, remote.win.capture.Win } {
+        let here = std.sys.SocketAddr.localhost(24_872)
+        provide { WinNet(here, 0) } {
+            let .Some(address) = address_bytes(here) else { fail std.NotFound {} }
+            let other = Sock.socket(2, 2, 17, 0, 0, 0x81)
+            assert other != NO_SOCKET
+            defer shut(other)
+            // SO_REUSEADDR takes a port away from a program that didn't ask for it alone.
+            assert Sock.option(other, 0xffff, 4, [1u8, 0, 0, 0], 4) == 0
+            assert Sock.bind(other, address, ADDRESS_LEN) != 0
+        }
+    }
+}
+
+@target(os: "windows")
+test "a packet that can't be addressed is lost, and the socket goes on" {
+    provide { std.sys.Host, std.Unsafe, Sock, remote.win.capture.Win } {
+        let here = std.sys.SocketAddr.localhost(24_873)
+        provide { WinNet(here, 0) } {
+            // A sender can claim port 0. Windows then says the same as when our own address is gone.
+            assert (try remote.seams.PacketNet.send(std.sys.SocketAddr.localhost(0), [1])) is .Err(.NotNow)
+            remote.seams.PacketNet.send(here, [1])?
+        }
+    }
+}

@@ -85,6 +85,8 @@ pub layer WinNet(at: std.sys.SocketAddr, bell: u64): remote.seams.PacketNet
     defer shut(socket)
     fn send(to: std.sys.SocketAddr, packet: [u8]) fails { remote.seams.NetError } {
         let .Some(address) = address_bytes(to) else { fail .NotNow }
+        // Nobody listens at port 0. Windows would answer 10049, as if our own address were gone.
+        if to.port() == 0 { fail .NotNow }
         if Sock.send(socket, packet, packet.len().to_i32(), 0, address, ADDRESS_LEN) < 0 { fail error_of(Sock.last_error()) }
     }
     fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { remote.seams.NetError } {
