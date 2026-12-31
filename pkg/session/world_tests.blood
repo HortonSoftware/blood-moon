@@ -69,16 +69,18 @@ priv struct World {
     log: Vec<HostEvent>,
     /// Every packet the host sent: when, and how long.
     sent: Vec<(u64, u64)>,
-    /// Every viewer says that it knows version 1 only, so the host treats it so, and the viewer meets a host that talks like an old one.
-    old: bool = false,
+    /// Every viewer says that it knows this version at most, so the host treats it so, and the viewer meets a host that talks like an old one.
+    /// 1 is the release 0.1.0, 2 is 0.2.0, and 0 changes nothing.
+    old: u8 = 0,
     steps: u64,
 }
 
 /// In a world of old programs: makes a `Hello` say so, and checks that nothing newer goes out.
-priv fn as_old(old: bool, mut packet: Vec<u8>) {
-    if !old { return }
-    if packet[3] == 1 { packet[bloodmoon.wire.HEADER_LEN + 1] = 1 }
-    assert packet[2] == 1
+priv fn as_old(old: u8, mut packet: Vec<u8>) {
+    if old == 0 { return }
+    if packet[3] == 1 { packet[bloodmoon.wire.HEADER_LEN + 1] = old }
+    // Greetings always say 1.
+    assert packet[2] == old || (packet[2] == 1 && packet[3] <= 3)
 }
 
 priv fn codecs() -> bloodmoon.wire.CodecSet { bloodmoon.wire.CodecSet.new().with(.Hevc420) }

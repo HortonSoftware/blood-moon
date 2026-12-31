@@ -45,25 +45,62 @@ test "a click opens a computer, a break is told, and leaving ends it" {
     assert step(mut s, .Open { at: 9 }) is .None
     assert step(mut s, .Open { at: 0 }) is .Some(.Begin { session: 1, .. })
     assert s.stage == .Connecting
-    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false } })
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false, version: 3 } })
     assert s.stage == .Connecting
     let _ = hear(mut s, .Picture { session: 1 })
     assert s.is_live()
     let _ = hear(mut s, .News { session: 1, news: .Lost })
     assert s.stage == .Live { lost: true } && s.is_dim()
-    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true } })
-    assert s.is_live() && !s.is_dim()
-    let _ = hear(mut s, .News { session: 1, news: .Status(.Locked) })
-    assert s.is_dim()
-    // The lock screen is a picture that keys work on.
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true, version: 3 } })
+    // The picture from before the break isn't shown as if it were new.
+    assert s.is_live() && s.is_dim()
+    let _ = hear(mut s, .Picture { session: 1 })
+    assert !s.is_dim()
+    // The lock screen is a picture that keys work on, and nothing covers it.
     let _ = hear(mut s, .News { session: 1, news: .Status(.LockScreen) })
-    assert !s.is_dim() && s.has_hands()
+    assert !s.is_dim() && s.has_hands() && status_word(s) == ""
     let _ = hear(mut s, .News { session: 1, news: .Status(.Locked) })
+    assert s.is_dim() && status_word(s) == "Someone else is using it"
     assert step(mut s, .Leave) is .Some(.End)
     assert s.stage == .List && s.target is .None
     // What the old session still says changes nothing.
     assert hear(mut s, .News { session: 1, news: .Ended(.TakenOver) }) is .None
     assert s.stage == .List
+}
+
+test "after a time without a picture it stays dark until a new one is there" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false, version: 3 } })
+    let _ = hear(mut s, .Picture { session: 1 })
+    for before in [bloodmoon.wire.HostStatus.Starting, .Locked, .NoEncoder] {
+        for after in [bloodmoon.wire.HostStatus.LockScreen, .Showing] {
+            assert !s.is_dim()
+            let _ = hear(mut s, .News { session: 1, news: .Status(before) })
+            // A late word about a picture changes nothing.
+            let _ = hear(mut s, .Picture { session: 1 })
+            assert s.is_dim() && status_word(s) != ""
+            let _ = hear(mut s, .News { session: 1, news: .Status(after) })
+            assert s.is_dim() && status_word(s) == ""
+            let _ = hear(mut s, .Picture { session: 1 })
+        }
+    }
+    // Another computer begins without any of that.
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    let _ = step(mut s, .Leave)
+    let _ = step(mut s, .Open { at: 0 })
+    assert !s.old
+}
+
+test "a locked computer of 0.2.0 is called locked" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false, version: 2 } })
+    let _ = hear(mut s, .News { session: 1, news: .Status(.Locked) })
+    assert status_word(s) == "Locked"
+    // It did answer, so nothing is given up.
+    for _ in 0..PATIENCE * 2 { assert step(mut s, .Beat) is .None }
+    assert s.stage == .Connecting
 }
 
 test "a computer that says nothing gives up after a while, and a second try is a new session" {
@@ -76,7 +113,7 @@ test "a computer that says nothing gives up after a while, and a second try is a
     assert step(mut s, .Again) is .Some(.Begin { .. })
     assert s.session > first && s.stage == .Connecting && s.beats == 0
     // One that lets us in but shows nothing is another matter.
-    let _ = hear(mut s, .News { session: s.session, news: .Connected { resumed: false } })
+    let _ = hear(mut s, .News { session: s.session, news: .Connected { resumed: false, version: 3 } })
     for _ in 0..PATIENCE { let _ = step(mut s, .Beat) }
     assert s.stage == .Failed(.NoPicture)
 }
@@ -224,14 +261,14 @@ test "what the other computer really uses is said only where it is something els
     assert s.fixed
 }
 
-test "a lost computer is given up after half a minute, and one that comes back is not" {
+test "a lost computer is given up after five minutes, and one that comes back is not" {
     let s = some()
     let _ = step(mut s, .Open { at: 0 })
     let _ = hear(mut s, .Picture { session: 1 })
     for _ in 0..3u64 {
         let _ = hear(mut s, .News { session: 1, news: .Lost })
         for _ in 0..GONE - 1 { assert step(mut s, .Beat) is .None }
-        let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true } })
+        let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true, version: 3 } })
         assert s.is_live()
     }
     let _ = hear(mut s, .News { session: 1, news: .Lost })

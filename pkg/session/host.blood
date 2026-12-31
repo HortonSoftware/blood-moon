@@ -129,6 +129,8 @@ priv struct Guest {
     control: Outbox<bloodmoon.wire.Control>,
     control_in: Inbox = Inbox {},
     input_in: Inbox = Inbox {},
+    /// What the viewer said last about Caps Lock.
+    caps: Option<bool> = .None,
     /// The newest packet with a pointer place that was used.
     moved: u64 = 0,
     motion: Option<bloodmoon.wire.Motion> = .None,
@@ -594,6 +596,10 @@ priv fn input(mut h: Host, b: bloodmoon.wire.InputBatch, number: u64) {
     for i in skip..b.items.len() {
         match b.items[i] {
             .ReleaseAll => let_go(mut h)
+            .CapsLock(on) => {
+                h.guest.caps = .Some(on)
+                h.events.push_back(.Input(.CapsLock(on)))
+            }
             .Button { .. } => {
                 // A `Motion` from before the click may still be on its way.
                 h.guest.moved = std.num.max(h.guest.moved, number)
@@ -655,13 +661,19 @@ pub fn Host.pointer(mut h: Host, place: bloodmoon.wire.PointerPlace, now_us: u64
 /// A new pointer image. Hand it in before the first place that names it. False when it can't be sent.
 pub fn Host.shape(mut h: Host, move image: bloodmoon.wire.PointerImage) -> bool { sout_add(mut h.shapes, move image) }
 
-/// What the screen is doing.
+/// What the screen is doing. When a picture comes back, or the lock screen comes or goes, Caps Lock is said again: Windows keeps it for each
+/// person who is signed in, and a password must not depend on whose it was.
 pub fn Host.status(mut h: Host, now: bloodmoon.wire.HostStatus) {
     let before = h.status
     h.status = now
     if h.guest.state == .Nobody { return }
     let said = now.said_to(h.guest.version)
     if said != before.said_to(h.guest.version) { out_push(mut h.guest.control, .Status(said)) }
+    if before == now || !(now is .Showing | .LockScreen) || h.guest.state != .Here || h.guest.view_only { return }
+    let .Some(on) = h.guest.caps else { return }
+    // A new stream says `Showing` and at once `LockScreen`. Once is enough.
+    let said_now = match h.events.back() { .Some(last) => last == .Input(.CapsLock(on)), .None => false }
+    if !said_now { h.events.push_back(.Input(.CapsLock(on))) }
 }
 
 /// Puts `message` for the viewer into `out`, and gives the address to send it to.

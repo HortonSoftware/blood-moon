@@ -13,13 +13,13 @@ Package {
             "bloodmoon_mac_settings", "bloodmoon_mac_check", "type", "keyCode", "modifierFlags", "buttonNumber", "scrollingDeltaX", "scrollingDeltaY",
             "hasPreciseScrollingDeltas", "pressedMouseButtons", "stringWithUTF8String:", "eventWithCGEvent:",
             "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-            "CGEventCreateScrollWheelEvent2", "CGEventCreateMouseEvent", "CFRelease",
+            "CGEventCreateScrollWheelEvent2", "CGEventCreateMouseEvent", "CFRelease", "LMGetKbdType", "KBGetLayoutType",
             "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod", "class_addIvar", "sel_registerName", "object_setInstanceVariable",
             "object_getInstanceVariable", "sharedApplication", "setActivationPolicy:", "NSApplication", "send", "bloodmoon_mac_next_event",
             "nextEventMatchingMask:untilDate:inMode:dequeue:", "postEvent:atStart:", "NSWindow", "alloc",
             "initWithContentRect:styleMask:backing:defer:", "windowNumber", "NSDate", "dateWithTimeIntervalSinceNow:", "NSDefaultRunLoopMode",
             "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
         ]
-        macos: Link { frameworks: ["AppKit", "CoreGraphics", "CoreFoundation"] }
+        macos: Link { frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreFoundation"] }
     }
 }

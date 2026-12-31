@@ -19,7 +19,13 @@ pub extern service Events {
     @objc("hasPreciseScrollingDeltas") fn is_precise(e: Event) -> bool
     @objc("pressedMouseButtons") fn pressed(c: Event) -> u64
     @objc("modifierFlags") fn flags_now(c: Event) -> u64
+    /// The kind of keyboard that was used last, and its shape: `kKeyboardISO` for the European one.
+    fn keyboard() -> u8 = "LMGetKbdType"
+    fn shape(keyboard: i16) -> u32 = "KBGetLayoutType"
 }
+
+/// `kKeyboardISO`, which is "ISO ".
+priv const EUROPEAN: u32 = 0x4953_4F20
 
 /// An event, taken apart.
 @derive(Copy, Eq, Show)
@@ -39,7 +45,7 @@ pub fn see(event: u64) -> Seen needs { Events } {
     let e = Event { raw: event }
     let kind = Events.kind(e)
     match kind {
-        10 | 11 => .Key { code: Events.code(e), down: kind == 10, flags: Events.flags(e) }
+        10 | 11 => .Key { code: bloodmoon.keys.plain_code(Events.code(e), Events.shape(Events.keyboard().to_i16()) == EUROPEAN), down: kind == 10, flags: Events.flags(e) }
         12 => .Modifier { code: Events.code(e), flags: Events.flags(e) }
         1 | 2 => .Button { number: 0, down: kind == 1, flags: Events.flags(e) }
         3 | 4 => .Button { number: 1, down: kind == 3, flags: Events.flags(e) }

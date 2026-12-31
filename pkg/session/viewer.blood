@@ -126,6 +126,8 @@ pub struct Viewer {
     priv session: u64,
     /// What the host picked for this session.
     priv version: u8,
+    /// What the host said last about its screen. A new session begins with `Showing`.
+    priv status: bloodmoon.wire.HostStatus,
     /// Of the last wish that was sent.
     priv wishes: u32,
     priv number: u64,
@@ -163,6 +165,7 @@ pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
         events: std.VecDeque.new(),
         session: 0,
         version: bloodmoon.wire.VERSION,
+        status: .Showing,
         wishes: 0,
         number: 0,
         nonce,
@@ -188,6 +191,12 @@ pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
 }
 
 pub fn Viewer.stage(v: Viewer) -> ViewerStage { v.stage }
+
+/// The version that the host picked for this session.
+pub fn Viewer.version(v: Viewer) -> u8 { v.version }
+
+/// What the host's screen is doing, as far as it said.
+pub fn Viewer.status(v: Viewer) -> bloodmoon.wire.HostStatus { v.status }
 
 pub fn Viewer.numbers(v: Viewer) -> ViewerNumbers {
     ViewerNumbers {
@@ -411,6 +420,11 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, m: bloodmoon.wire.Welc
     }
     v.events.push_back(.Connected { resumed: same })
     if same { return }
+    // A host says it only when it isn't `Showing`, and what an earlier one said, perhaps before a restart, is over.
+    if v.status != .Showing {
+        v.status = .Showing
+        v.events.push_back(.Status(.Showing))
+    }
     v.wishes = 0
     // Always, even one for nothing: the host waits for it before it starts the picture.
     if v.version >= 2 { send_wish(mut v) } else { v.events.push_back(.PictureFixed) }
@@ -437,7 +451,7 @@ priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
                 if v.picture.streams.len() >= 16 { v.picture.streams.drop_front(1) }
                 v.picture.streams.push(s)
             }
-            .Status(s) => v.events.push_back(.Status(s))
+            .Status(s) => { v.status = s; v.events.push_back(.Status(s)) }
             .Bye(why) => end(mut v, why)
             // An answer to an older wish is out of date.
             .Use(u) => if u.wish == v.wishes { v.events.push_back(.Picture(u)) }

@@ -36,7 +36,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         match s.stage {
             .List => list(s, p, mut v)
             .Live { .. } => live(s, mut v)
-            .Connecting => moonlit(s, p, mut v, if s.status == .Showing { "" } else { status_word(s.status) }, "")
+            .Connecting => moonlit(s, p, mut v, status_word(s), "")
             .Failed(why) => moonlit(s, p, mut v, why_word(why), "Try again")
             .Taken => moonlit(s, p, mut v, "Open on another device", "Use here")
         }
@@ -58,8 +58,15 @@ priv fn why_word(why: Why) -> str {
     }
 }
 
-priv fn status_word(now: bloodmoon.wire.HostStatus) -> str {
-    match now { .Showing => "", .Locked | .LockScreen => "Locked", .Starting => "Starting", .NoEncoder => "No encoder" }
+/// Why there is no picture, or nothing. The lock screen needs no word: it is there to be seen.
+priv fn status_word(s: State) -> str {
+    match s.status {
+        .Showing | .LockScreen => ""
+        // Before version 3 a computer that was locked had no picture. Now it is one that somebody else uses.
+        .Locked => if s.version < 3 { "Locked" } else { "Someone else is using it" }
+        .Starting => "Starting"
+        .NoEncoder => "No encoder"
+    }
 }
 
 /// Black on red, for what needs attention.
@@ -211,7 +218,8 @@ priv fn live(s: State, mut v: ui.View<Msg>) {
             if s.is_dim() {
                 let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(GROUND, 0.85)) })
                 v.row("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
-                    stamp(mut v, if s.is_live() { status_word(s.status) } else { "Reconnecting" }, 1.0)
+                    let word = if s.is_live() { status_word(s) } else { "Reconnecting" }
+                    if word != "" { stamp(mut v, word, 1.0) }
                 }
             }
         }

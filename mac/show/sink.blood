@@ -20,7 +20,33 @@ priv const MAX_SHAPES: u64 = 512
 
 /// The newest decoded picture. It stays, so that a new pointer or window size can be drawn without a new frame.
 @derive(Copy)
-priv struct Held { buffer: u64, about: bloodmoon.picture.About, stamps: bloodmoon.picture.Stamps, told: bool }
+priv struct Held {
+    buffer: u64,
+    about: bloodmoon.picture.About,
+    stamps: bloodmoon.picture.Stamps,
+    told: bool,
+    /// It isn't from before the last break: see `Age`.
+    fresh: bool = false,
+    /// The host's screen that it shows.
+    screen: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 1, height: 1 },
+}
+
+/// Whether the picture that is there is old. Without this, the last picture from before a break would be seen as if it were the newest, from
+/// the host's word that it shows its screen again until that picture is here and decoded.
+@derive(Copy)
+priv struct Age {
+    old: bool = false,
+    /// The host says that pictures flow.
+    flows: bool = true,
+    /// How many streams were opened, and how many at the last break.
+    opened: u64 = 0,
+    before: u64 = 0,
+    /// From then on the picture counts as new whatever happens, so that a screen at rest isn't dark for ever.
+    until_us: u64 = 0,
+}
+
+/// How long to wait for a new picture once pictures flow again.
+priv const OLD_US: u64 = 3_000_000
 
 /// A drawing that the card may still be working on, with what it reads from.
 @derive(Copy)
@@ -48,6 +74,7 @@ pub linear struct Screen {
     priv texture: u64,
     priv decoder: Option<bloodmoon.mac.decode.Decoder>,
     priv held: Option<Held>,
+    priv age: Age,
     priv busy: Vec<Busy>,
     priv under_way: Vec<UnderWay>,
     priv shapes: Vec<Shape>,
@@ -114,7 +141,7 @@ pub fn Screen.open(target: Target) -> Screen needs { std.Unsafe, Metal } fails {
     })
     Screen {
         target, device: device.raw, queue: Metal.queue(device).raw, cache: need(cache, 4)?.raw, pipelines, block, texture,
-        decoder: .None, held: .None, busy: [], under_way: [], shapes: [],
+        decoder: .None, held: .None, age: Age {}, busy: [], under_way: [], shapes: [],
         pointer: bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }, screen: bloodmoon.picture.Size { width: 1, height: 1 }, events: std.VecDeque.new(),
         dirty: false, room: (0, 0), closed: false, drawings: 0, bell: 0,
     }
@@ -172,6 +199,7 @@ pub fn Screen.start(mut s: Screen, stream: bloodmoon.wire.StreamConfig) needs { 
     let next = bloodmoon.mac.decode.Decoder.open(stream)?
     next.set_bell(s.bell)
     s.set_decoder(move next)
+    s.age.opened += 1
     s.screen = stream.screen
     if s.target is .Layer { layer, board } {
         let space = Metal.color_space(if stream.color.transfer == .Srgb { Metal.srgb().read() } else { Metal.bt709().read() })
@@ -249,7 +277,7 @@ priv fn Screen.settle_frame(mut s: Screen, frame: u32, move picture: Result<bloo
                 if !old.told { s.events.push_back(.Skipped { frame: old.stamps.frame, decoded_us: old.stamps.ready_us }) }
                 Metal.release(Obj { raw: old.buffer })
             }
-            s.held = .Some(h)
+            s.held = .Some(Held { fresh: s.age.flows || s.age.opened > s.age.before, screen: s.screen, ..h })
             s.dirty = true
         }
         .Err(.Late) => s.events.push_back(.Skipped { frame, decoded_us: 0 })
@@ -275,12 +303,11 @@ pub fn Screen.point(mut s: Screen, place: bloodmoon.wire.PointerPlace) {
     s.pointer = place
 }
 
-/// Keeps a pointer image. One whose data doesn't fit its size is ignored, and so is one that the card has no room for:
-/// then that pointer isn't drawn.
+/// Keeps a pointer image, in the place of an older one with the same number: a host that was started again counts from 1. One whose data
+/// doesn't fit its size is ignored, and so is one that the card has no room for: then that pointer isn't drawn.
 pub fn Screen.learn(mut s: Screen, image: bloodmoon.wire.PointerImage) needs { Metal } {
     let good = image.width >= 1 && image.height >= 1 && image.width <= bloodmoon.wire.MAX_POINTER_SIDE && image.height <= bloodmoon.wire.MAX_POINTER_SIDE
     if !good || image.data.len() != bloodmoon.wire.shape_len(image.width, image.height) { return () }
-    for old in s.shapes { if old.number == image.shape { return () } }
     let data = image.data.clone()
     if image.blend == .Alpha {
         // The card mixes edges correctly only when the colours are multiplied by their alpha first.
@@ -299,6 +326,8 @@ pub fn Screen.learn(mut s: Screen, image: bloodmoon.wire.PointerImage) needs { M
         bloodmoon.seams.SinkError.NoDecoder | bloodmoon.seams.SinkError.System { .. } => return ()
     }
     Metal.fill(Obj { raw: texture }, Region { x: 0, y: 0, z: 0, width: w, height: h, depth: 1 }, 0, data, w * 4)
+    for old in s.shapes { if old.number == image.shape { Metal.release(Obj { raw: old.texture }) } }
+    s.shapes.retain({ old => old.number != image.shape })
     if s.shapes.len() == MAX_SHAPES { s.forget_shape() }
     s.shapes.push(Shape {
         number: image.shape, texture, width: image.width.to_u32(), height: image.height.to_u32(),
@@ -316,6 +345,32 @@ priv fn Screen.forget_shape(mut s: Screen) needs { Metal } {
 pub fn Screen.tell(mut s: Screen, now: bloodmoon.wire.HostStatus) needs { std.Unsafe, Metal } {
     let number: u32 = match now { .Showing | .LockScreen => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3 }
     if s.target is .Layer { board, .. } { Board.change(board) { mut b => b.status = number } }
+    let flows = now is .Showing | .LockScreen
+    if !flows {
+        s.age.before = s.age.opened
+        if s.held is .Some(h) { s.held = .Some(Held { fresh: false, ..h }) }
+        s.set_old(true)
+    }
+    if flows != s.age.flows { s.age.until_us = 0 }
+    s.age.flows = flows
+}
+
+/// True while the picture that is there is from before a break.
+pub fn Screen.is_old(s: Screen) -> bool { s.age.old }
+
+priv fn Screen.set_old(mut s: Screen, old: bool) needs { std.Unsafe, Metal } {
+    if s.age.old == old { return () }
+    s.age.old = old
+    if s.target is .Layer { board, .. } { Board.change(board) { mut b => b.old = if old { 1 } else { 0 } } }
+}
+
+/// The picture is new again once one from after the break was drawn.
+priv fn Screen.settle_age(mut s: Screen) needs { std.Unsafe, Metal, bloodmoon.seams.PacketClock } {
+    if !s.age.old || !s.age.flows { return () }
+    let now = bloodmoon.seams.PacketClock.now_us()
+    if s.age.until_us == 0 { s.age.until_us = now + OLD_US }
+    let drawn = !s.dirty && s.held is .Some(h) && h.fresh && h.told
+    if drawn || now >= s.age.until_us { s.set_old(false) }
 }
 
 /// Draws what is still waiting, and gives the oldest event.
@@ -323,6 +378,7 @@ pub fn Screen.poll(mut s: Screen) -> Option<bloodmoon.seams.SinkEvent> needs { s
     s.reap()
     // An error here would come again with the next frame, where it can be told.
     s.draw() catch { bloodmoon.seams.SinkError.NoDecoder | bloodmoon.seams.SinkError.System { .. } => s.dirty = false }
+    s.settle_age()
     s.events.pop_front()
 }
 
@@ -473,8 +529,8 @@ priv fn Screen.paint(s: Screen, e: Obj, h: Held, light: Obj, color: Obj) needs {
     if s.pointer.shape == 0 { return () }
     for shape in s.shapes {
         if shape.number != s.pointer.shape { continue }
-        let sx = a.width / s.screen.width.to_f64()
-        let sy = a.height / s.screen.height.to_f64()
+        let sx = a.width / h.screen.width.to_f64()
+        let sy = a.height / h.screen.height.to_f64()
         let x = a.x + (s.pointer.x.to_f64() - shape.hot_x.to_f64()) * sx
         let y = a.y + (s.pointer.y.to_f64() - shape.hot_y.to_f64()) * sy
         Metal.use_pipeline(e, Obj { raw: if shape.blend == .Alpha { s.pipelines.alpha } else { s.pipelines.invert } })

@@ -394,3 +394,90 @@ test "on its own thread every frame is told once, and the last one is drawn" {
         }
     }
 }
+
+/// Lets the sink do its work until `Board.old` is `old`. False when that doesn't happen within `most_us`.
+priv fn ages(mut s: Screen, board: u64, old: u32, most_us: u64) -> bool needs { std.Unsafe, Metal, bloodmoon.seams.PacketClock } {
+    let until = bloodmoon.seams.PacketClock.now_us() + most_us
+    loop {
+        let _ = drain(mut s)
+        if Board.look(board).old == old { return true }
+        if bloodmoon.seams.PacketClock.now_us() > until { return false }
+    }
+}
+
+@target(os: "macos")
+test "a picture from before a break counts as old until a newer one is drawn, whatever its size" {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
+        let frames = clip("plain")?
+        let layer = Metal.make(Metal.layer_class())
+        let board = Board.make()
+        let screen = Screen.open(.Layer { layer: layer.raw, board })?
+        defer Screen.close(move screen)
+        Board.change(board) { mut b => b.visible = 1; b.pixels_wide = 320; b.pixels_high = 180 }
+        let about = stream(.Hevc420, .Bt709, .Limited)
+        screen.start(about)?
+        screen.show(frame(1, 0, frames[0]))?
+        assert ages(mut screen, board, 0, 1_000_000)
+        // From the desktop to the lock screen without a pause: nothing is old, and the last picture stays until the next.
+        screen.tell(.LockScreen)
+        screen.start(about)?
+        assert Board.look(board).old == 0
+        for (now, after) in [(bloodmoon.wire.HostStatus.Starting, bloodmoon.wire.HostStatus.LockScreen), (.Locked, .Showing)] {
+            screen.show(frame(2, 0, frames[0]))?
+            assert ages(mut screen, board, 0, 1_000_000)
+            screen.tell(now)
+            assert Board.look(board).old == 1 && screen.is_old()
+            // The host says that it goes on. Its picture isn't here yet, and a pointer that moves makes the old one no newer.
+            screen.tell(after)
+            screen.start(on_screen(about, 1920, 1080))?
+            screen.point(bloodmoon.wire.PointerPlace { shape: 1, x: if now == .Starting { 5 } else { 9 }, y: 5 })
+            assert !ages(mut screen, board, 0, 100_000)
+            screen.show(frame(1, 0, frames[0]))?
+            assert ages(mut screen, board, 0, 1_000_000)
+        }
+        // The picture may also come before the word. Then the word ends it.
+        screen.tell(.Starting)
+        screen.start(about)?
+        screen.show(frame(1, 0, frames[0]))?
+        assert !ages(mut screen, board, 0, 100_000)
+        screen.tell(.Showing)
+        assert ages(mut screen, board, 0, 100_000)
+        // Without any new picture it ends after a while.
+        screen.tell(.Starting)
+        screen.tell(.Showing)
+        let from = bloodmoon.seams.PacketClock.now_us()
+        assert ages(mut screen, board, 0, OLD_US + 2_000_000)
+        assert bloodmoon.seams.PacketClock.now_us() - from >= OLD_US
+    }
+}
+
+priv fn on_screen(s: bloodmoon.wire.StreamConfig, width: u32, height: u32) -> bloodmoon.wire.StreamConfig {
+    bloodmoon.wire.StreamConfig { screen: bloodmoon.picture.Size { width, height }, ..s }
+}
+
+@target(os: "macos")
+test "a host that was started again counts its pointer images from 1, and each picture has its own screen's pointer" {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
+        let frames = clip("stripes601")?
+        let screen = Screen.open(.Texture { width: 640, height: 360 })?
+        defer Screen.close(move screen)
+        let about = stream(.Hevc420, .Bt601, .Full)
+        screen.start(about)?
+        screen.learn(dot(1, .Alpha, [255, 255, 255, 255]))
+        screen.point(bloodmoon.wire.PointerPlace { shape: 1, x: 321, y: 30 })
+        screen.show(frame(1, 0, frames[0]))?
+        let _ = drain(mut screen)
+        assert near(rgb(screen.pixels(), 640, 321, 30), (255, 255, 255), 3)
+        screen.learn(dot(1, .Alpha, [0, 0, 0, 255]))
+        let _ = drain(mut screen)
+        assert near(rgb(screen.pixels(), 640, 321, 30), (0, 0, 0), 3)
+        // The next stream shows a screen twice as wide. Until its first picture the pointer stays right on the old one.
+        screen.start(on_screen(about, 1280, 720))?
+        screen.point(bloodmoon.wire.PointerPlace { shape: 1, x: 331, y: 30 })
+        let _ = drain(mut screen)
+        assert near(rgb(screen.pixels(), 640, 331, 30), (0, 0, 0), 3)
+        screen.show(frame(2, 0, frames[0]))?
+        let _ = drain(mut screen)
+        assert near(rgb(screen.pixels(), 640, 165, 15), (0, 0, 0), 60) && near(rgb(screen.pixels(), 640, 331, 30), (128, 0, 0), 3)
+    }
+}

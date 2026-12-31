@@ -84,10 +84,18 @@ pictures a second was never measured, so it isn't offered. `Choice` is what the 
 
 ### The lock screen, from version 3 on
 - `Showing`: pictures flow. `LockScreen`: pictures flow and keys work, and what they show is the lock or the sign-in screen. The viewer
-  says "Locked" beside the picture and never covers it. `Locked`: there is no picture, because another person uses the computer.
+  never covers it and adds no word: the screen speaks for itself. `Locked`: there is no picture, because another person uses the computer. The
+  viewer says so, or "Locked" to a host below version 3, where it meant just that.
 - Viewers of 0.1.0 and 0.2.0 cover the picture for everything but `Showing`. So a host sets `LockScreen` for everybody, and `Host.status` says
   `Showing` to a viewer of version 1 or 2 (`HostStatus.said_to`). The writer and the parser refuse `LockScreen` below version 3.
 - An administrator's question on an unlocked computer is `Showing`.
+- **Old pictures:** from anything but `Showing` and `LockScreen`, and from a lost connection, until a newer picture is drawn, the one that is there is
+  old, and the app keeps it dark. `ViewerSink.status` starts that, `Board.old` tells it. It ends after 3 seconds in any case, for a host that sends nothing new.
+- A new session begins with `Showing`. A viewer forgets what an earlier host said, for example before a restart of the PC.
+- **Caps Lock** is said by the viewer when it gets the keys and on each change. `Host.status` hands the last word to `HostInput` once more
+  whenever it becomes `Showing` or `LockScreen` from something else, because another desktop may have its own. `HostInput` presses the key only if Windows differs. So a source that
+  loses its hands has to say `Starting` in between.
+- A PC that shuts down should end without `Bye`: the viewer then looks for it for 5 minutes. After `Bye(Stopping)` the app says "Stopped there".
 - How the host gets those pictures: [LOCKSCREEN.md](LOCKSCREEN.md).
 
 ### The kinds of traffic
@@ -115,7 +123,8 @@ pictures a second was never measured, so it isn't offered. `Choice` is what the 
   builds on `last_good`, on an older one the viewer has, or on nothing.
 
 ### Input
-- `Key.usage` is the USB HID number of the key's place (page 7). It tells left from right and the number pad from the rest.
+- `Key.usage` is the USB HID number of the key's place (page 7). It tells left from right and the number pad from the rest. The host's layout says
+  what it types. A Mac exchanges two codes on European keyboards, and `bloodmoon.keys.plain_code` puts them back.
 - `Pad` is for number-pad keys that mean a digit or the decimal point on the viewer. The host types the meaning.
 - `Button` carries its own place. A `Motion` in a packet older than that button's packet is ignored.
 - `Spot` runs from 0 to 65535 across the picture. Pixel = value * width / 65536.
@@ -168,7 +177,7 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - `SinkEvent.Broken.last_good` says what the decoder can still build on. VideoToolbox refuses everything after damage until a
   complete picture, and then it is 0.
 - Pointer images keep their number for as long as the host runs, also across `HostSource.start`. A sink keeps at least 256, as many
-  as the session remembers.
+  as the session remembers. A host that was started again begins at 1, so a new image takes the place of an old one with its number.
 - A frame is handed over whole. Sending slices before the frame is finished would need another form of `Frame`; nobody needs it yet.
 - No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
 
