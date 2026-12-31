@@ -13,6 +13,10 @@ The real installation, the sessions and the numbers below come from the files bu
 programs changed: administrators may tell the host to stop, whoever started it. These files went through the checks of `scripts/release.sh`:
 Gatekeeper, a start of the app from the disk, and setup's trial in a folder of its own.
 
+Afterwards the files above were tried together too. Setup updated the running older host on the AI PC with `install --quiet` and ended with 0.
+Then the app from the disk looked at it for 32 s, going through High, Medium, Low and High: each came as chosen, with 0 decode errors, 6 of
+16,046 packets lost, and 21 ms in the middle from shown there to decoded here (45 ms for 95 of 100). No key or pointer was sent.
+
 **The Mac's disk:** Gatekeeper says "Notarized Developer ID" for the disk and for the app on it, both tickets are stapled, the app has the hardened
 runtime. Below, the app always ran from the mounted disk, with `check`: its window is never shown, and it sends no key and no pointer.
 
