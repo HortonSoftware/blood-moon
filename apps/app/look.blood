@@ -6,20 +6,22 @@ pub const PLAIN: u8 = 16
 pub const BOLD: u8 = 17
 
 priv const INK: u32 = 0xffffff
-priv const QUIET: u32 = 0xa8a6a4
-priv const FAINT: u32 = 0x6e6b69
+/// Grey words. Both kinds can be read on the ground: 11 to 1 and 7 to 1.
+priv const QUIET: u32 = 0xc6c3c0
+priv const FAINT: u32 = 0x9d9a97
 priv const GROUND: u32 = 0x0a0a0a
 /// A row under the pointer, and while it is pressed. Not red, because the small Moon on it is.
 priv const LIFTED: u32 = 0x1e1c1c
 priv const PRESSED: u32 = 0x2c2828
+/// A button, its edge, and what the settings lie on.
+priv const PLATE: u32 = 0x2a2626
+priv const RIM: u32 = 0x575150
+priv const SHEET: u32 = 0x151313
 priv const RED: u32 = 0xe2203c
 priv const HOT: u32 = 0xff4059
 
 /// How high the strip with the name is. The Mac's own three buttons lie in it, with their middle 14 points from the top.
 pub const STRIP: f32 = 32.0
-/// How wide the list is.
-priv const LIST: f32 = 520.0
-priv const ROW: f32 = 54.0
 priv const FADE: f32 = 48.0
 
 priv fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -27,14 +29,19 @@ priv fn words(size: f32, face: u8, rgb: u32) -> ui.Style { ui.Style { font: ui.F
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let ground = v.style(ui.Style { bg: if s.has_screen() { .None } else { .Some(color(GROUND)) } })
+    // In a session the other computer gets this key, unless the settings are open.
+    v.key(ui.KeyIn.Char { ch: 44 }, ui.Mods { cmd: true }, .Settings)
+    let p = s.place(v.width(), v.height())
     v.stack("window", ui.Box { h: .Fill, style: ground }) { mut v =>
         match s.stage {
-            .List => list(s, mut v)
+            .List => list(s, p, mut v)
             .Live { .. } => live(s, mut v)
-            .Connecting => moonlit(s, mut v, if s.status == .Showing { "" } else { status_word(s.status) }, "")
-            .Failed(why) => moonlit(s, mut v, why_word(why), "Try again")
-            .Taken => moonlit(s, mut v, "Open on another device", "Use here")
+            .Connecting => moonlit(s, p, mut v, if s.status == .Showing { "" } else { status_word(s.status) }, "")
+            .Failed(why) => moonlit(s, p, mut v, why_word(why), "Try again")
+            .Taken => moonlit(s, p, mut v, "Open on another device", "Use here")
         }
+        if !s.has_screen() { corner(s, mut v) }
+        if s.settings { settings(s, mut v) }
     }
 }
 
@@ -46,6 +53,7 @@ priv fn why_word(why: Why) -> str {
         .Blocked => "Blocked there"
         .Stopped => "Stopped there"
         .NoNetwork => "No network"
+        .Gone => "Connection lost"
     }
 }
 
@@ -54,53 +62,81 @@ priv fn status_word(now: bloodmoon.wire.HostStatus) -> str {
 }
 
 /// Black on red, for what needs attention.
-priv fn stamp(mut v: ui.View<Msg>, text: str) {
-    let plate = v.style(ui.Style { bg: .Some(color(RED)), pad: ui.Insets.xy(9.0, 4.0) })
-    let ink = v.style(words(14.0, BOLD, 0))
+priv fn stamp(mut v: ui.View<Msg>, text: str, scale: f32) {
+    let plate = v.style(ui.Style { bg: .Some(color(RED)), pad: ui.Insets.xy(9.0 * scale, 4.0 * scale) })
+    let ink = v.style(words(14.0 * scale, BOLD, 0))
     v.row("stamp", ui.Box { w: .Hug, style: plate }) { mut v => v.text("words", std.text.ascii_upper_str(text), ink) }
 }
 
-/// A word to click. Under the pointer it turns into black on red.
-priv fn word(mut v: ui.View<Msg>, key: str, text: str, rgb: u32, msg: Msg) {
+/// A button. Under the pointer it turns into black on red. `on` is one that is chosen or whose sheet is open.
+priv fn button(mut v: ui.View<Msg>, key: str, text: str, wide: f32, high: f32, size: f32, on: bool, msg: Msg) {
+    let ink = if on { 0 } else { INK }
     let look = v.style(ui.Style {
-        pad: ui.Insets.xy(9.0, 4.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(color(RED)), pressed_bg: .Some(color(HOT)), hover_color: .Some(color(0)),
-        pressed_color: .Some(color(0)), ..words(14.0, PLAIN, rgb)
+        // Without room for a second line the word stands in the middle.
+        pad: ui.Insets.xy(0.0, std.f32.max((high - size * 1.5) / 2.0, 0.0)), bg: .Some(color(if on { RED } else { PLATE })), hover_bg: .Some(color(RED)), pressed_bg: .Some(color(HOT)), border_w: 1.0,
+        border: .Some(color(if on { RED } else { RIM })), hover_border: .Some(color(RED)), pressed_border: .Some(color(HOT)), hover_color: .Some(color(0)),
+        pressed_color: .Some(color(0)), text_align: .Some(.Center), ..words(size, if on { BOLD } else { PLAIN }, ink)
     })
-    v.button_styled(key, text, look, msg)
+    v.button_box(key, text, .Fixed { pt: wide }, .Fixed { pt: high }, look, msg)
+}
+
+/// One below the Moon.
+priv fn way(mut v: ui.View<Msg>, p: Place, key: str, text: str, msg: Msg) {
+    button(mut v, key, text, std.f32.ceil((text.len().to_f32() * 9.0 + 34.0) * p.scale), std.f32.round(34.0 * p.scale), 15.0 * p.scale, false, msg)
 }
 
 /// The list, under the Moon with the name across it.
-priv fn list(s: State, mut v: ui.View<Msg>) {
+priv fn list(s: State, p: Place, mut v: ui.View<Msg>) {
+    let moon = p.moon()
     v.col("home", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        v.image("sky", ui.Size { w: SKY_WIDE.to_f32(), h: SKY_HIGH.to_f32() }, s.art.sky)
-        v.rect("air", ui.Box { h: .Fixed { pt: 26.0 } })
+        v.rect("above", ui.Box { h: .Fixed { pt: p.moon_top } })
+        v.image("sky", ui.Size { w: (name_dots(p.dots) * p.dot).to_f32() / 2.0, h: moon }, s.art.sky)
+        v.rect("air", ui.Box { h: .Fixed { pt: p.below_top - p.moon_top - moon } })
         if s.computers.is_empty() {
             match s.tailnet {
-                .Off => stamp(mut v, "Tailscale is off")
-                .Running => { let look = v.style(words(15.0, PLAIN, QUIET)); v.text("none", "No other computers", look) }
+                .Off => line(mut v, p, "Tailscale is off", "Open Tailscale", .Tailscale)
+                .SignedOut => line(mut v, p, "Signed out of Tailscale", "Sign in", .Tailscale)
+                .Missing => line(mut v, p, "Needs Tailscale", "Get Tailscale", .GetTailscale)
+                .Running => line(mut v, p, "No other computers", "Set up a computer", .Setup)
                 .Unknown => ()
             }
             return
         }
-        v.stack("list", ui.Box { w: .Fixed { pt: LIST }, h: .Fill }) { mut v =>
-            let edges = v.style(ui.Style { scroll_fade_top: 32, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FADE } })
-            v.scroll("rows", ui.Box { h: .Fill, style: edges }) { mut v => for i in 0..s.computers.len() { row(s, mut v, i) } }
+        v.stack("list", ui.Box { w: .Fixed { pt: p.wide }, h: .Fixed { pt: p.below_high } }) { mut v =>
+            let edges = v.style(ui.Style { scroll_fade_top: if p.long { 32 } else { 0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if p.long { FADE } else { 0.0 } } })
+            v.scroll("rows", ui.Box { h: .Fill, style: edges }) { mut v =>
+                for i in 0..s.computers.len() { row(s, p, mut v, i) }
+                if s.needs_setup() {
+                    v.rect("apart", ui.Box { h: .Fixed { pt: 20.0 * p.scale } })
+                    line(mut v, p, "No computer is sharing", "Set up a computer", .Setup)
+                }
+            }
             // Below the last row is as much air as this is high, so it only hides rows when there are more of them.
-            v.col("end", ui.Box { h: .Fill, justify: .End }) { mut v => v.image("fade", ui.Size { w: LIST, h: FADE }, s.art.fade) }
+            if p.long { v.col("end", ui.Box { h: .Fill, justify: .End }) { mut v => v.image("fade", ui.Size { w: p.wide, h: FADE }, s.art.fade) } }
         }
     }
 }
 
-priv fn row(s: State, mut v: ui.View<Msg>, i: u64) {
+/// What is missing, and what to do about it.
+priv fn line(mut v: ui.View<Msg>, p: Place, what: str, help: str, to: Where) {
+    v.col("line", ui.Box { h: .Fixed { pt: LINE * p.scale }, align: .Center, gap: 20.0 * p.scale }) { mut v =>
+        let look = v.style(words(18.0 * p.scale, PLAIN, INK))
+        v.text("what", what, look)
+        way(mut v, p, "help", help, .Visit(to))
+    }
+}
+
+priv fn row(s: State, p: Place, mut v: ui.View<Msg>, i: u64) {
     let c = s.computers[i]
     let on = c.can != .Offline
-    let plate = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0), hover_bg: if on { .Some(color(LIFTED)) } else { .None }, pressed_bg: if on { .Some(color(PRESSED)) } else { .None } })
-    let name = v.style(words(18.0, PLAIN, match c.can { .Open => INK, .Silent => QUIET, .Offline => FAINT }))
-    let note = v.style(words(13.0, PLAIN, FAINT))
-    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 16.0, align: .Center, style: plate }) { mut v =>
+    let plate = v.style(ui.Style { pad: ui.Insets.xy(14.0 * p.scale, 0.0), hover_bg: if on { .Some(color(LIFTED)) } else { .None }, pressed_bg: if on { .Some(color(PRESSED)) } else { .None } })
+    let name = v.style(words(18.0 * p.scale, PLAIN, match c.can { .Open => INK, .Silent => QUIET, .Offline => FAINT }))
+    let note = v.style(words(14.0 * p.scale, PLAIN, FAINT))
+    let small = (press.SMALL * p.small_dot()).to_f32() / 2.0
+    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW * p.scale }, gap: 16.0 * p.scale, align: .Center, style: plate }) { mut v =>
         if on { v.on_click(.Open { at: i }) }
-        v.image("moon", ui.Size { w: press.SMALL.to_f32(), h: press.SMALL.to_f32() }, match c.can { .Open => s.art.open, .Silent => s.art.silent, .Offline => s.art.offline })
-        v.text_box("name", c.name, .Fill, .Hug, name)
+        v.image("moon", ui.Size { w: small, h: small }, match c.can { .Open => s.art.open, .Silent => s.art.silent, .Offline => s.art.offline })
+        v.text_box("name", c.name, .Fill, .Fixed { pt: 24.0 * p.scale }, name)
         match c.can {
             .Open => ()
             .Silent => v.text("note", "Not sharing", note)
@@ -110,22 +146,23 @@ priv fn row(s: State, mut v: ui.View<Msg>, i: u64) {
 }
 
 /// One computer under the Moon: on the way there, or why there is no way.
-priv fn moonlit(s: State, mut v: ui.View<Msg>, what: str, again: str) {
-    v.key(ui.KeyIn.Escape, ui.Mods {}, .Leave)
+priv fn moonlit(s: State, p: Place, mut v: ui.View<Msg>, what: str, again: str) {
+    if !s.settings { v.key(ui.KeyIn.Escape, ui.Mods {}, .Leave) }
     v.col("one", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        v.image("moon", ui.Size { w: SKY_WIDE.to_f32(), h: SKY_HIGH.to_f32() }, s.art.moon)
-        v.rect("air", ui.Box { h: .Fixed { pt: 40.0 } })
-        let name = v.style(words(26.0, PLAIN, INK))
+        v.rect("above", ui.Box { h: .Fixed { pt: p.moon_top } })
+        v.image("moon", ui.Size { w: p.moon(), h: p.moon() }, s.art.moon)
+        v.rect("air", ui.Box { h: .Fixed { pt: p.below_top - p.moon_top - p.moon() } })
+        let name = v.style(words(26.0 * p.scale, PLAIN, INK))
         if s.target is .Some(c) { v.text("name", c.name, name) }
-        v.row("what", ui.Box { h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }) { mut v =>
-            if what != "" { stamp(mut v, what) } else {
-                let quiet = v.style(words(15.0, PLAIN, QUIET))
+        v.row("what", ui.Box { h: .Fixed { pt: 64.0 * p.scale }, align: .Center, justify: .Center }) { mut v =>
+            if what != "" { stamp(mut v, what, p.scale) } else {
+                let quiet = v.style(words(16.0 * p.scale, PLAIN, QUIET))
                 v.text("connecting", "Connecting", quiet)
             }
         }
-        v.row("ways", ui.Box { w: .Hug, gap: 20.0 }) { mut v =>
-            if again != "" { word(mut v, "again", again, HOT, .Again) }
-            word(mut v, "back", if again == "" { "Cancel" } else { "Back" }, QUIET, .Leave)
+        v.row("ways", ui.Box { w: .Hug, gap: 14.0 * p.scale }) { mut v =>
+            if again != "" { way(mut v, p, "again", again, .Again) }
+            way(mut v, p, "back", if again == "" { "Cancel" } else { "Back" }, .Leave)
         }
     }
 }
@@ -139,20 +176,99 @@ priv fn live(s: State, mut v: ui.View<Msg>) {
             if s.is_dim() {
                 let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(GROUND, 0.85)) })
                 v.row("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
-                    stamp(mut v, if s.is_live() { status_word(s.status) } else { "Reconnecting" })
+                    stamp(mut v, if s.is_live() { status_word(s.status) } else { "Reconnecting" }, 1.0)
                 }
             }
         }
     }
-    if s.full && s.top { strip(s, mut v) }
+    if s.full && s.has_strip() { strip(s, mut v) }
 }
 
 priv fn strip(s: State, mut v: ui.View<Msg>) {
-    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: if s.full { 14.0 } else { 86.0 }, top: if s.full { s.menu } else { 0.0 }, right: 8.0, bottom: 4.0 } })
+    let above = if s.full { s.menu } else { 0.0 }
+    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: if s.full { 14.0 } else { 86.0 }, top: above, right: EDGE, bottom: 0.0 } })
     let name = v.style(words(14.0, PLAIN, INK))
-    v.row("strip", ui.Box { h: .Fixed { pt: STRIP + (if s.full { s.menu } else { 0.0 }) }, gap: 6.0, align: .Center, style: plate }) { mut v =>
-        v.text_box("name", if s.target is .Some(c) { c.name } else { "" }, .Fill, .Hug, name)
-        word(mut v, "full", if s.full { "Exit full screen" } else { "Full screen" }, QUIET, .FullScreen)
-        word(mut v, "leave", "Disconnect", QUIET, .Leave)
+    v.row("strip", ui.Box { h: .Fixed { pt: STRIP + above }, gap: APART, align: .Center, style: plate }) { mut v =>
+        v.text_box("name", if s.target is .Some(c) { c.name } else { "" }, .Fill, .Fixed { pt: 20.0 }, name)
+        if s.looks { let look = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..words(14.0, PLAIN, HOT) }); v.text("looks", "Looking only", look) }
+        button(mut v, "settings", "Settings", wide_of("Settings"), KEY, 14.0, s.settings, .Settings)
+        button(mut v, "full", full_word(s), wide_of(full_word(s)), KEY, 14.0, false, .FullScreen)
+        button(mut v, "leave", "Disconnect", wide_of("Disconnect"), KEY, 14.0, false, .Leave)
+    }
+}
+
+/// The way to the settings where there is no strip.
+priv fn corner(s: State, mut v: ui.View<Msg>) {
+    v.row("corner", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+        button(mut v, "settings", "Settings", wide_of("Settings"), KEY, 14.0, s.settings, .Settings)
+    }
+}
+
+/// How wide the settings are, and their words at the left.
+priv const SHEET_WIDE: f32 = 392.0
+priv const NAMES_WIDE: f32 = 104.0
+priv const INNER: f32 = SHEET_WIDE - 32.0
+
+/// They hang from their button, so the picture stays to be seen while it changes. A click beside them closes them.
+priv fn settings(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Settings)
+    let top = if s.has_screen() { STRIP + (if s.full { s.menu } else { 0.0 }) + 4.0 } else { EDGE + KEY + 6.0 }
+    v.col("beside", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top, right: EDGE, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Settings)
+        let sheet = v.style(ui.Style { bg: .Some(color(SHEET)), hover_bg: .Some(color(SHEET)), pressed_bg: .Some(color(SHEET)), border_w: 1.0, border: .Some(color(RIM)), pad: ui.Insets.all(16.0) })
+        v.col("sheet", ui.Box { w: .Fixed { pt: SHEET_WIDE }, gap: 10.0, style: sheet }) { mut v =>
+            v.on_click(.Nothing)
+            let quality = v.style(words(14.0, PLAIN, QUIET))
+            v.text("quality", "Picture quality", quality)
+            v.row("presets", ui.Box { gap: APART }) { mut v =>
+                let wide = (INNER - 2.0 * APART) / 3.0
+                for p in bloodmoon.choice.PRESETS {
+                    let word = match p { .Low => "Low", .Medium => "Medium", .High => "High" }
+                    button(mut v, word, word, wide, 34.0, 15.0, s.preset() == .Some(p), .Pick(p))
+                }
+            }
+            if s.fixed { note(mut v, "The other computer needs an update for this") }
+            else if s.differs() != "" { note(mut v, "In use: ${s.differs()}") }
+            let more = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), bg: .Some(ui.Color.clear()), hover_color: .Some(color(INK)), pressed_color: .Some(color(HOT)), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), ..words(14.0, PLAIN, QUIET) })
+            v.button_styled("more", if s.more { "- Advanced" } else { "+ Advanced" }, more, .More)
+            if s.more { numbers(s, mut v) }
+        }
+    }
+}
+
+priv fn note(mut v: ui.View<Msg>, text: str) {
+    let look = v.style(words(13.0, PLAIN, HOT))
+    v.text("note", text, look)
+}
+
+/// Each number by itself.
+priv fn numbers(s: State, mut v: ui.View<Msg>) {
+    let n = s.choice.numbers()
+    let room = INNER - NAMES_WIDE
+    number_row(mut v, "Bitrate") { mut v =>
+        let value = v.style(ui.Style { text_align: .Some(.Center), ..words(14.0, PLAIN, INK) })
+        button(mut v, "less", "-", 34.0, 26.0, 14.0, false, .Bits { up: false })
+        v.text_box("bits", "${n.megabits} Mbit/s", .Fixed { pt: room - 68.0 - 2.0 * APART }, .Hug, value)
+        button(mut v, "more", "+", 34.0, 26.0, 14.0, false, .Bits { up: true })
+    }
+    number_row(mut v, "Frame rate") { mut v =>
+        for r in bloodmoon.choice.RATES { button(mut v, "$r", "$r fps", (room - APART) / 2.0, 26.0, 13.0, n.rate == r, .Rate(r)) }
+    }
+    number_row(mut v, "Resolution") { mut v =>
+        for l in bloodmoon.choice.LINES { button(mut v, "$l", if l == 0 { "Full" } else { "${l}p" }, (room - 3.0 * APART) / 4.0, 26.0, 13.0, n.lines == l, .Lines(l)) }
+    }
+    number_row(mut v, "Video") { mut v =>
+        let rest = room - 2.0 * APART - 98.0
+        for c in [bloodmoon.wire.Codec.Hevc444, .Hevc420, .H264] {
+            button(mut v, codec_word(c), codec_word(c), if c == .Hevc444 { 98.0 } else { rest / 2.0 }, 26.0, 13.0, n.codec == c, .Codec(c))
+        }
+    }
+}
+
+priv fn number_row(mut v: ui.View<Msg>, name: str, body: (mut ui.View<Msg>) -> ()) {
+    v.row(name, ui.Box { gap: APART, align: .Center }) { mut v =>
+        let look = v.style(words(14.0, PLAIN, QUIET))
+        v.text_box("name", name, .Fixed { pt: NAMES_WIDE - APART }, .Hug, look)
+        body(mut v)
     }
 }

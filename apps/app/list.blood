@@ -27,20 +27,37 @@ pub enum Tailnet {
     /// Not asked yet.
     Unknown,
     Running,
-    /// Not there, stopped, or signed out.
+    /// The program isn't on this computer.
+    Missing,
+    SignedOut,
+    /// Stopped, or it doesn't answer.
     Off,
 }
+
+/// What Tailscale said.
+@derive(Eq, Show)
+pub enum Told { Computers(Vec<Computer>), No(Tailnet) }
 
 /// The longest name that is shown, in letters.
 priv const NAME_LEN: u64 = 40
 
-/// The computers of the same person, without this one. `.None` when Tailscale isn't running. The rule is the host's own
+/// The computers of the same person, without this one, or why there is no list. The rule is the host's own
 /// (see `bloodmoon.who`): the same user, no tag, not shared by somebody. All that are on count as silent until one answers.
-pub fn read_status(json: [u8]) -> Option<Vec<Computer>> {
+pub fn read_status(json: [u8]) -> Told {
     let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(json)
-    let .Ok(doc) = parsed else { return .None }
+    let .Ok(doc) = parsed else { return .No(.Off) }
     let root = doc.root()
-    if root.get("BackendState")?.as_str()? != "Running" { return .None }
+    let state = if root.get("BackendState") is .Some(b) { b.as_str() ?? "" } else { "" }
+    match state {
+        "Running" => match read_peers(root) { .Some(all) => .Computers(all), .None => .No(.Off) }
+        "NeedsLogin" | "NeedsMachineAuth" => .No(.SignedOut)
+        // It will be there in a moment.
+        "Starting" | "NoState" => .No(.Unknown)
+        _ => .No(.Off)
+    }
+}
+
+priv fn read_peers(root: std.json.DocNode) -> Option<Vec<Computer>> {
     let user = root.get("Self")?.get("UserID")?.as_u64()?
     let out: Vec<Computer> = []
     let peers = root.get("Peer")

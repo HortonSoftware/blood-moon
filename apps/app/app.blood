@@ -18,6 +18,8 @@ pub enum Why {
     Stopped,
     /// This computer has no way to send anything.
     NoNetwork,
+    /// It was there, and then nothing came from it for too long.
+    Gone,
 }
 
 /// What the window shows.
@@ -41,6 +43,20 @@ pub enum Msg {
     /// Back to the list.
     Leave,
     FullScreen,
+    /// Opens the settings, or closes them.
+    Settings,
+    Pick(bloodmoon.choice.Preset),
+    /// Shows each number, or hides them.
+    More,
+    /// The next higher bitrate, or the next lower one.
+    Bits { up: bool },
+    Rate(u16),
+    Lines(u16),
+    Codec(bloodmoon.wire.Codec),
+    /// Opens what helps with an empty list.
+    Visit(Where),
+    /// A click that only must not reach what lies below.
+    Nothing,
     /// The person's pointer touched the top edge, or left the strip there.
     Top(bool),
     /// The next picture of the moving Moon. It also counts how long a connection takes.
@@ -49,11 +65,17 @@ pub enum Msg {
     Mail,
 }
 
+/// What is opened outside of this app.
+@derive(Copy, Eq, Show)
+pub enum Where { Tailscale, GetTailscale, Setup }
+
 /// What the threads outside report.
 @derive(Eq, Show)
 pub enum Note {
     Found(Vec<Computer>),
-    NoTailscale,
+    /// Every computer had its time to answer, so the list is right.
+    Asked,
+    NoTailnet(Tailnet),
     /// From the session with this number.
     News { session: u64, news: bloodmoon.view.News },
     NoNetwork { session: u64 },
@@ -69,11 +91,15 @@ pub enum Act {
     Begin { session: u64, address: std.sys.Ipv4Addr },
     End,
     FullScreen,
+    /// `State.choice` is another one: keep it, and tell the session.
+    Chosen,
+    Visit(Where),
 }
 
 /// The pictures, once the window has them.
 @derive(Copy)
 pub struct Art {
+    /// The Moon with the name across it, and the Moon alone.
     pub sky: ui.ImageId = ui.ImageId.none(),
     pub moon: ui.ImageId = ui.ImageId.none(),
     pub open: ui.ImageId = ui.ImageId.none(),
@@ -89,6 +115,8 @@ pub struct Art {
 pub struct State {
     pub computers: Vec<Computer> = [],
     pub tailnet: Tailnet = .Unknown,
+    /// The computers in the list had time to answer.
+    pub asked: bool = false,
     pub stage: Stage = .List,
     /// The number of the newest session. News from older ones is old.
     pub session: u64 = 0,
@@ -99,16 +127,30 @@ pub struct State {
     pub top: bool = false,
     /// Extra room above the strip in full screen, where the Mac puts its own menu.
     pub menu: f32 = 0.0,
-    /// How many `Beat`s since the connection began.
+    /// How many `Beat`s since the connection began, or since it was lost.
     pub beats: u64 = 0,
     /// The other computer let us in.
     pub welcome: bool = false,
+    /// This app was started so that it only looks.
+    pub looks: bool = false,
+    /// How the person wants the picture, and whether the settings are to be seen, with each number.
+    pub choice: bloodmoon.choice.Choice = bloodmoon.choice.Choice {},
+    pub settings: bool = false,
+    pub more: bool = false,
+    /// What the other computer said to that. `.None` until it answers the newest choice.
+    pub used: Option<bloodmoon.wire.PictureUse> = .None,
+    /// Its whole screen.
+    pub screen: Option<bloodmoon.picture.Size> = .None,
+    /// Its program is too old to change the picture.
+    pub fixed: bool = false,
     pub art: Art = Art {},
 }
 
 /// How long between two `Beat`s, and how many of them a computer gets to answer.
 pub const BEAT_MS: u64 = 66
 pub const PATIENCE: u64 = 150
+/// How many until a lost computer counts as gone: 30 seconds. A restart of Tailscale or a sleep takes less.
+pub const GONE: u64 = 450
 
 /// The person did something.
 pub fn step(mut s: State, msg: Msg) -> Option<Act> {
@@ -128,7 +170,20 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         }
         .FullScreen => .Some(.FullScreen)
         .Top(on) => { s.top = on; .None }
+        .Settings => { s.settings = !s.settings; .None }
+        .More => { s.more = !s.more; .None }
+        .Pick(p) => choose(mut s, bloodmoon.choice.Choice { advanced: false, preset: p, ..s.choice })
+        .Bits { up } => { let n = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { megabits: next_bits(n.megabits, up), ..n }) }
+        .Rate(n) => { let old = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { rate: n, ..old }) }
+        .Lines(n) => { let old = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { lines: n, ..old }) }
+        .Codec(to) => { let old = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { codec: to, ..old }) }
+        .Visit(to) => .Some(.Visit(to))
+        .Nothing => .None
         .Beat => {
+            if s.stage == (.Live { lost: true }) {
+                s.beats += 1
+                return if s.beats < GONE { .None } else { stop(mut s, .Failed(.Gone)) }
+            }
             if s.stage != .Connecting { return .None }
             s.beats += 1
             // A locked computer has no picture, but it did answer.
@@ -140,6 +195,57 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
     }
 }
 
+priv fn choose(mut s: State, c: bloodmoon.choice.Choice) -> Option<Act> {
+    if c == s.choice { return .None }
+    let same = c.wish() == s.choice.wish()
+    s.choice = c
+    // Until the answer comes nobody knows what is used.
+    if !same { s.used = .None }
+    .Some(.Chosen)
+}
+
+/// Changes one number. The others stay as they were, also when a preset had them.
+priv fn number(mut s: State, custom: bloodmoon.choice.Custom) -> Option<Act> {
+    if custom == s.choice.numbers() { return .None }
+    let c = s.choice.open_advanced()
+    choose(mut s, bloodmoon.choice.Choice { custom, ..c })
+}
+
+priv fn next_bits(now: u32, up: bool) -> u32 {
+    let to = now
+    for m in bloodmoon.choice.MEGABITS {
+        if up && m > now { return m }
+        if !up && m < now { to = m }
+    }
+    to
+}
+
+/// The preset that the numbers belong to, also when the person set them one by one.
+pub fn State.preset(s: State) -> Option<bloodmoon.choice.Preset> {
+    for p in bloodmoon.choice.PRESETS { if p.custom() == s.choice.numbers() { return .Some(p) } }
+    .None
+}
+
+/// What the other computer does differently from what was chosen, or nothing.
+pub fn State.differs(s: State) -> str {
+    let .Some(u) = s.used else { return "" }
+    let n = s.choice.numbers()
+    let out: Vec<str> = []
+    if u.bits_per_second / 1_000_000 != n.megabits { out.push("${u.bits_per_second / 1_000_000} Mbit/s") }
+    if u.rate != n.rate { out.push("${u.rate} fps") }
+    let lines = std.num.min(u.size.width, u.size.height)
+    if s.screen is .Some(whole) {
+        let most = std.num.min(whole.width, whole.height)
+        let asked = if n.lines == 0 { most } else { std.num.min(n.lines.to_u32(), most) }
+        // A size is rounded to what the encoder takes.
+        if lines + 8 < asked || lines > asked + 8 { out.push("${lines}p") }
+    }
+    if u.codec != n.codec { out.push(codec_word(u.codec)) }
+    std.text.join(out, ", ")
+}
+
+priv fn codec_word(c: bloodmoon.wire.Codec) -> str { match c { .H264 => "H.264", .Hevc420 => "HEVC", .Hevc444 => "HEVC 4:4:4" } }
+
 priv fn begin(mut s: State) -> Option<Act> {
     let .Some(c) = s.target else { return .None }
     let address = c.address
@@ -148,6 +254,10 @@ priv fn begin(mut s: State) -> Option<Act> {
     s.beats = 0
     s.welcome = false
     s.status = .Showing
+    s.used = .None
+    s.screen = .None
+    s.fixed = false
+    s.settings = false
     .Some(.Begin { session: s.session, address })
 }
 
@@ -157,13 +267,16 @@ priv fn leave(mut s: State, to: Stage) {
     s.session += 1
     s.status = .Showing
     s.top = false
+    s.used = .None
+    s.fixed = false
 }
 
 /// Something came from outside.
 pub fn hear(mut s: State, note: Note) -> Option<Act> {
     match note {
         .Found(all) => { s.tailnet = .Running; s.computers = all.clone(); .None }
-        .NoTailscale => { s.tailnet = .Off; s.computers.clear(); .None }
+        .Asked => { s.asked = true; .None }
+        .NoTailnet(why) => { s.tailnet = why; s.asked = false; s.computers.clear(); .None }
         .Wants(msg) => step(mut s, msg)
         .Picture { session } => { if session == s.session && s.stage == .Connecting { s.stage = .Live { lost: false } }; .None }
         .NoNetwork { session } => if session == s.session { stop(mut s, .Failed(.NoNetwork)) } else { .None }
@@ -177,8 +290,10 @@ priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
     match news {
         // The Moon stays until there is a picture, so nobody looks at a black window.
         .Connected { .. } => { s.welcome = true; if s.stage is .Live { .. } { s.stage = .Live { lost: false } }; .None }
-        .Stream(_) | .Picture(_) | .PictureFixed => .None
-        .Lost => { if s.stage is .Live { .. } { s.stage = .Live { lost: true } }; .None }
+        .Stream(c) => { s.screen = .Some(c.screen); .None }
+        .Picture(use) => { s.used = .Some(use); s.fixed = false; .None }
+        .PictureFixed => { s.fixed = true; .None }
+        .Lost => { if s.stage == (.Live { lost: false }) { s.stage = .Live { lost: true }; s.beats = 0 }; .None }
         .Status(now) => { s.status = now; .None }
         .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoPicture))
         // The session asks for another picture by itself.
@@ -199,6 +314,10 @@ priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
 
 /// The person's keys and pointer belong to the other computer now.
 pub fn State.is_live(s: State) -> bool { s.stage == .Live { lost: false } }
+/// While the settings are open, keys and pointer are this computer's.
+pub fn State.has_hands(s: State) -> bool { s.is_live() && !s.settings }
+/// The strip lies over the picture in full screen.
+pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.settings }
 /// The other computer's screen is in the window, perhaps as it was last seen.
 pub fn State.has_screen(s: State) -> bool { s.stage is .Live { .. } }
 /// The picture is old, so it is shown darker.
@@ -206,4 +325,6 @@ pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || s.sta
 /// How much of the window's top the strip takes from the picture. In full screen it lies over the picture.
 pub fn State.inset(s: State) -> f32 { if s.full { 0.0 } else { STRIP } }
 /// How far down from the top edge the pointer belongs to the strip.
-pub fn State.strip(s: State) -> f32 { if s.full { if s.top { STRIP + s.menu } else { 0.0 } } else { STRIP } }
+pub fn State.strip(s: State) -> f32 { if s.settings { ALL } else if s.full { if s.top { STRIP + s.menu } else { 0.0 } } else { STRIP } }
+/// Farther down than any window reaches.
+priv const ALL: f32 = 100_000.0

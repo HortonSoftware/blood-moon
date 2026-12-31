@@ -1,6 +1,7 @@
-/// shots FOLDER FONTS
+/// shots FOLDER FONTS [NAME [WIDE HIGH]]
 ///
-/// Draws the app in every state and writes a PNG for each into FOLDER. FONTS is the folder with the website's fonts. The
+/// Draws the app in every state and in three sizes of its window, and writes a PNG for each into FOLDER. It also clicks: each picture whose name ends in
+/// "-click" fails when the click didn't do what it should. FONTS is the folder with the website's fonts. The
 /// computers and their screen are invented. No window opens.
 namespace bloodmoon.mac.shots
 
@@ -10,14 +11,25 @@ priv fn computer(n: u8, name: str, can: bloodmoon.app.Can) -> bloodmoon.app.Comp
 
 /// The app as it is in one picture.
 priv fn state(name: str) -> bloodmoon.app.State {
-    let s = bloodmoon.app.State { tailnet: .Running }
+    let s = bloodmoon.app.State { tailnet: .Running, asked: true }
     let some: Vec<bloodmoon.app.Computer> = [
         computer(1, "Studio", .Open), computer(2, "Workshop PC", .Open), computer(3, "Living room", .Silent), computer(4, "Old laptop", .Offline),
     ]
-    if name != "list-empty" && name != "list-off" { s.computers = some.clone() }
-    if name == "list-off" { s.tailnet = .Off }
-    if name == "list-long" {
-        let more = ["Attic", "Garage", "Kitchen", "Library", "Observatory", "Reading corner with a very long name", "Summer house"]
+    let without = ["list-empty", "list-off", "list-signed-out", "list-missing"].to_vec()
+    if !without.contains(name) { s.computers = some.clone() }
+    match name {
+        "list-off" => s.tailnet = .Off
+        "list-signed-out" => s.tailnet = .SignedOut
+        "list-missing" => s.tailnet = .Missing
+        "list-one" => s.computers = [some[0].clone()]
+        "list-none-sharing" => s.computers = [some[2].clone(), some[3].clone()]
+        _ => ()
+    }
+    let kept = bloodmoon.choice.Custom { megabits: 30, rate: 30, lines: 1440, codec: .Hevc444 }
+    if name.contains("settings") { s.settings = true }
+    if name.contains("advanced") { s.more = true; s.choice = bloodmoon.choice.Choice { advanced: true, custom: kept } }
+    if name.starts_with("list-long") {
+        let more = ["Attic", "Garage", "Kitchen", "Library", "Observatory", "Reading corner with a very long name of it", "Summer house"]
         for i in 0..more.len() { s.computers.push(computer(10 + i.to_u8(), more[i], if i < 4 { .Silent } else { .Offline })) }
     }
     if !name.starts_with("list") { s.target = .Some(some[0].clone()) }
@@ -27,10 +39,20 @@ priv fn state(name: str) -> bloodmoon.app.State {
         "connecting-locked" => { s.stage = .Connecting; s.beats = 60; s.status = .Locked }
         "connected" => s.stage = .Live { lost: false }
         "locked" => { s.stage = .Live { lost: false }; s.status = .Locked }
+        "connected-looks" => { s.stage = .Live { lost: false }; s.looks = true }
+        "connected-settings" => s.stage = .Live { lost: false }
+        "connected-settings-advanced" | "full-screen-settings-advanced" => {
+            s.stage = .Live { lost: false }
+            s.full = name.starts_with("full")
+            s.screen = .Some(bloodmoon.picture.Size { width: 3840, height: 2160 })
+            s.used = .Some(bloodmoon.wire.PictureUse { wish: 1, codec: .H264, size: bloodmoon.picture.Size { width: 2560, height: 1440 }, rate: 30, bits_per_second: 20_000_000 })
+        }
+        "connected-settings-old" => { s.stage = .Live { lost: false }; s.fixed = true }
         "reconnecting" => s.stage = .Live { lost: true }
         "full-screen" => { s.stage = .Live { lost: false }; s.full = true }
         "full-screen-top" => { s.stage = .Live { lost: false }; s.full = true; s.top = true }
         "cannot-connect" => s.stage = .Failed(.NoAnswer)
+        "gone" => s.stage = .Failed(.Gone)
         "needs-update" => s.stage = .Failed(.Version)
         "taken-over" => s.stage = .Taken
         _ => ()
@@ -38,13 +60,38 @@ priv fn state(name: str) -> bloodmoon.app.State {
     s
 }
 
-priv const NAMES: [str; 17] = [
-    "list", "list-long", "list-empty", "list-off", "list-pointer", "list-pointer-click", "connecting", "connecting-later", "connecting-locked", "connected", "locked", "reconnecting",
-    "full-screen", "full-screen-top", "cannot-connect", "needs-update", "taken-over",
+priv const NAMES: [str; 31] = [
+    "list", "list-one", "list-long", "list-long-end", "list-empty", "list-off", "list-signed-out", "list-missing", "list-none-sharing", "list-pointer", "list-row-click",
+    "list-corner-click", "list-settings", "list-settings-advanced", "list-settings-low-click", "list-settings-beside-click", "connecting", "connecting-later",
+    "connecting-locked", "connected", "connected-looks", "connected-settings", "connected-settings-advanced", "connected-settings-old", "locked", "reconnecting", "full-screen-top",
+    "full-screen-settings-advanced", "cannot-connect", "gone", "taken-over",
 ]
+priv const SIZES: [(f32, f32); 3] = [(900.0, 600.0), (1440.0, 900.0), (2235.0, 1400.0)]
 
-priv const WIDE: f32 = 960.0
-priv const HIGH: f32 = 640.0
+/// Where a picture's pointer goes, from the left and from the top.
+priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<(f32, f32)> {
+    let p = s.place(wide, high)
+    let b = s.bar()
+    match name {
+        "list-pointer" | "list-row-click" => .Some((wide / 2.0, p.below_top + 81.0 * p.scale))
+        "list-corner-click" => .Some((wide - (b.near + b.far) / 2.0, (b.top + b.foot) / 2.0))
+        "list-settings-low-click" => .Some((wide - 330.0, 95.0))
+        "list-settings-beside-click" => .Some((wide / 4.0, high / 2.0))
+        "list-long-end" => .Some((wide / 2.0, p.below_top + p.below_high / 2.0))
+        _ => .None
+    }
+}
+
+/// Whether a click did what it should.
+priv fn is_done(name: str, s: bloodmoon.app.State) -> bool {
+    match name {
+        "list-row-click" => s.stage == .Connecting && s.target is .Some(c) && c.name == "Workshop PC"
+        "list-corner-click" => s.settings && s.stage == .List
+        "list-settings-low-click" => s.settings && s.choice.preset == .Low
+        "list-settings-beside-click" => !s.settings && s.stage == .List
+        _ => true
+    }
+}
 
 /// An invented desktop: a sky, hills and two windows.
 priv fn screen(wide: u64, high: u64) -> Vec<u8> {
@@ -75,61 +122,76 @@ priv fn upload(mut w: ui.Window, p: bloodmoon.app.Pixels) -> ui.ImageId needs { 
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < 2 { std.sys.Stdio.eprintln("usage: shots FOLDER FONTS [NAME]"); return 2 }
-    let folder = args[0].clone()
-    let fonts = args[1].clone()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: shots FOLDER FONTS [NAME [WIDE HIGH]]"); return 2 }
     let only = if args.len() > 2 { args[2].clone() } else { "" }
-    let ground = moon.ground(moon.SIZE)
+    let sizes = SIZES.to_vec()
+    if args.len() > 4 { sizes = [((std.num.parse_u64(args[3]) ?? 900).to_f32(), (std.num.parse_u64(args[4]) ?? 600).to_f32())] }
     let failed: u64 = 0
     provide { ui.WindowHost } {
-        for name in NAMES {
-            if only != "" && only != name { continue }
-            let s = state(name)
-            let r = ui.app.Runner.open_headless<ui.app.Main, bloodmoon.app.Msg>()
-            r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.woff2")
-            r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.woff2")
-            let turns: u64 = 0
-            while turns < 8 && r.next(mut s, { _, mut sh => shell(mut sh) }, { _, s, mut v => bloodmoon.app.draw(s, mut v) }, { mut s, move m, _ => { let _ = bloodmoon.app.step(mut s, m) } }) {
-                turns += 1
-                if turns == 1 {
-                    let art = bloodmoon.app.Art {}
-                    let far = bloodmoon.app.shadow(s)
-                    let live = s.has_screen()
-                    let high = if s.full { HIGH } else { HIGH - bloodmoon.app.STRIP }
-                    let _ = r.with_window(ui.app.MAIN, { mut w =>
-                        art.sky = upload(mut w, bloodmoon.app.sky(ground))
-                        art.moon = upload(mut w, bloodmoon.app.moon_at(ground, far))
-                        art.open = upload(mut w, bloodmoon.app.small(.Open))
-                        art.silent = upload(mut w, bloodmoon.app.small(.Silent))
-                        art.offline = upload(mut w, bloodmoon.app.small(.Offline))
-                        art.fade = upload(mut w, bloodmoon.app.fade())
-                        if live {
-                            art.screen = w.upload_image(screen(WIDE.to_u64() * 2, high.to_u64() * 2), WIDE.to_u64() * 2, high.to_u64() * 2)
-                            art.screen_wide = WIDE
-                            art.screen_high = high
-                        }
-                    })
-                    s.art = art
-                    r.invalidate_all()
-                }
-                if turns == 3 && name.starts_with("list-pointer") { point(mut r, 3, 330.0, 420.0) }
-                if turns == 4 && name == "list-pointer-click" { point(mut r, 4, 330.0, 420.0) }
-                if turns == 5 && name == "list-pointer-click" { point(mut r, 5, 330.0, 420.0) }
+        for (wide, high) in sizes {
+            for name in NAMES {
+                if only != "" && only != name { continue }
+                let path = "${args[0]}/$name-${wide.to_u64()}x${high.to_u64()}.png"
+                let good = shot(name, path, args[1], wide, high)
+                if !good { failed += 1 }
+                std.sys.Stdio.eprintln("$name $wide by $high ${if good { "ok" } else { "FAILED" }}")
             }
-            let path = "$folder/$name.png"
-            let good = false
-            let _ = r.with_window(ui.app.MAIN, { mut w => good = w.screenshot(path) })
-            // The click reached the second computer.
-            if name == "list-pointer-click" && !(s.stage == .Connecting && s.target is .Some(c) && c.name == "Workshop PC") { good = false }
-            if !good { failed += 1 }
-            std.sys.Stdio.eprintln("$name ${if good { "ok" } else { "FAILED" }}")
-            r.close()
         }
     }
     if failed == 0 { 0 } else { 1 }
 }
 
-priv fn shell(mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
-    sh.window_with(ui.app.MAIN, "Blood Moon", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: WIDE, h: HIGH }, toolbar: .Unified {} } })
+priv fn shot(name: str, path: str, fonts: str, wide: f32, high: f32) -> bool needs { ui.WindowHost } {
+    let s = state(name)
+    let r = ui.app.Runner.open_headless<ui.app.Main, bloodmoon.app.Msg>()
+    r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.woff2")
+    r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.woff2")
+    let turns: u64 = 0
+    let place = s.place(wide, high)
+    while turns < 10 && r.next(mut s, { _, mut sh => shell(mut sh, wide, high) }, { _, s, mut v => bloodmoon.app.draw(s, mut v) }, { mut s, move m, _ => { let _ = bloodmoon.app.step(mut s, m) } }) {
+        turns += 1
+        // A click may lead to a page with another Moon.
+        let now = s.place(wide, high)
+        if turns == 1 || now != place {
+            place = now
+            pictures(mut s, mut r, place, wide, high)
+        }
+        let .Some((x, y)) = spot(name, state(name), wide, high) else { continue }
+        if turns == 3 { point(mut r, 3, x, y) }
+        if turns == 4 && name.ends_with("-click") { point(mut r, 4, x, y) }
+        if turns == 5 && name.ends_with("-click") { point(mut r, 5, x, y) }
+        if turns == 4 && name.ends_with("-end") { let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.post_event(6, 0, 0, -160_000) } }) }
+    }
+    let good = false
+    let _ = r.with_window(ui.app.MAIN, { mut w => good = w.screenshot(path) })
+    r.close()
+    good && is_done(name, s)
+}
+
+priv fn pictures(mut s: bloodmoon.app.State, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, p: bloodmoon.app.Place, wide: f32, high: f32) needs { ui.WindowHost } {
+    let ground = moon.ground(p.dots)
+    let art = bloodmoon.app.Art {}
+    let far = bloodmoon.app.shadow(s)
+    let live = s.has_screen()
+    let below = if s.full { high } else { high - bloodmoon.app.STRIP }
+    let _ = r.with_window(ui.app.MAIN, { mut w =>
+        art.sky = upload(mut w, bloodmoon.app.sky(ground, p.dot))
+        art.moon = upload(mut w, bloodmoon.app.moon_at(ground, far, p.dot))
+        art.open = upload(mut w, bloodmoon.app.small(.Open, p.small_dot()))
+        art.silent = upload(mut w, bloodmoon.app.small(.Silent, p.small_dot()))
+        art.offline = upload(mut w, bloodmoon.app.small(.Offline, p.small_dot()))
+        art.fade = upload(mut w, bloodmoon.app.fade())
+        if live {
+            art.screen = w.upload_image(screen(wide.to_u64(), below.to_u64()), wide.to_u64(), below.to_u64())
+            art.screen_wide = wide
+            art.screen_high = below
+        }
+    })
+    s.art = art
+    r.invalidate_all()
+}
+
+priv fn shell(mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>, wide: f32, high: f32) {
+    sh.window_with(ui.app.MAIN, "Blood Moon", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: wide, h: high }, toolbar: .Unified {} } })
     sh.frame()
 }

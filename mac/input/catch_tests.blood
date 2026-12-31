@@ -36,13 +36,22 @@ priv fn post_key(app: Event, window: i64, kind: u64, code: u16, flags: u64) need
     let nothing = Post.string(Post.string_class(), c"")
     Post.post(app, Post.key(Events.event_class(), kind, bloodmoon.mac.show.Point { x: 0.0, y: 0.0 }, flags, 1.0, window, .None, nothing, nothing, false, code), false)
 }
+priv fn post_clicks(app: Event, window: i64, clicks: i64, x: f64, y: f64) needs { Post, Events } {
+    Post.post(app, Post.mouse(Events.event_class(), 1, bloodmoon.mac.show.Point { x, y }, 0, 1.0, window, .None, 0, clicks, 0.0), false)
+}
+/// What a press there would do, without doing it: a window that nobody sees must not be moved to the front.
+priv fn pressed(app: Event, catcher: u64, window: i64, clicks: i64, x: f64, y: f64) -> str needs { Events, Bars, Post } {
+    let e = Post.mouse(Events.event_class(), 1, bloodmoon.mac.show.Point { x, y }, 0, 1.0, window, .None, 0, clicks, 0.0)
+    let _ = app
+    match std.hot.with_box_mut<Catcher, Pressed>(catcher, { mut c => c.press(e) }) { .Not => "not", .Move(_) => "move", .Twice(_) => "twice" }
+}
 priv fn post_mouse(app: Event, window: i64, kind: u64, x: f64, y: f64) needs { Post, Events } {
     Post.post(app, Post.mouse(Events.event_class(), kind, bloodmoon.mac.show.Point { x, y }, 0, 1.0, window, .None, 0, 1, 0.0), false)
 }
 
 @target(os: "macos")
 test "events for the other computer never reach the window's own code, and all others do" {
-    provide { std.Unsafe, Events, Classes, Post, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest } {
+    provide { std.Unsafe, Events, Classes, Bars, Post, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest } {
         let .Some(catcher) = Catcher.begin(-1, true) else { assert false; return () }
         let app = Classes.app(Classes.app_class())
         let w = bloodmoon.mac.show.Window.open("test", 800.0, 640.0, .Hidden)?
@@ -52,6 +61,31 @@ test "events for the other computer never reach the window's own code, and all o
         post_key(app, number, 10, 0, 0)
         post_mouse(app, number, 5, 400.0, 300.0)
         assert left_over(app) == [10, 5]
+        // The top is the window's title bar, but its button isn't. The window is 640 high, and the Mac counts from the bottom.
+        catch_bar(catcher, Bar { high: 44.0, near: 8.0, far: 98.0, top: 8.0, foot: 32.0 })
+        assert pressed(app, catcher, number, 1, 400.0, 620.0) == "move" && pressed(app, catcher, number, 2, 400.0, 620.0) == "twice"
+        assert pressed(app, catcher, number, 1, 750.0, 620.0) == "not" && pressed(app, catcher, number, 2, 400.0, 300.0) == "not"
+        post_clicks(app, number, 1, 750.0, 620.0)
+        post_clicks(app, number, 2, 750.0, 620.0)
+        assert left_over(app) == [1, 1]
+        // A real double click, unless this Mac is set to put windows into the Dock.
+        let any = Post.mouse(Events.event_class(), 1, bloodmoon.mac.show.Point { x: 1.0, y: 1.0 }, 0, 1.0, number, .None, 0, 1, 0.0)
+        let .Some(mine) = Bars.window(any) else { assert false; return () }
+        let .Some(all) = Bars.content(mine) else { assert false; return () }
+        if twice() == .Zoom {
+            post_clicks(app, number, 2, 400.0, 620.0)
+            assert left_over(app) == []
+            let large = Bars.frame(all)
+            assert large.width > 800.0 && large.height > 640.0
+            // And back. The place is another one now, because the window is higher.
+            post_clicks(app, number, 2, 400.0, large.height - 20.0)
+            assert left_over(app) == []
+            assert Bars.frame(all).width == 800.0 && Bars.frame(all).height == 640.0
+        }
+        assert !bloodmoon.mac.show.Kit.is_visible(bloodmoon.mac.show.Guest.item(windows, 0))
+        catch_bar(catcher, Bar {})
+        on_settings(app, app, .None)
+        assert next_ask(catcher) == .Some(.Settings)
 
         let .Some(pane) = bloodmoon.mac.show.Pane.open(true) else { assert false; return () }
         let board = pane.board()

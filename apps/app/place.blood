@@ -1,0 +1,106 @@
+/// Where everything lies in the window, by its size alone. The Moon and what is below it are one block, placed in the middle and
+/// scaled together, so that no size leaves the window half empty.
+namespace bloodmoon.app
+
+/// The strip at the top of the pages without another screen, where the Mac's three buttons and `Settings` lie.
+pub const BAR: f32 = 44.0
+/// The least air at the foot and at both sides.
+priv const FOOT: f32 = 28.0
+priv const SIDE: f32 = 40.0
+/// How wide the name is against the Moon that it lies on. The website has 600 dots on 380.
+priv const NAME: f32 = 600.0 / 380.0
+
+@derive(Copy, Eq, Show)
+pub struct Place {
+    /// How large words and rows are.
+    pub scale: f32,
+    /// The Moon: how many dots wide, and how many pixels of a sharp display wide each dot is.
+    pub dots: u64,
+    pub dot: u64,
+    /// In points from the top of the window.
+    pub moon_top: f32,
+    pub below_top: f32,
+    pub below_high: f32,
+    pub wide: f32,
+    /// There is more than fits, so it scrolls.
+    pub long: bool,
+}
+
+/// The Moon's width in points.
+pub fn Place.moon(p: Place) -> f32 { (p.dots * p.dot).to_f32() / 2.0 }
+/// How many pixels each dot of a computer's small moon is. In between, the moon stays small, so that its dots stay sharp.
+pub fn Place.small_dot(p: Place) -> u64 { if p.scale >= 1.5 { 3 } else { 2 } }
+/// How many dots the name is wide. An even number, or it would lie half a dot beside the Moon's.
+pub fn name_dots(dots: u64) -> u64 { dots * 600 / 380 / 2 * 2 }
+
+/// `below` is how high the rest is at scale 1.
+pub fn place(wide: f32, high: f32, below: f32) -> Place {
+    let by = std.f32.min(wide / 960.0, high / 640.0)
+    let scale: f32 = if by < 1.3 { 1.0 } else if by < 1.7 { 1.25 } else { 1.5 }
+    let gap = 36.0 * scale
+    let room = std.f32.max(high - BAR - FOOT, 200.0)
+    let most = std.f32.min(high * 0.52, std.f32.max(wide - 2.0 * SIDE, 200.0) / NAME)
+    // A long list gets the room, but there is always a Moon.
+    let least = std.f32.min(most, std.f32.max(132.0, high * 0.24))
+    let side = std.f32.clamp(room - gap - below * scale, least, most)
+    // Near the website's 380 dots, so that they look the same everywhere and are drawn as fast.
+    let dot = std.num.max<u64>((side * 2.0 / 380.0 + 0.5).to_u64(), 2)
+    let dots = (side * 2.0 / dot.to_f32()).to_u64() / 4 * 4
+    let moon = (dots * dot).to_f32() / 2.0
+    let left = room - gap - moon
+    let long = below * scale > left + 0.5
+    let whole = moon + gap + (if long { left } else { below * scale })
+    // In the middle of the window, not of what the strip leaves, unless that would touch the strip.
+    let top = std.f32.round(std.f32.clamp((high - whole) / 2.0, BAR, std.f32.max(high - FOOT - whole, BAR)))
+    let under = top + moon + gap
+    Place {
+        scale, dots, dot, moon_top: top, below_top: under, long,
+        // A long list runs to the edge and fades there.
+        below_high: if long { std.f32.max(high - under, 0.0) } else { below * scale },
+        wide: std.f32.min(520.0 * scale, wide - 2.0 * SIDE),
+    }
+}
+
+/// How high the things under the Moon are at scale 1.
+priv const ROW: f32 = 54.0
+/// One line and one button.
+priv const LINE: f32 = 104.0
+/// A computer's name, what happens, and the buttons.
+priv const ONE: f32 = 152.0
+
+/// True when the person needs to be told how a computer comes into the list.
+pub fn State.needs_setup(s: State) -> bool { s.tailnet == .Running && s.asked && !s.computers.any({ c => c.can == .Open }) }
+
+pub fn State.place(s: State, wide: f32, high: f32) -> Place {
+    let below = if s.stage != .List { ONE } else if s.computers.is_empty() { LINE } else {
+        s.computers.len().to_f32() * ROW + (if s.needs_setup() { LINE + 20.0 } else { 0.0 })
+    }
+    place(wide, high, below)
+}
+
+/// The part of the window's top that moves the window and takes double clicks. The buttons in it are left out.
+@derive(Copy, Eq, Show)
+pub struct Bar {
+    pub high: f32,
+    /// How far the buttons begin and end from the right edge, and from the top.
+    pub near: f32,
+    pub far: f32,
+    pub top: f32,
+    pub foot: f32,
+}
+
+/// How high a button in the strip is, how far it is from the edge, and how far from the next one.
+priv const KEY: f32 = 24.0
+priv const EDGE: f32 = 8.0
+priv const APART: f32 = 6.0
+
+/// How wide a button with this word is. Fixed, because `bar` has to know it without drawing. All letters are equally wide.
+priv fn wide_of(word: str) -> f32 { std.f32.ceil(word.len().to_f32() * 8.4) + 22.0 }
+priv fn full_word(s: State) -> str { if s.full { "Exit full screen" } else { "Full screen" } }
+
+pub fn State.bar(s: State) -> Bar {
+    let one = wide_of("Settings")
+    if !s.has_screen() { return Bar { high: if s.full { 0.0 } else { BAR }, near: EDGE, far: EDGE + one, top: EDGE, foot: EDGE + KEY } }
+    let all = one + APART + wide_of(full_word(s)) + APART + wide_of("Disconnect")
+    Bar { high: if s.full { 0.0 } else { STRIP }, near: EDGE, far: EDGE + all, top: 4.0, foot: 4.0 + KEY }
+}

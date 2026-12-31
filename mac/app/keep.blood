@@ -1,0 +1,34 @@
+/// What this app remembers on this Mac: in its preferences, where `defaults read` finds it too.
+namespace bloodmoon.mac.app
+
+@derive(Copy) @repr(transparent)
+pub struct Thing { priv raw: u64 }
+
+pub extern service Defaults {
+    @objc_class("NSUserDefaults") fn class() -> Thing
+    @objc_class("NSString") fn string_class() -> Thing
+    @objc("standardUserDefaults") fn standard(c: Thing) -> Thing
+    @objc("alloc") fn alloc(c: Thing) -> Thing
+    @objc("initWithSuiteName:") fn open(d: Thing, name: Thing) -> Option<Thing>
+    @objc("removePersistentDomainForName:") fn forget(d: Thing, name: Thing)
+    @objc("stringWithUTF8String:") fn string(c: Thing, s: std.ffi.CStr) -> Thing
+    @objc("UTF8String") fn utf8(s: Thing) -> std.ffi.CStr
+    @objc("stringForKey:") fn read(d: Thing, key: Thing) -> Option<Thing>
+    @objc("setObject:forKey:") fn write(d: Thing, value: Thing, key: Thing)
+}
+
+priv fn key() -> Thing needs { Defaults } { Defaults.string(Defaults.string_class(), c"picture") }
+
+/// The choice as it was left, or the usual one. A line from a newer program counts as none.
+pub fn kept(d: Thing) -> bloodmoon.choice.Choice needs { Defaults } {
+    let .Some(line) = Defaults.read(d, key()) else { return bloodmoon.choice.Choice {} }
+    bloodmoon.choice.from_text(Defaults.utf8(line).to_str() ?? "") ?? bloodmoon.choice.Choice {}
+}
+
+pub fn keep(d: Thing, c: bloodmoon.choice.Choice) needs { Defaults } {
+    provide { std.mem.Arena } {
+        // Only a zero byte in it could fail, and the choice's line is words and numbers.
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(c.text())
+        if made is .Ok(line) { Defaults.write(d, Defaults.string(Defaults.string_class(), line), key()) }
+    }
+}

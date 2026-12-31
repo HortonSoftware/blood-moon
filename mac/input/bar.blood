@@ -1,0 +1,123 @@
+/// The top of the window. The app draws over the Mac's own title bar, so this does what a title bar does: dragging moves the
+/// window, and a double click does what the person chose in System Settings.
+namespace bloodmoon.mac.input
+
+pub extern service Bars {
+    @objc_class("NSUserDefaults") fn defaults_class() -> Event
+    @objc_class("NSString") fn string_class() -> Event
+    @objc_class("NSMenuItem") fn item_class() -> Event
+    @objc("stringWithUTF8String:") fn string(c: Event, s: std.ffi.CStr) -> Event
+    @objc("standardUserDefaults") fn defaults(c: Event) -> Event
+    @objc("stringForKey:") fn read(d: Event, key: Event) -> Option<Event>
+    @objc("isEqualToString:") fn is_same(a: Event, b: Event) -> bool
+    @objc("window") fn window(e: Event) -> Option<Event>
+    @objc("contentView") fn content(w: Event) -> Option<Event>
+    @objc("locationInWindow") fn place(e: Event) -> bloodmoon.mac.show.Point
+    @objc("frame") fn frame(v: Event) -> bloodmoon.mac.show.Rect
+    @objc("clickCount") fn clicks(e: Event) -> i64
+    @objc("isKeyWindow") fn is_key(w: Event) -> bool
+    @objc("makeKeyAndOrderFront:") fn to_front(w: Event, sender: Option<Event>)
+    @objc("activate") fn activate(a: Event)
+    @objc("performWindowDragWithEvent:") fn drag(w: Event, e: Event)
+    @objc("performZoom:") fn zoom(w: Event, sender: Option<Event>)
+    @objc("performMiniaturize:") fn shrink(w: Event, sender: Option<Event>)
+    @objc("mainMenu") fn menu(a: Event) -> Option<Event>
+    @objc("itemAtIndex:") fn item(m: Event, i: i64) -> Option<Event>
+    @objc("submenu") fn below(i: Event) -> Option<Event>
+    @objc("insertItem:atIndex:") fn put(m: Event, i: Event, at: i64)
+    @objc("alloc") fn alloc(c: Event) -> Event
+    @objc("release") fn release(o: Event)
+    @objc("initWithTitle:action:keyEquivalent:") fn new_item(i: Event, title: Event, action: Event, key: Event) -> Event
+    @objc("setTarget:") fn set_target(i: Event, to: Event)
+}
+
+/// Where the top moves the window, in points. The buttons in it are the app's: they lie from `near` to `far` from the right
+/// edge, and from `top` to `foot`. `high` is 0 when there is no such part.
+@derive(Copy, Eq, Show)
+pub struct Bar { pub high: f64 = 0.0, pub near: f64 = 0.0, pub far: f64 = 0.0, pub top: f64 = 0.0, pub foot: f64 = 0.0 }
+
+/// The Mac's own three buttons lie within this.
+priv const LIGHTS: (f64, f64) = (80.0, 32.0)
+
+/// Whether a press there is the title bar's: `left`, `right` and `up` are how far it is from those edges.
+pub fn Bar.has(b: Bar, left: f64, right: f64, up: f64) -> bool {
+    // At the edges the pointer changes the window's size.
+    if up < FRAME - 1.0 || up >= b.high || left < FRAME || right < FRAME { return false }
+    if left < LIGHTS.0 && up < LIGHTS.1 { return false }
+    !(right >= b.near && right <= b.far && up >= b.top && up <= b.foot)
+}
+
+/// What a double click on a title bar does.
+@derive(Copy, Eq, Show)
+pub enum Twice { Zoom, Shrink, Nothing }
+
+/// What the person chose in System Settings. "Fill" is the Mac's zoom here: this window has no size that it likes best, so both fill the screen.
+pub fn twice() -> Twice needs { Bars } {
+    let key = Bars.string(Bars.string_class(), c"AppleActionOnDoubleClick")
+    let .Some(now) = Bars.read(Bars.defaults(Bars.defaults_class()), key) else { return .Zoom }
+    if Bars.is_same(now, Bars.string(Bars.string_class(), c"None")) { return .Nothing }
+    if Bars.is_same(now, Bars.string(Bars.string_class(), c"Minimize")) { return .Shrink }
+    .Zoom
+}
+
+/// What a press on the title bar does. The window that it is in comes back with it.
+enum Pressed { Not, Move(Event), Twice(Event) }
+
+fn Catcher.press(c: Catcher, event: Event) -> Pressed needs { Events, Bars } {
+    if Events.kind(event) != 1 { return .Not }
+    // A button that is down over there comes first.
+    if !c.session.is_empty() && c.session[0].hands.holds() { return .Not }
+    let .Some(window) = Bars.window(event) else { return .Not }
+    let .Some(content) = Bars.content(window) else { return .Not }
+    let at = Bars.place(event)
+    let inside = Bars.frame(content)
+    if !c.bar.has(at.x, inside.width - at.x, inside.height - at.y) { return .Not }
+    if Bars.clicks(event) == 2 { .Twice(window) } else { .Move(window) }
+}
+
+/// Does it. True when the press is used up.
+fn act(p: Pressed, app: Event, event: Event) -> bool needs { Bars } {
+    match p {
+        .Not => false
+        .Move(window) => {
+            // A press on a window behind others brings it to the front, as on every title bar.
+            if !Bars.is_key(window) { Bars.activate(app); Bars.to_front(window, .None) }
+            Bars.drag(window, event)
+            true
+        }
+        .Twice(window) => {
+            match twice() {
+                .Zoom => Bars.zoom(window, .None)
+                .Shrink => Bars.shrink(window, .None)
+                .Nothing => ()
+            }
+            true
+        }
+    }
+}
+
+/// The window's top as it is now.
+pub fn catch_bar(catcher: u64, bar: Bar) { std.hot.with_box_mut<Catcher, ()>(catcher, { mut c => c.bar = bar }) }
+
+/// Puts "Settings…" with Command-comma where every Mac app has it. Once, after the program made its menu.
+pub fn add_settings() -> bool needs { Classes, Bars } {
+    let app = Classes.app(Classes.app_class())
+    let .Some(all) = Bars.menu(app) else { return false }
+    let .Some(first) = Bars.item(all, 0) else { return false }
+    let .Some(menu) = Bars.below(first) else { return false }
+    let title = Bars.string(Bars.string_class(), c"Settings…")
+    let item = Bars.new_item(Bars.alloc(Bars.item_class()), title, Classes.selector(c"bloodmoonSettings:"), Bars.string(Bars.string_class(), c","))
+    Bars.set_target(item, app)
+    Bars.put(menu, item, 0)
+    Bars.release(item)
+    true
+}
+
+@c_fn("bloodmoon_mac_settings")
+pub fn on_settings(app: Event, _name: Event, _sender: Option<Event>) {
+    provide { Classes } {
+        let catcher: u64 = 0
+        let _ = Classes.get_field(app, c"catcher", mut catcher)
+        let _ = std.hot.try_with_box_mut<Catcher, ()>(catcher, { mut c => c.ask(.Settings) })
+    }
+}

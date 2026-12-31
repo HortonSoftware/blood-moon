@@ -14,7 +14,7 @@ priv const STATUS: str = """
 """
 
 test "only the person's own computers are listed, those that are on first" {
-    let all = read_status(std.bytes.of_str(STATUS)) ?? []
+    let .Computers(all) = read_status(std.bytes.of_str(STATUS)) else { assert false; return () }
     let names = all.map({ c => c.name.clone() })
     assert names == ["attic", "Kitchen PC", "Studio 1", "Studio"]
     assert all[1].address == std.sys.Ipv4Addr.from_octets([100, 64, 0, 2])
@@ -22,9 +22,11 @@ test "only the person's own computers are listed, those that are on first" {
 }
 
 test "a stopped Tailscale and nonsense are no list" {
-    assert read_status(b"{\"BackendState\":\"Stopped\",\"Self\":{\"UserID\":7}}") is .None
-    assert read_status(b"not running") is .None
-    assert read_status(b"{\"BackendState\":\"Running\",\"Self\":{\"UserID\":7},\"Peer\":null}") == .Some([])
+    assert read_status(b"{\"BackendState\":\"Stopped\",\"Self\":{\"UserID\":7}}") == .No(.Off)
+    assert read_status(b"{\"BackendState\":\"NeedsLogin\"}") == .No(.SignedOut)
+    assert read_status(b"{\"BackendState\":\"Starting\"}") == .No(.Unknown)
+    assert read_status(b"not running") == .No(.Off)
+    assert read_status(b"{\"BackendState\":\"Running\",\"Self\":{\"UserID\":7},\"Peer\":null}") == .Computers([])
 }
 
 priv fn some() -> State {
@@ -159,4 +161,103 @@ test "one lost answer doesn't change the list" {
     round = s.computers.clone()
     a.round(mut round, [])
     assert round[0].can == .Silent
+}
+
+test "Moon and list are one block in the middle at every size, and nothing lies outside" {
+    for (wide, high) in [(640.0f32, 480.0f32), (900.0, 600.0), (960.0, 640.0), (1440.0, 900.0), (2235.0, 1400.0), (700.0, 1300.0), (2200.0, 520.0), (5000.0, 2800.0)] {
+        for rows in [1.0f32, 3.0, 4.0, 11.0, 40.0] {
+            let p = place(wide, high, rows * 54.0)
+            let end = p.below_top + p.below_high
+            assert p.moon_top >= BAR && end <= high + 0.5
+            assert name_dots(p.dots).to_f32() * p.dot.to_f32() / 2.0 <= wide
+            assert p.below_top >= p.moon_top + p.moon() && p.wide <= wide
+            // As much air above as below, as far as the strip lets it.
+            if !p.long && p.moon_top > BAR { assert std.f32.abs(p.moon_top - (high - end)) <= 2.0 }
+            assert p.long == (p.below_high < rows * 54.0 * p.scale || end >= high)
+            assert p.below_high >= 100.0 || !p.long
+        }
+    }
+    // It grows with the window, and a long list makes the Moon smaller.
+    assert place(2235.0, 1400.0, 162.0).moon() > 1.5 * place(960.0, 640.0, 162.0).moon()
+    assert place(960.0, 640.0, 594.0).moon() < place(960.0, 640.0, 162.0).moon() * 0.6
+}
+
+test "a choice is told once, one number keeps the others, and the preset shows by itself" {
+    let s = some()
+    assert s.preset() == .Some(.High)
+    assert step(mut s, .Pick(.High)) is .None
+    assert step(mut s, .Pick(.Low)) == .Some(.Chosen)
+    assert s.choice.wish().bits_per_second == 8_000_000 && !s.choice.advanced
+    assert step(mut s, .Bits { up: true }) == .Some(.Chosen)
+    assert s.choice.advanced && s.choice.numbers() == bloodmoon.choice.Custom { megabits: 10, ..bloodmoon.choice.Preset.Low.custom() }
+    assert s.preset() is .None
+    let _ = step(mut s, .Bits { up: false })
+    assert s.preset() == .Some(.Low)
+    let _ = step(mut s, .Bits { up: false })
+    assert step(mut s, .Bits { up: false }) is .None
+    assert s.choice.numbers().megabits == 5
+    assert step(mut s, .Codec(.H264)) == .Some(.Chosen) && step(mut s, .Rate(30)) == .Some(.Chosen) && step(mut s, .Lines(720)) == .Some(.Chosen)
+    assert step(mut s, .Lines(720)) is .None
+    assert bloodmoon.choice.from_text(s.choice.text()) == .Some(s.choice)
+}
+
+test "what the other computer really uses is said only where it is something else" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let use = bloodmoon.wire.PictureUse { wish: 1, codec: .Hevc444, size: bloodmoon.picture.Size { width: 3840, height: 2160 }, rate: 60, bits_per_second: 40_000_000 }
+    s.screen = .Some(use.size)
+    let _ = hear(mut s, .News { session: 1, news: .Picture(use) })
+    assert s.differs() == ""
+    let _ = hear(mut s, .News { session: 1, news: .Picture(bloodmoon.wire.PictureUse { codec: .H264, bits_per_second: 20_000_000, ..use }) })
+    assert s.differs() == "20 Mbit/s, H.264"
+    // A new choice hasn't been answered yet.
+    let _ = step(mut s, .Pick(.Low))
+    assert s.differs() == ""
+    let _ = hear(mut s, .News { session: 1, news: .Picture(bloodmoon.wire.PictureUse { codec: .Hevc420, bits_per_second: 8_000_000, ..use }) })
+    assert s.differs() == "2160p"
+    let _ = hear(mut s, .News { session: 1, news: .PictureFixed })
+    assert s.fixed
+}
+
+test "a lost computer is given up after half a minute, and one that comes back is not" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .Picture { session: 1 })
+    for _ in 0..3u64 {
+        let _ = hear(mut s, .News { session: 1, news: .Lost })
+        for _ in 0..GONE - 1 { assert step(mut s, .Beat) is .None }
+        let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true } })
+        assert s.is_live()
+    }
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    for _ in 0..GONE - 1 { let _ = step(mut s, .Beat) }
+    assert step(mut s, .Beat) is .Some(.End)
+    assert s.stage == .Failed(.Gone)
+    assert step(mut s, .Again) is .Some(.Begin { .. })
+}
+
+test "open settings take the keys back from the other computer" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .Picture { session: 1 })
+    assert s.has_hands()
+    let _ = step(mut s, .Settings)
+    assert s.is_live() && !s.has_hands()
+    s.full = true
+    assert s.has_strip() && s.strip() > 5000.0
+    let _ = step(mut s, .Settings)
+    assert s.has_hands() && !s.has_strip() && s.strip() == 0.0
+}
+
+test "an empty list says what is missing, and setting up is offered only after all had time to answer" {
+    let s = some()
+    s.computers[0].can = .Silent
+    assert !s.needs_setup()
+    let _ = hear(mut s, .Asked)
+    assert s.needs_setup()
+    s.computers[0].can = .Open
+    assert !s.needs_setup()
+    let _ = hear(mut s, .NoTailnet(.SignedOut))
+    assert s.tailnet == .SignedOut && s.computers.is_empty()
+    assert step(mut s, .Visit(.Tailscale)) == .Some(.Visit(.Tailscale))
 }

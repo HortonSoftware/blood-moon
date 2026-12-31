@@ -13,6 +13,8 @@ pub extern service Classes {
     fn selector(name: std.ffi.CStr) -> Event = "sel_registerName"
     fn set_field(o: Event, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
     fn get_field(o: Event, name: std.ffi.CStr, mut out: u64) -> u64 = "object_getInstanceVariable"
+    fn add_action(c: Event, name: Event, call: std.ffi.CFn<fn(Event, Event, Option<Event>) -> ()>, about: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("bloodmoon_mac_settings") fn on_settings() -> std.ffi.CFn<fn(Event, Event, Option<Event>) -> ()>
     @c_symbol("bloodmoon_mac_next_event") fn on_next() -> std.ffi.CFn<fn(Event, Event, u64, Option<Event>, Option<Event>, bool) -> Option<Event>>
     @objc("sharedApplication") fn app(c: Event) -> Event
     @objc("setActivationPolicy:") fn set_policy(a: Event, p: i64) -> bool
@@ -26,6 +28,8 @@ pub extern service Classes {
 pub enum Ask {
     Leave,
     FullScreen,
+    /// From the menu.
+    Settings,
     /// In full screen the pointer reached the top edge, or left what is shown there.
     Top(bool),
 }
@@ -39,7 +43,7 @@ priv const SLACK: f64 = 10.0
 priv struct Session { hands: Hands, pane: bloodmoon.mac.show.Pane, strip: f64, full: bool, top: bool, in_strip: bool, live: bool }
 
 /// What lies behind the program's `NSApplication`. `session` has one entry while another screen is shown, and else none.
-pub struct Catcher { priv session: Vec<Session>, priv asks: Vec<Ask>, priv bell: i32, priv class: u64 }
+pub struct Catcher { priv session: Vec<Session>, priv asks: Vec<Ask>, priv bell: i32, priv class: u64, priv bar: Bar }
 
 /// Makes this program's `NSApplication`. It has to come before anything else that uses AppKit. A byte is sent into the
 /// socket `bell` for each `Ask`. `quiet` keeps the program out of the Dock, for checks. Returns the address for the functions below.
@@ -47,10 +51,11 @@ pub fn Catcher.begin(bell: i32, quiet: bool) -> Option<u64> needs { std.Unsafe, 
     let class = Classes.new_class(Classes.app_class(), c"BloodmoonApplication", 0)?
     let good = Classes.add_field(class, c"catcher", 8, 3, c"Q")
         && Classes.add_method(class, Classes.selector(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), Classes.on_next(), c"@@:Q@@B")
+        && Classes.add_action(class, Classes.selector(c"bloodmoonSettings:"), Classes.on_settings(), c"v@:@")
     Classes.finish(class)
     let app = Classes.app(class)
     if !good { return .None }
-    let catcher = std.hot.box_new<Catcher>(Catcher { session: [], asks: [], bell, class: class.raw })
+    let catcher = std.hot.box_new<Catcher>(Catcher { session: [], asks: [], bell, class: class.raw, bar: Bar {} })
     // Zero when there was a plain `NSApplication` already.
     if Classes.set_field(app, c"catcher", catcher) == 0 { return .None }
     if quiet { let _ = Classes.set_policy(app, 1) }
@@ -133,7 +138,7 @@ priv fn Session.settle(mut s: Session) needs { Events, bloodmoon.mac.show.Kit } 
     if !s.hands.focused { s.pane.hide_cursor(false) }
 }
 
-priv fn Catcher.ask(mut c: Catcher, a: Ask) needs { Classes } {
+fn Catcher.ask(mut c: Catcher, a: Ask) needs { Classes } {
     c.asks.push(a)
     let _ = Classes.send(c.bell, [1u8], 0x80)
 }
@@ -190,7 +195,7 @@ priv fn Session.point(mut s: Session, event: u64, seen: Seen) -> (Wish, Option<b
 /// AppKit's own way to the next event, and then ours.
 @c_fn("bloodmoon_mac_next_event")
 pub fn on_next_event(app: Event, _name: Event, mask: u64, until: Option<Event>, mode: Option<Event>, take: bool) -> Option<Event> {
-    provide { std.Unsafe, Events, Classes, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+    provide { std.Unsafe, Events, Classes, Bars, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
         let catcher: u64 = 0
         let _ = Classes.get_field(app, c"catcher", mut catcher)
         let class = std.hot.try_with_box_mut<Catcher, u64>(catcher, { mut c => c.class }) ?? 0
@@ -198,6 +203,9 @@ pub fn on_next_event(app: Event, _name: Event, mask: u64, until: Option<Event>, 
             let e = Classes.next(app, Event { raw: class }, mask, until, mode, take)
             let .Some(event) = e else { return .None }
             if !take { return e }
+            // Outside of the box, because moving the window asks for events again.
+            let pressed = std.hot.try_with_box_mut<Catcher, Pressed>(catcher, { mut c => c.press(event) }) ?? .Not
+            if act(pressed, app, event) { continue }
             // While the window's own code holds the catcher there is nothing to take.
             if !(std.hot.try_with_box_mut<Catcher, bool>(catcher, { mut c => c.take(event.raw) }) ?? false) { return e }
         }

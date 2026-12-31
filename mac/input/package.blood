@@ -7,7 +7,10 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "NSEvent", "NSString", "type", "keyCode", "modifierFlags", "buttonNumber", "scrollingDeltaX", "scrollingDeltaY",
+            "NSEvent", "NSString", "NSUserDefaults", "NSMenuItem", "standardUserDefaults", "stringForKey:", "isEqualToString:", "window", "contentView",
+            "clickCount", "locationInWindow", "frame", "isKeyWindow", "makeKeyAndOrderFront:", "activate", "performWindowDragWithEvent:", "performZoom:", "performMiniaturize:",
+            "mainMenu", "itemAtIndex:", "submenu", "insertItem:atIndex:", "release", "initWithTitle:action:keyEquivalent:", "setTarget:",
+            "bloodmoon_mac_settings", "type", "keyCode", "modifierFlags", "buttonNumber", "scrollingDeltaX", "scrollingDeltaY",
             "hasPreciseScrollingDeltas", "pressedMouseButtons", "stringWithUTF8String:", "eventWithCGEvent:",
             "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
             "CGEventCreateScrollWheelEvent2", "CGEventCreateMouseEvent", "CFRelease",
