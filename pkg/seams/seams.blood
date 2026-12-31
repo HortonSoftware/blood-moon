@@ -170,6 +170,8 @@ pub service ViewerSink {
     fn show(move frame: bloodmoon.wire.Frame) fails { SinkError };
     fn pointer(place: bloodmoon.wire.PointerPlace);
     fn shape(move image: bloodmoon.wire.PointerImage);
+    /// What the host's screen is doing. While it says neither `Showing` nor `LockScreen`, and until a newer picture is on the screen, the one
+    /// that is there counts as old.
     fn status(now: bloodmoon.wire.HostStatus);
     /// The oldest event not yet taken, or `.None`.
     fn poll() -> Option<SinkEvent>;

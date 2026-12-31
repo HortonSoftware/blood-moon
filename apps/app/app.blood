@@ -96,7 +96,7 @@ pub enum Note {
     /// From the session with this number.
     News { session: u64, news: bloodmoon.view.News },
     NoNetwork { session: u64 },
-    /// The first picture of this session can be drawn.
+    /// The first picture of this session can be drawn, or a new one is there after a break.
     Picture { session: u64 },
     Wants(Msg),
     /// What GitHub names as the newest version, or `.None` when it didn't say. `asked` when the person wanted to know.
@@ -165,6 +165,10 @@ pub struct State {
     pub session: u64 = 0,
     pub target: Option<Computer> = .None,
     pub status: bloodmoon.wire.HostStatus = .Showing,
+    /// The picture is from before a break or a time without one. `Note.Picture` ends that.
+    pub old: bool = false,
+    /// The version of the wire that both computers speak.
+    pub version: u8 = bloodmoon.wire.VERSION,
     /// The window fills the display. The strip with the name then shows only while `top`.
     pub full: bool = false,
     pub top: bool = false,
@@ -192,8 +196,8 @@ pub struct State {
 /// How long between two `Beat`s, and how many of them a computer gets to answer.
 pub const BEAT_MS: u64 = 66
 pub const PATIENCE: u64 = 150
-/// How many until a lost computer counts as gone: 30 seconds. A restart of Tailscale or a sleep takes less.
-pub const GONE: u64 = 450
+/// How many until a lost computer counts as gone: 5 minutes. A restart of Windows takes less, most of the time.
+pub const GONE: u64 = 4500
 
 /// The person did something.
 pub fn step(mut s: State, msg: Msg) -> Option<Act> {
@@ -260,8 +264,8 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
             }
             if s.stage != .Connecting { return .None }
             s.beats += 1
-            // A locked computer has no picture, but it did answer.
-            if s.beats < PATIENCE || !(s.status is .Showing | .LockScreen) { return .None }
+            // One that says why it has no picture did answer.
+            if s.beats < PATIENCE || !s.has_flow() { return .None }
             leave(mut s, .Failed(if s.welcome { .NoPicture } else { .NoAnswer }))
             .Some(.End)
         }
@@ -357,6 +361,7 @@ priv fn begin(mut s: State) -> Option<Act> {
     s.beats = 0
     s.welcome = false
     s.status = .Showing
+    s.old = false
     s.used = .None
     s.screen = .None
     s.fixed = false
@@ -370,6 +375,7 @@ priv fn leave(mut s: State, to: Stage) {
     s.stage = to
     s.session += 1
     s.status = .Showing
+    s.old = false
     s.top = false
     s.used = .None
     s.fixed = false
@@ -390,7 +396,12 @@ pub fn hear(mut s: State, note: Note) -> Option<Act> {
             }
             .None
         }
-        .Picture { session } => { if session == s.session && s.stage == .Connecting { s.stage = .Live { lost: false } }; .None }
+        .Picture { session } => {
+            if session != s.session { return .None }
+            if s.stage == .Connecting { s.stage = .Live { lost: false } }
+            if s.is_live() && s.has_flow() { s.old = false }
+            .None
+        }
         .NoNetwork { session } => if session == s.session { stop(mut s, .Failed(.NoNetwork)) } else { .None }
         .News { session, news } => if session == s.session { news_of(mut s, news) } else { .None }
     }
@@ -401,12 +412,12 @@ priv fn stop(mut s: State, at: Stage) -> Option<Act> { leave(mut s, at); .Some(.
 priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
     match news {
         // The Moon stays until there is a picture, so nobody looks at a black window.
-        .Connected { .. } => { s.welcome = true; if s.stage is .Live { .. } { s.stage = .Live { lost: false } }; .None }
+        .Connected { version, .. } => { s.welcome = true; s.version = version; if s.stage is .Live { .. } { s.stage = .Live { lost: false } }; .None }
         .Stream(c) => { s.screen = .Some(c.screen); .None }
         .Picture(use) => { s.used = .Some(use); s.fixed = false; .None }
         .PictureFixed => { s.fixed = true; .None }
-        .Lost => { if s.stage == (.Live { lost: false }) { s.stage = .Live { lost: true }; s.beats = 0 }; .None }
-        .Status(now) => { s.status = now; .None }
+        .Lost => { if s.stage == (.Live { lost: false }) { s.stage = .Live { lost: true }; s.beats = 0; s.old = true }; .None }
+        .Status(now) => { s.status = now; if !s.has_flow() { s.old = true }; .None }
         .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoPicture))
         // The session asks for another picture by itself.
         .SinkFailed(.System { .. }) => .None
@@ -432,8 +443,10 @@ pub fn State.has_hands(s: State) -> bool { s.is_live() && !s.settings }
 pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.settings }
 /// The other computer's screen is in the window, perhaps as it was last seen.
 pub fn State.has_screen(s: State) -> bool { s.stage is .Live { .. } }
-/// The picture is old, so it is shown darker. The lock screen is a picture like any other.
-pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || !(s.status is .Showing | .LockScreen)) }
+/// The other computer sends pictures. The lock screen is one like any other.
+pub fn State.has_flow(s: State) -> bool { s.status is .Showing | .LockScreen }
+/// The picture is old, so it is shown darker, until a new one is there.
+pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || s.old) }
 /// How much of the window's top the strip takes from the picture. In full screen it lies over the picture.
 pub fn State.inset(s: State) -> f32 { if s.full { 0.0 } else { STRIP } }
 /// How far down from the top edge the pointer belongs to the strip.

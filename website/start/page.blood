@@ -36,7 +36,7 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.div(class: "state") { v =>
                 v.p { v => plate(mut v, "#download", "Download") }
                 v.p { v =>
-                    v.text("version 0.2.0, ")
+                    v.text("version 0.3.0, ")
                     hot(mut v, "an early one.")
                     v.text(" free, and open source.")
                 }
@@ -96,7 +96,7 @@ fn page(wasm: str, mut v: web.View<()>) {
                     stamp(mut v, "click one")
                     v.text(", and its screen opens. your keyboard and mouse work there.")
                 }
-                v.p(class: "more") { v => v.text("the PC starts sharing by itself when you sign in to Windows. one computer looks at a time: a second one takes over.") }
+                v.p(class: "more") { v => v.text("the PC shares by itself, also while it is locked: you see its lock screen, and type your password there. so give it one. after a restart that needs Run unattended, in the menu of Tailscale on the PC. one computer looks at a time: a second one takes over.") }
             }
         }
         v.section { v =>
@@ -165,7 +165,7 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.section(id: "today") { v =>
             v.div { v =>
                 v.h2 { v => v.text("Where it stands") }
-                v.p(class: "day") { v => v.text("version 0.2.0, on December 31, 2026.") }
+                v.p(class: "day") { v => v.text("version 0.3.0, on December 31, 2026.") }
             }
             v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li { v =>
                 picture(mut v, "phase-${STAND[i].0}", "", press.phase(press.LIT[STAND[i].0]), 2, "")
@@ -189,9 +189,9 @@ fn page(wasm: str, mut v: web.View<()>) {
 priv const STAND: [(u64, str, str); 6] = [
     (0, "a Windows PC, seen and used from a Mac.", "works."),
     (1, "the number pad and the Windows key.", "being tried"),
+    (1, "the lock screen, signing in after a restart, administrator questions.", "being tried"),
     (1, "on other networks and other PCs than ours.", "being tried"),
     (2, "sound, copy and paste.", "next."),
-    (3, "the lock screen. for now the PC has to be unlocked.", "after that."),
     (3, "using it from Windows, phones, sharing a Mac.", "later.")
 ]
 

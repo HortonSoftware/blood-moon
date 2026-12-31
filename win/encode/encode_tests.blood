@@ -179,7 +179,7 @@ test "the wanted codec is tried first, then the best that both know" {
     assert codec_order(3, .Some(.Hevc444)) == [bloodmoon.wire.Codec.Hevc420, .H264]
 }
 
-test "after each stream the caller hears again what may be seen" {
+test "each stream begins with what may be seen, and a frame never waits for it" {
     let d = empty_desk()
     d.guard = 1
     d.sight = status_code(.LockScreen)
@@ -187,8 +187,16 @@ test "after each stream the caller hears again what may be seen" {
     assert std.mem.replace(mut d.status, 0) == 5
     d.tell(.LockScreen)
     assert d.status == 0
+    // Nothing in the queue: a change is told in its turn.
+    d.status = 5
+    assert d.status_first() == 0
+    d.status = 0
     d.tell_again()
-    assert std.mem.replace(mut d.status, 0) == 5
+    assert d.push(NO_OUT) && d.push(Out { is_frame: 1, ..NO_OUT })
+    assert d.status_first() == 5 && d.status_first() == 0 && d.status == 0
+    let _ = d.pop()
+    d.tell(.Showing)
+    assert d.status_first() == 0 && d.status == 1
     // Without a guard only changes count, as before.
     let plain = empty_desk()
     plain.tell_again()

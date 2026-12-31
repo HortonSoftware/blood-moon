@@ -199,7 +199,8 @@ priv fn from_source(mut h: bloodmoon.session.Host) -> bool needs { bloodmoon.sea
             .Ok(.None) => return true
             .Ok(.Some(event)) => match move event {
                 .Stream(c) => {
-                    h.status(.Showing)
+                    // A source that knows of lock screens has said it just before.
+                    if h.shown_status() != .LockScreen { h.status(.Showing) }
                     if !h.stream(c) { source_failed(mut h, .NoCodec); return false }
                 }
                 .Frame(f) => {

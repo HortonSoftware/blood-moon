@@ -2,6 +2,7 @@
 /// each line of FOLDER\do.txt is something to do. The file is deleted when it was read.
 ///
 ///     key USAGE | down USAGE | up USAGE     a key, as a usage of USB HID page 7, in hexadecimal
+///     caps on | caps off                     what the viewer's own Caps Lock is
 ///     move X Y | click X Y                  places from 0 to 65535
 ///     password                              what is in FOLDER\made-up.txt, which belongs to the virtual machine alone. It is never written down
 ///     mark WORDS                            a line in the log
@@ -26,8 +27,35 @@ priv fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoEr
 
 priv fn hex(s: str) -> Option<u8> { try { Option.Some(std.num.parse_u64_radix(s, 16)?.to_u8()) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u8>.None } }
 priv fn place(x: str, y: str) -> bloodmoon.wire.Spot { bloodmoon.wire.Spot { x: (std.num.parse_u64(x) ?? 0).to_u16(), y: (std.num.parse_u64(y) ?? 0).to_u16() } }
-/// Small letters and digits, which is all that the made-up password has.
-priv fn usage_of(b: u8) -> Option<u8> { if b >= 97 && b <= 122 { .Some(b - 97 + 4) } else if b >= 49 && b <= 57 { .Some(b - 49 + 0x1E) } else if b == 48 { .Some(0x27) } else { .None } }
+/// The keys of a US keyboard that aren't letters, from usage 0x1E on: without Shift, and with it.
+priv const PLAIN: str = "1234567890\n\n\n\n -=[]\\\n;'`,./"
+priv const SHIFTED: str = "!@#$%^&*()\n\n\n\n\n_+{}|\n:\"~<>?"
+/// Which key makes this character, and whether with Shift. `.None` for one that isn't on it.
+fn usage_of(b: u8) -> Option<(u8, bool)> {
+    if b >= 97 && b <= 122 { return .Some((b - 97 + 4, false)) }
+    if b >= 65 && b <= 90 { return .Some((b - 65 + 4, true)) }
+    if b < 32 { return .None }
+    for i in 0..PLAIN.len() {
+        if PLAIN.byte(i) == b { return .Some((0x1E + i.to_u8(), false)) }
+        if SHIFTED.byte(i) == b { return .Some((0x1E + i.to_u8(), true)) }
+    }
+    .None
+}
+/// As the Mac sends it: digits from the number pad, and Shift held for capitals and most symbols.
+fn typed(text: str) -> Vec<bloodmoon.seams.ViewerAct> {
+    let out: Vec<bloodmoon.seams.ViewerAct> = []
+    for b in std.bytes.of_str(text) {
+        if b >= 48 && b <= 57 {
+            for down in [true, false] { out.push(.Event(.Pad { key: .Digit(b - 48), down })) }
+            continue
+        }
+        let .Some((usage, shift)) = usage_of(b) else { continue }
+        if shift { out.push(.Event(.Key { usage: 0xE1, down: true })) }
+        for down in [true, false] { out.push(.Event(.Key { usage, down })) }
+        if shift { out.push(.Event(.Key { usage: 0xE1, down: false })) }
+    }
+    out
+}
 
 fn acts_of(line: str, secret: str) -> Vec<bloodmoon.seams.ViewerAct> {
     let w = line.trim().split(" ")
@@ -38,9 +66,8 @@ fn acts_of(line: str, secret: str) -> Vec<bloodmoon.seams.ViewerAct> {
         ("up", 2) => if hex(w[1]) is .Some(usage) { out.push(.Event(.Key { usage, down: false })) }
         ("move", 3) => out.push(.Motion(bloodmoon.wire.Motion { at: place(w[1], w[2]), scroll_x: 0, scroll_y: 0 }))
         ("click", 3) => for down in [true, false] { out.push(.Event(.Button { button: .Left, down, at: place(w[1], w[2]) })) }
-        ("password", 1) => for b in std.bytes.of_str(secret.trim()) {
-            if usage_of(b) is .Some(usage) { for down in [true, false] { out.push(.Event(.Key { usage, down })) } }
-        }
+        ("password", 1) => for a in typed(secret.trim()) { out.push(a.clone()) }
+        ("caps", 2) => out.push(.Event(.CapsLock(w[1] == "on")))
         _ => ()
     }
     out

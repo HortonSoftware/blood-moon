@@ -13,7 +13,11 @@ pub enum Place {
     Nothing,
 }
 
-/// The place of the virtual key code `code`.
+/// Macs exchange the codes of two keys on European keyboards: the one above Tab and the one beside the left Shift. This puts them back, so that
+/// 0x32 is above Tab and 0x0A beside Shift on every keyboard.
+pub fn plain_code(code: u16, european: bool) -> u16 { if european && (code == 0x0A || code == 0x32) { 0x3C - code } else { code } }
+
+/// The place of the virtual key code `code`: see `plain_code`.
 pub fn mac_place(code: u16) -> Place {
     match code {
         // Letters.

@@ -28,16 +28,29 @@ of the list: the three dots beside its name, or a right click. That changes noth
 A computer is shared only if someone installs Blood Moon for Windows on it, and it is open only to devices of its own Tailscale user: other
 people in the same tailnet don't see it in their list and can't get in.
 
-The PC shares its screen from then on, whenever you are signed in to Windows. To remove it: Windows' Settings, Apps, Blood Moon.
+The PC shares its screen from then on, also at the lock screen, before anybody has signed in, and when Windows asks for an administrator.
+You see that screen and type your password there as if you sat at the PC. For the time after a restart, Tailscale on the PC needs **Run
+unattended** in the menu of its icon. To remove Blood Moon: Windows' Settings, Apps, Blood Moon.
 
-To block a device of yours, such as a lost laptop, run this in PowerShell on the PC. No restart is needed:
+**Give your Windows account a password** before you install it: see [SECURITY.md](SECURITY.md).
+
+To block a device of yours, such as a lost laptop, run this in PowerShell on the PC. Windows asks for an administrator, and no restart is needed:
 
     & "C:\Program Files\Blood Moon\bloodmoon-setup.exe" block ITS-TAILSCALE-ADDRESS
 
+## Keys
+
+A key counts by its place, as if the Mac's keyboard were plugged into the PC, so **the PC's keyboard layout says what it types**. Where the
+layout has an AltGr key, that is the right Option key: on a German PC, `@` is right Option and Q, not Option and L. The number pad always types digits.
+Caps Lock on the PC follows the Mac's. If a password is refused, look at the layout in the corner of Windows' lock screen.
+
 ## What it can't do yet
 
-Sound, copy and paste, the lock screen and Windows' administrator questions, more than one screen, sharing a Mac, and phones. It doesn't
-update itself: when there is a new version, the Mac's list shows a button that opens the download page. What was tried and what wasn't: [PLAN.md](PLAN.md).
+Sound, copy and paste, more than one screen, sharing a Mac, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
+companies set it, or answer BitLocker's question before Windows starts.
+
+It doesn't update itself: when there is a new version, the Mac's list shows a button that opens the download page. What was tried and what
+wasn't: [PLAN.md](PLAN.md).
 
 ## Build it
 

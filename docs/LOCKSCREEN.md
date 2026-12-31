@@ -61,7 +61,7 @@ There is no message with a path, a name, a command or a desktop to choose.
 - It keeps the last `Wanted` and sends `Start` again on each new pipe. Meanwhile it says `Status(.Starting)`.
 - It adds an offset, so that frame, config and shape numbers go on rising across a new Screen. Base 0 stays 0, and `build_on` of a frame from the
   old Screen becomes 0.
-- `Status` comes **after** `Stream`, because `apps/host` sets `Showing` on every `Stream`.
+- `Status` comes just **before** `Stream`, so the viewer never hears `Showing` over a lock screen.
 
 **Icon and Service.** A pipe under the same prefix; SYSTEM and administrators may do all, the person's SID may read and write but not
 create an instance. It asks for the state, on, off, quit or open, each one byte, and hears what the host does, whether it is off, and the
@@ -251,7 +251,7 @@ They leave the first two points of "not proven" open.
 Who needs a change in the other's files asks for it. **Agreed and already on `main`:** wire version 3 with `HostStatus.LockScreen`, `said_to`, the mapping in `Host.status`,
 and a picture that isn't covered. `HostSource`, `HostInput`, `Door` and `Home` stay as they are.
 
-- **r6/win promises:** `Status(.LockScreen)` after `Stream` whenever section 3 says so, `Showing` when it ends, `Locked` only without pictures, `Starting` while there is no
+- **r6/win promises:** `Status(.LockScreen)` before `Stream` whenever section 3 says so, `Showing` when it ends, `Locked` only without pictures, `Starting` while there is no
   Screen; frame and config numbers that never fall.
 - **r6/app promises:** with a host of 0.1.0 or 0.2.0 nothing changes; keys go out during `LockScreen` as during `Showing`; nothing typed is logged.
 

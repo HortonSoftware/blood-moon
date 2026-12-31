@@ -9,9 +9,23 @@ State on December 31, 2026. Its owner used the app with picture, mouse and keybo
 fills at every size, a top that works like a title bar, one setup file for Windows and the release files. What was tried with those very
 files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and published by hand: [docs/RELEASING.md](docs/RELEASING.md).
 
+## Version 0.3.0
+
+Being built: the lock screen, the sign-in screen and Windows' administrator questions. The design, and what a virtual machine showed of it:
+[docs/LOCKSCREEN.md](docs/LOCKSCREEN.md). The texts are in [docs/release-notes/0.3.0.md](docs/release-notes/0.3.0.md) and say what has to be true before it is published.
+
+| The Mac's side and what both share | State | What is so |
+|---|---|---|
+| One session from the lock screen to the desktop | **done** in simulation | With programs of 0.1.0, 0.2.0 and 0.3.0 on either side, over a good and a bad network. **Unproven** with a real PC |
+| No old picture after a break | **done** offscreen | The last picture stays dark until a newer one is drawn, for 3 seconds at most |
+| Characters of a password | **done** in tables | Every character of an American keyboard, small, with Shift and with Caps Lock; the number pad; the usual ones of a German keyboard with AltGr. **Unproven** at a real lock screen |
+| European Mac keyboards | **done** in tests | macOS exchanges the codes of two keys there, so `<` and `^` were wrong before. Never tried on such a keyboard |
+| Caps Lock | **done** in tests | Told when the picture gets the keys, with the next key when it changed unseen, and again whenever another desktop is there. How Windows takes it at the lock screen: **unproven** |
+| Back after the PC restarts | **done** in simulation | The app tries for 5 minutes. The PC must not say goodbye when Windows shuts down, or it says "Stopped there" |
+
 ## Version 0.2.0
 
-Built, not published. Add a computer, remove one from the list, and check for updates, on both computers. What was tried:
+Published on December 31, 2026. Add a computer, remove one from the list, and check for updates, on both computers. What was tried:
 [docs/proofs/app.md](docs/proofs/app.md). The texts are in [docs/release-notes/0.2.0.md](docs/release-notes/0.2.0.md).
 
 ## Milestone 1a: the picture and the keys
@@ -39,7 +53,7 @@ State on December 31, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 | Installed under Program Files, own firewall rule | **done** | For real on the AI PC: installed, removed, installed again, and once more over the running one. The rule is for our program, UDP 24870, Tailscale addresses on both sides. **Unproven:** Windows' question for an administrator, a real sign-in |
 | Block a device, also while it watches | **done** | Sent away 0.24 seconds after the command. A command, no button yet |
 | Waits for its Tailscale address and listens again | **unproven** on Windows | Works in simulation. Tailscale was never stopped |
-| Message when the PC is locked | **missing** | Comes with the lock screen |
+| Message when the PC is locked | not needed | The lock screen itself is shown. See version 0.3.0 |
 
 The design's checks:
 

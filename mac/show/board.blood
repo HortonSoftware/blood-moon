@@ -18,9 +18,11 @@ pub struct Board {
     pub picture_high: u32,
     /// The picture's: 0 while the host shows its screen, else the number of the `HostStatus`.
     pub status: u32,
+    /// The picture's: 1 while the picture that is there is from before a break, a restart of the host's screen or a time without one.
+    pub old: u32,
 }
 
-pub fn Board.make() -> u64 needs { Metal } { Metal.new_memory(1, 32) }
+pub fn Board.make() -> u64 needs { Metal } { Metal.new_memory(1, std.mem.size_of<Board>()) }
 
 pub fn Board.look(address: u64) -> Board needs { std.Unsafe, Metal } {
     Metal.lock(address)
@@ -36,7 +38,7 @@ pub fn Board.change(address: u64, f: (mut Board) -> ()) needs { std.Unsafe, Meta
     let b = p.read()
     f(mut b)
     // The lock's own word stays as it is.
-    let words: Vec<u32> = [b.closed, b.visible, b.pixels_wide, b.pixels_high, b.picture_wide, b.picture_high, b.status]
+    let words: Vec<u32> = [b.closed, b.visible, b.pixels_wide, b.pixels_high, b.picture_wide, b.picture_high, b.status, b.old]
     let w = std.ffi.MutPtr.from_raw<u32>(address + 4)
     for i in 0..words.len() { w.write_at(i, words[i]) }
     Metal.unlock(address)

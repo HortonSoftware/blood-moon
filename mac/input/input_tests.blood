@@ -38,6 +38,16 @@ test "a real NSEvent tells number-pad keys and the sides of modifiers apart" {
 }
 
 @target(os: "macos")
+test "macOS tells a European keyboard from others, and its two exchanged keys are put right" {
+    provide { Events, Make } {
+        // Keyboards of other makers: American, European and Japanese.
+        assert Events.shape(40) != EUROPEAN && Events.shape(41) == EUROPEAN && Events.shape(42) != EUROPEAN
+        let mine = Events.shape(Events.keyboard().to_i16()) == EUROPEAN
+        for code in [0x0Au16, 0x32] { assert key(10, code, 0) == .Key { code: bloodmoon.keys.plain_code(code, mine), down: true, flags: 0 } }
+    }
+}
+
+@target(os: "macos")
 test "buttons, moves and scrolling are read from real events" {
     provide { Events, Make } {
         let point = bloodmoon.mac.show.Point { x: 10.0, y: 10.0 }

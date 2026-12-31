@@ -97,6 +97,25 @@ layer Notes: bloodmoon.seams.HostInput, Hands {
     fn releases() -> u64 { std.sync.Shared.with_mutex<Count, u64>(n, { mut x => x.releases }) }
 }
 
+/// A lock screen: the source says so just before its stream, as the one on Windows does.
+layer Locked: bloodmoon.seams.HostSource {
+    let left: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn start(_wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { std.sync.Shared.with_mutex<u64, ()>(left, { mut n => n = 2 }) }
+    fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        let n = std.sync.Shared.with_mutex<u64, u64>(left, { mut n => std.mem.replace(mut n, std.u64.saturating_sub(n, 1)) })
+        let size = bloodmoon.picture.Size { width: 1920, height: 1080 }
+        match n {
+            2 => .Some(.Status(.LockScreen))
+            1 => .Some(.Stream(bloodmoon.wire.StreamConfig { config: 1, codec: .Hevc420, size, screen: size, rate: 60, color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } }))
+            _ => .None
+        }
+    }
+    fn build_on(_last_good: u32) { () }
+    fn set_bitrate(_bits_per_second: u32) { () }
+    fn hold(_on: bool) { () }
+    fn stop() { () }
+}
+
 /// A screen that can't be captured.
 layer NoScreen: bloodmoon.seams.HostSource {
     fn start(_wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { fail .NoScreen }
@@ -140,6 +159,14 @@ test "a screen that can't be captured is told, and tried again" {
         let t = Teller.tale()
         assert t.connected == 1 && t.status == 1 && t.frames == 0
         assert t.failed >= 3
+    }
+}
+
+test "a viewer never hears that a lock screen is the ordinary screen" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Locked, Notes, Says(true), DoorHere, Rig(1500) } {
+        let _ = serve(settings(), 3, 1000)?
+        let t = Teller.tale()
+        assert t.connected == 1 && t.status == 1 && t.failed == 0
     }
 }
 

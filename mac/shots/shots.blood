@@ -44,7 +44,7 @@ priv fn state(name: str) -> bloodmoon.app.State {
     if name == "list-add-copied" { s.copied = true }
     if s.removed.len() > 0 { let all = s.all.clone(); let _ = bloodmoon.app.hear(mut s, .Found(all)) }
     if name.contains("update") { s.newest = bloodmoon.update.version("10.20.30") }
-    if name == "list-update" { s.newest = bloodmoon.update.version("0.3.0") }
+    if name == "list-update" { s.newest = bloodmoon.update.version("0.4.0") }
     if name.ends_with("up-to-date") { s.answer = .UpToDate }
     if name.ends_with("no-answer") { s.answer = .NoAnswer }
     if name == "connected-update" { s.answer = .Newer }
@@ -52,9 +52,14 @@ priv fn state(name: str) -> bloodmoon.app.State {
     match name {
         "connecting" => s.stage = .Connecting
         "connecting-later" => { s.stage = .Connecting; s.beats = 22 }
-        "connecting-locked" => { s.stage = .Connecting; s.beats = 60; s.status = .Locked }
+        "connecting-in-use" => { s.stage = .Connecting; s.beats = 60; s.status = .Locked }
+        "connecting-starting" => { s.stage = .Connecting; s.beats = 60; s.status = .Starting }
         "connected" | "connected-update" => s.stage = .Live { lost: false }
-        "locked" => { s.stage = .Live { lost: false }; s.status = .Locked }
+        "lock-screen" => { s.stage = .Live { lost: false }; s.status = .LockScreen }
+        "in-use" => { s.stage = .Live { lost: false }; s.status = .Locked; s.old = true }
+        "in-use-before-0.3" => { s.stage = .Live { lost: false }; s.status = .Locked; s.old = true; s.version = 2 }
+        "starting" => { s.stage = .Live { lost: false }; s.status = .Starting; s.old = true }
+        "new-picture-coming" => { s.stage = .Live { lost: false }; s.old = true }
         "connected-looks" => { s.stage = .Live { lost: false }; s.looks = true }
         "connected-settings" => s.stage = .Live { lost: false }
         "connected-settings-advanced" | "full-screen-settings-advanced" => {
@@ -76,12 +81,12 @@ priv fn state(name: str) -> bloodmoon.app.State {
     s
 }
 
-priv const NAMES: [str; 47] = [
+priv const NAMES: [str; 52] = [
     "list-menu-right-click", "list-menu-dots-click", "list-menu-remove-click", "list-silent-click", "list-add-row-click", "list-add", "list-add-copied", "list-add-removed", "list-add-back-click",
     "list-add-many", "list-removed-all", "list-update", "list-update-long-click", "list-up-to-date", "list-no-answer", "connected-update",
     "list", "list-one", "list-long", "list-long-end", "list-empty", "list-off", "list-signed-out", "list-missing", "list-none-sharing", "list-pointer", "list-row-click",
     "list-corner-click", "list-settings", "list-settings-advanced", "list-settings-low-click", "list-settings-beside-click", "connecting", "connecting-later",
-    "connecting-locked", "connected", "connected-looks", "connected-settings", "connected-settings-advanced", "connected-settings-old", "locked", "reconnecting", "full-screen-top",
+    "connecting-in-use", "connecting-starting", "connected", "connected-looks", "connected-settings", "connected-settings-advanced", "connected-settings-old", "lock-screen", "in-use", "in-use-before-0.3", "starting", "new-picture-coming", "reconnecting", "full-screen-top",
     "full-screen-settings-advanced", "cannot-connect", "gone", "taken-over",
 ]
 priv const SIZES: [(f32, f32); 3] = [(900.0, 600.0), (1440.0, 900.0), (2235.0, 1400.0)]

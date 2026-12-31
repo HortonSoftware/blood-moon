@@ -120,7 +120,7 @@ test "a wish outlives a break and another session" (seed: u64) {
 /// `World.old` checks every packet, both ways.
 test "with an older program on the other side everything but wishes works" (seed: u64) {
     let w = world(seed)
-    w.old = true
+    w.old = 1
     let _ = sit(mut w, "mac", BAD, seed)
     w.seats[0].viewer = Viewer.new(ViewerSettings { codecs: codecs(), largest: big(), picture: LOW }, seed + 50, w.now)
     run(mut w, 2_000_000)

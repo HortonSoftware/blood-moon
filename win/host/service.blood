@@ -22,12 +22,15 @@ priv struct Central {
     board: u64,
     board_memory: u64,
 }
-/// Behind it, one word each: the process of Net or 0, whether it is off by the file, whether the icon was quit, whether Screen is there.
+/// Behind it, one word each: the process of Net or 0, whether it is off by the file, whether the icon was quit, whether Screen is there,
+/// whether the computer shuts down.
 priv const NET_AT: u64 = 0
 priv const OFF_AT: u64 = 8
 priv const QUIT_AT: u64 = 16
 priv const SCREEN_AT: u64 = 24
-priv const WORDS_LEN: u64 = 32
+/// The computer shuts down.
+priv const SHUT_AT: u64 = 32
+priv const WORDS_LEN: u64 = 40
 
 /// A worker that asks nothing for this long hangs. It asks every `ASK_US`.
 priv const SILENT_MS: u64 = 30_000
@@ -81,6 +84,7 @@ priv fn control(what: u32, kind: u32, _about: u64, at: u64) -> u32 {
         match what {
             // Stop, and before the computer shuts down.
             1 | 15 => {
+                if what == 15 { put_word(at, SHUT_AT, 1) }
                 if c.status != 0 { tell(c.status, 3, 15_000) }
                 let _ = bloodmoon.win.capture.Win.set_event(c.stop)
             }
@@ -196,7 +200,11 @@ layer NetStaff(at: u64): bloodmoon.who.Staff
         let w = std.sync.Shared.with_mutex<Worker, Worker>(now, { mut n => n })
         w.into != 0 && write_plain(w.into, bytes)
     }
-    fn goodbye() { close(std.sync.Shared.with_mutex<Worker, u64>(now, { mut n => std.mem.replace(mut n.into, 0) })) }
+    fn goodbye() {
+        // A viewer that hears a goodbye doesn't come back by itself. After a restart it should, so it only hears nothing any more.
+        if word(at, SHUT_AT) != 0 { let _ = Os.end_process(std.sync.Shared.with_mutex<Worker, u64>(now, { mut n => n.process }), 9) }
+        close(std.sync.Shared.with_mutex<Worker, u64>(now, { mut n => std.mem.replace(mut n.into, 0) }))
+    }
     fn wait_end(wait_ms: u64) -> Option<Option<u8>> {
         let w = std.sync.Shared.with_mutex<Worker, Worker>(now, { mut n => n })
         if w.process == 0 || bloodmoon.win.capture.Win.wait(w.process, wait_ms.to_u32()) != 0 { .None } else { .Some(exit_of(w.process)) }

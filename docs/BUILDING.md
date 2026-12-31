@@ -76,20 +76,21 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |
 | `pkg/who` | `bloodmoon.who` | Tailscale lookup and the rule for who may come in | done |
 | `pkg/stream` | `bloodmoon.stream` | HEVC and H.264 headers | done |
+| `pkg/inner` | `bloodmoon.inner` | What the host's network part and its screen part say to each other | done |
 | `pkg/keys` | `bloodmoon.keys` | Key tables, number pad, Caps Lock | done |
 | `win/capture`, `win/encode` | `bloodmoon.win.*` | The host's side on Windows | done |
 | `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows, and which are down when a program crashes | done |
 | `win/typeproof` | `bloodmoon.win.typeproof` | The number pad in Notepad, for an agreed time | not run |
-| `win/lockproof` | `bloodmoon.win.lockproof` | Not shipped: the proof for [LOCKSCREEN.md](LOCKSCREEN.md), and the script for its test machine | done |
 | `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
 | `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
 | `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |
 | `mac/plain`, `win/plain` | `bloodmoon.mac.plain`, `bloodmoon.win.plain` | Plain UDP between the two computers, to compare with | done |
-| `win/host` | `bloodmoon.win.host` | The host as it is installed: supervisor and worker | done, no real key pressed yet |
+| `win/host` | `bloodmoon.win.host` | The host as it is installed: service, network, screen and icon. `bench.ps1` makes the test machine | done |
 | `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, a newer version, quit | done, never clicked |
-| `win/door` | `bloodmoon.win.door` | The thread that asks who is calling | done |
+| `win/door` | `bloodmoon.win.door` | The thread that asks who is calling, and what the icon and the service say to each other | done |
 | `win/setup` | `bloodmoon.win.setup` | The one file to download: installs, updates, removes, blocks a device | done |
 | `win/pack` | `bloodmoon.win.pack` | Not shipped: puts the icon and the files into the programs for Windows | done |
+| `win/standin`, `win/standenc` | `bloodmoon.win.standin`, `bloodmoon.win.standenc` | Not shipped: Tailscale, a viewer and NVIDIA's encoder for the test machine of [LOCKSCREEN.md](LOCKSCREEN.md) | done |
 | `apps/soak`, `win/soak`, `apps/far` | `bloodmoon.*soak`, `bloodmoon.far` | Loops that look for growing memory | done |
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
@@ -98,8 +99,8 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
 | `mac/shots` | `bloodmoon.mac.shots` | Draws every state into a picture | done |
 
-Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard, the service,
-updates and Android get theirs when their milestone starts.
+Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard
+and Android get theirs when their milestone starts.
 
 ## Names
 

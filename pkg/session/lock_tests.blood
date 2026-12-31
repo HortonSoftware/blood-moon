@@ -1,0 +1,126 @@
+/// The lock screen in real sessions, with programs of every version on the other side.
+namespace bloodmoon.session
+
+/// What the host said about its screen.
+priv fn told(s: Seat) -> Vec<bloodmoon.wire.HostStatus> {
+    let all: Vec<bloodmoon.wire.HostStatus> = []
+    for e in s.log { if e is .Status(x) { all.push(x) } }
+    all
+}
+priv fn caps(w: World) -> Vec<bloodmoon.wire.InputEvent> { w.applied.filter({ e => e is .CapsLock(_) }) }
+priv fn say_caps(mut w: World, on: bool) -> bool { let now = w.now; w.seats[0].viewer.input(.CapsLock(on), now) }
+
+/// The host's screen as `bloodmoon.host` handles it when a new capture begins: a new stream, and then what it shows.
+priv fn new_screen(mut w: World, shows: bloodmoon.wire.HostStatus) {
+    w.host.status(.Showing)
+    w.screen.config += 1
+    w.screen.base = 0
+    w.screen.on = true
+    let small = bloodmoon.picture.Size { width: 1024, height: 768 }
+    assert w.host.stream(bloodmoon.wire.StreamConfig { size: small, screen: small, ..stream_of(w.screen.config) })
+    w.host.status(shows)
+}
+
+test "one session goes from the lock screen to the desktop, with viewers and hosts of 0.1.0, 0.2.0 and now" (seed: u64) {
+    for old in [1u8, 2, 0] {
+        for shape in [GOOD, BAD] {
+            let w = world(seed)
+            w.old = old
+            w.host.status(.LockScreen)
+            let _ = sit(mut w, "mac", shape, seed)
+            run(mut w, 2_000_000)
+            assert w.seats[0].viewer.version() == (if old == 0 { bloodmoon.wire.VERSION } else { old })
+            // A key at the lock screen, and then the desktop in another size.
+            assert press(mut w, 0, 0x2C, true) && press(mut w, 0, 0x2C, false)
+            run(mut w, 500_000)
+            assert w.applied == [.Key { usage: 0x2C, down: true }, .Key { usage: 0x2C, down: false }]
+            let before = w.seats[0].streams.len()
+            new_screen(mut w, .Showing)
+            run(mut w, 1_000_000)
+            assert press(mut w, 0, 4, true)
+            run(mut w, 500_000)
+            let s = w.seats[0]
+            assert w.held.has_key(4) && s.streams.len() == before + 1 && s.wrong == 0
+            assert told(s) == (if old == 0 { [.LockScreen, .Showing] } else { [] })
+            assert count_viewer(s, .Connected { resumed: false }) == 1 && count_viewer(s, .Lost) == 0
+            assert w.host.numbers().bad_packets == 0 && s.viewer.numbers().bad_packets == 0
+        }
+    }
+}
+
+test "a program from before the lock screen still hears why there is no picture" {
+    for old in [1u8, 2] {
+        let w = world(3)
+        w.old = old
+        let _ = sit(mut w, "mac", GOOD, 3)
+        run(mut w, 1_000_000)
+        for now in [bloodmoon.wire.HostStatus.LockScreen, .Starting, .LockScreen, .Locked, .Showing] { w.host.status(now); run(mut w, 100_000) }
+        assert told(w.seats[0]) == [.Starting, .Showing, .Locked, .Showing]
+        assert w.seats[0].viewer.stage() == .Connected
+    }
+}
+
+test "after the PC was restarted, nothing of what the old host said is left" {
+    for last in [bloodmoon.wire.HostStatus.Starting, .Locked, .LockScreen] {
+        let w = pair(GOOD, 11)
+        w.host.status(last)
+        run(mut w, 200_000)
+        assert w.seats[0].viewer.status() == last
+        set_net(mut w, 0, DEAD)
+        run(mut w, 280_000_000)
+        assert w.seats[0].viewer.stage() == .Reconnecting
+        // Another host's program, at the sign-in screen or on the desktop.
+        w.host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 900)
+        w.screen = Screen {}
+        w.seats[0].decoded = []
+        set_net(mut w, 0, GOOD)
+        run(mut w, 5_000_000)
+        let s = w.seats[0]
+        assert s.viewer.stage() == .Connected && s.viewer.status() == .Showing
+        assert told(s) == [last, .Showing] && !s.decoded.is_empty()
+    }
+}
+
+test "Caps Lock is said again when another desktop is there, and only then" {
+    let w = pair(GOOD, 12)
+    // Nobody said anything about it yet.
+    w.host.status(.LockScreen)
+    run(mut w, 100_000)
+    assert caps(w).is_empty()
+    assert say_caps(mut w, true)
+    run(mut w, 100_000)
+    assert caps(w) == [.CapsLock(true)]
+    // The same once more is no news, and without a picture there is nobody to tell.
+    w.host.status(.LockScreen)
+    w.host.status(.Starting)
+    run(mut w, 100_000)
+    assert caps(w).len() == 1
+    w.host.status(.LockScreen)
+    run(mut w, 100_000)
+    w.host.status(.Showing)
+    run(mut w, 100_000)
+    assert caps(w) == [.CapsLock(true), .CapsLock(true), .CapsLock(true)]
+    // A new stream at the lock screen is one change, not two.
+    new_screen(mut w, .LockScreen)
+    run(mut w, 100_000)
+    assert caps(w).len() == 4
+    w.host.status(.Showing)
+    run(mut w, 100_000)
+    assert say_caps(mut w, false)
+    run(mut w, 100_000)
+    w.host.status(.LockScreen)
+    run(mut w, 100_000)
+    assert caps(w)[5..].to_vec() == [.CapsLock(false), .CapsLock(false)]
+    // One that only looks changes nothing any more.
+    w.seats[0].viewer.set_view_only(true)
+    run(mut w, 100_000)
+    w.host.status(.Showing)
+    run(mut w, 100_000)
+    assert caps(w).len() == 7
+    // And the next viewer begins with nothing.
+    let _ = sit(mut w, "phone", GOOD, 13)
+    run(mut w, 2_000_000)
+    w.host.status(.LockScreen)
+    run(mut w, 100_000)
+    assert caps(w).len() == 7
+}

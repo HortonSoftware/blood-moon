@@ -14,7 +14,8 @@ pub service Watcher {
 
 @derive(Copy, Eq, Show)
 pub enum News {
-    Connected { resumed: bool },
+    /// `version` is the one of the wire that both speak.
+    Connected { resumed: bool, version: u8 },
     Lost,
     Refused(bloodmoon.wire.RefusedWhy),
     Ended(bloodmoon.wire.ByeWhy),
@@ -137,8 +138,15 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
 
         while v.next_event() is .Some(event) {
             match move event {
-                .Connected { resumed } => Watcher.hear(.Connected { resumed })
-                .Lost => Watcher.hear(.Lost)
+                .Connected { resumed } => {
+                    bloodmoon.seams.ViewerSink.status(v.status())
+                    Watcher.hear(.Connected { resumed, version: v.version() })
+                }
+                .Lost => {
+                    // What is on the screen is old from now on, and the first picture after the break is a complete one.
+                    bloodmoon.seams.ViewerSink.status(.Starting)
+                    Watcher.hear(.Lost)
+                }
                 .Refused(why) => Watcher.hear(.Refused(why))
                 .Ended(why) => Watcher.hear(.Ended(why))
                 .Status(s) => {

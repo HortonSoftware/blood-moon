@@ -196,6 +196,11 @@ pub fn Desk.pop(mut d: Desk) -> Option<Out> {
     .Some(o)
 }
 
+/// What may be seen, when the next thing in the queue is a stream: the viewer hears it before the picture. 0 for nothing to say.
+pub fn Desk.status_first(mut d: Desk) -> u32 {
+    if d.guard == 0 || d.count == 0 || d.queue[d.first].is_frame != 0 { 0 } else { std.mem.replace(mut d.status, 0) }
+}
+
 /// A texture that nobody uses, now in use.
 pub fn Desk.claim(mut d: Desk) -> Option<u64> {
     for i in 0..POOL {
@@ -279,7 +284,7 @@ pub fn Desk.tell(mut d: Desk, now: bloodmoon.wire.HostStatus) {
         d.status = code
     }
 }
-/// After a `Stream` the caller takes the screen for the person's own, so what may be seen is said again.
+/// Each stream begins with what may be seen: see `status_first`.
 pub fn Desk.tell_again(mut d: Desk) {
     if d.guard == 0 { d.tell(.Showing); return }
     d.status_now = d.sight

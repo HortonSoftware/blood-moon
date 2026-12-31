@@ -86,7 +86,7 @@ pub fn MacKeyboard.key(mut k: MacKeyboard, code: u16, down: bool) -> Vec<KeyAct>
             return [.FullScreen]
         }
         if place == .Key(0x0F) {
-            // Windows+L would lock the host, and nobody can unlock it from here yet.
+            // Windows takes Windows+L from no program. It would only open Start and search for an L.
             k.used()
             return out
         }
@@ -134,6 +134,12 @@ pub fn MacKeyboard.check(mut k: MacKeyboard, flags: u64) -> Vec<KeyAct> {
 }
 
 priv fn MacKeyboard.agree(mut k: MacKeyboard, mut out: Vec<KeyAct>, flags: u64) {
+    // Caps Lock too may have changed without a word.
+    let on = flags & MAC_CAPS_LOCK != 0
+    if k.caps is .Some(was) && was != on {
+        k.caps = .Some(on)
+        out.push(.Send(.CapsLock(on)))
+    }
     if flags & 0x100000 == 0 && k.commands.len() > 0 {
         // It isn't a tap of the key: something else happened in between.
         k.used()

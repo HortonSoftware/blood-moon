@@ -173,6 +173,8 @@ priv fn next_event(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wai
 /// Frames and streams go first and in order. Pointer images go before the places that name them.
 priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> Option<bloodmoon.seams.SourceEvent>
     needs { bloodmoon.win.capture.Win, std.Unsafe } fails { bloodmoon.seams.SourceError } {
+    let before = r.with<u32>() { mut d => d.status_first() }
+    if before != 0 { return .Some(.Status(status_from(before))) }
     let out = r.with<Option<Out>>() { mut d => d.pop() }
     if out is .Some(o) {
         if o.is_frame == 0 {
@@ -195,7 +197,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
         }))
     }
     let status = r.with<u32>() { mut d => std.mem.replace(mut d.status, 0) }
-    if status != 0 { return .Some(.Status(match status { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, _ => .NoEncoder })) }
+    if status != 0 { return .Some(.Status(status_from(status))) }
     let (shape, about) = r.with<(u64, Desk)>() { mut d => (std.mem.replace(mut d.shape, 0), d) }
     if shape != 0 {
         let width = about.shape_width.to_u16()
@@ -219,6 +221,8 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
     if failed is .Some(f) { fail source_error(f) }
     .None
 }
+
+priv fn status_from(code: u32) -> bloodmoon.wire.HostStatus { match code { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, _ => .NoEncoder } }
 
 /// Copies a block into Blood's memory and frees it.
 priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { bloodmoon.win.capture.Win } {
