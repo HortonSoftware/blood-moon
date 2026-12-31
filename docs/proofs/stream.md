@@ -7,7 +7,38 @@ drew into a texture of 3456x2168 in memory: **no window was opened, and nobody h
 **Result: it works from end to end, with 0 decode errors, and 0 packets lost in the four runs of the table. Longer runs lost many, see below. The middle delay is about 30 ms.
 It isn't smooth yet: on the real desktop one frame in twenty came more than 0.7 seconds after it was shown, and the worst 1.8.**
 
-**The stalls and losses below are explained and fixed: see [net.md](net.md).** This page stays as it was measured with the first version.
+**The stalls and losses below are explained and fixed: see [net.md](net.md).** The numbers of the first version stay below. The next part has the joined version's.
+
+## The joined version, through the app itself
+
+Measured on December 30, 2026, 9:53 to 10:05 PM, with `mac/app/check.sh` inside `mac/view/measure.sh`. The app found the PC in
+its list, opened it and streamed, with **its window never shown**. Other agents' work kept the PC's processor at 94 to 100% in every run.
+Milliseconds as median / 95% / 99% / worst.
+
+| | Before, 150 s | Before, 150 s | Joined, 150 s | Joined, 150 s | Joined, 150 s | Joined, desktop, 60 s |
+|---|---|---|---|---|---|---|
+| Codec, 40 Mbit/s | 4:2:0 | 4:2:0 | 4:2:0 | 4:4:4 | 4:4:4 | 4:4:4 |
+| Load of the Mac | 90 to 110 | 90 to 110 | 27 to 56 | 37 to 73 | 48 to 106 | 45 to 58 |
+| Packets lost / sent | 10,714 / 301,385 (3.6%) | 35,250 / 273,604 (12.9%) | 0 / 293,504 | 109 / 276,660 (0.04%) | 0 / 282,958 | 0 / 16,642 |
+| Frames given up | 143 | 268 | 0 | 0 | 0 | 0 |
+| Shown there to here (compared) | 38.9 / 1630 / 2938 / 4948 | 56.2 / 3131 / 4511 / 9073 | 31.9 / 46.7 / 80 / 161 | not kept | 35.1 / 47.9 / 65 / 192 | 27.4 / 43.0 / 65 / 138 |
+| Between two decoded pictures | not kept | not kept | 16.1 / 28.5 / 39 / 131 | not kept | 16.2 / 28.1 / 38 / 128 | 19.1 / 66 / 103 / 188 |
+| Frames made / whole | 8961 / 8165 | 8139 / 5837 | 8964 / 8963 | 8930 / 8930 | 8960 / 8960 | 2362 / 2362 |
+| Clock comparison wrong by at most (median, worst) | 4.3, 462 | 5.8, 515 | 4.4, 8.7 | 4.7, 9.0 | 4.6, 7.5 | 3.8, 5.4 |
+| Decode errors | 0 | 0 | 0 | 0 | 0 | 0 |
+| First picture after the first hello | not kept | not kept | 771 | 1223 | 808 | 660 |
+
+- **"Here" isn't the same place in both.** Before, it is when the picture was drawn in memory. In the app it is when the picture was
+  decoded: macOS doesn't draw into a window that is never shown and gives no times for it. Drawing took 1 to 2.4 ms in the first version.
+  A real window also waits for the display. Nobody has measured that.
+- The load wasn't the same either. Only one joined run reached 90 to 106, for about half a minute. **Load 200 was not tried.**
+- About 60 pictures a second were decoded in the three scrolling runs. The desktop changes only when something moves on it, so its gaps
+  say little.
+- The app takes HEVC 4:4:4 by itself, because both computers can do it. It costs about 2 ms more in the encoder and 2 ms in the decoder.
+- The host counted 0 keys and 0 moves in all runs, and pressed nothing. Of the desktop, only these counts were kept.
+- After each run the PC's task, program and port were gone.
+
+# The first version
 
 ## Numbers
 
@@ -102,4 +133,6 @@ mac/view/try.sh count pattern 15                    # network and session only
 mac/view/try.sh offscreen scroll@60 20              # test picture
 mac/view/try.sh offscreen desktop 60                # the real desktop, nothing kept
 mac/view/try.sh window desktop 300                  # SHOWS A WINDOW. Not run yet
+mac/view/measure.sh NAME app scroll@60 150          # through the app itself, never shown. hevc420 at the end allows only that
+mac/view/measure.sh NAME app desktop 60
 ```

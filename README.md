@@ -52,6 +52,8 @@ scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.NAME.main -
 scripts/build-share.sh                    # once in each checkout, and after changes: builds the host's program on the AI PC
 mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
 mac/app/check.sh                          # the whole app against the AI PC, without showing it
+mac/app/open.sh look                      # OPENS THE APP here and takes the focus. It only looks
+mac/app/open.sh control                   # the same, and this keyboard and mouse work on the PC. Ask at both computers first
 mac/view/try.sh window desktop 300        # opens a window here and takes the focus. It only looks
 mac/view/try.sh control desktop 300       # the same, and this keyboard and mouse work on the PC. Ask at both computers first
 ```

@@ -135,9 +135,9 @@ fn page(wasm: str, mut v: web.View<()>) {
 
 /// Which of the small moons, what, and how far that is. As of December 30, 2026.
 priv const STAND: [(u64, str, str); 6] = [
-    (0, "turning a Windows screen into video.", "works in a trial."),
-    (0, "playing such video on a Mac.", "works in a trial, not yet in a window."),
-    (1, "both joined: a Windows PC, seen and used from a Mac.", "being built now"),
+    (0, "a Windows screen as video, played on a Mac.", "works in a trial."),
+    (0, "both joined: a Windows PC, seen from a Mac.", "works in a trial, not yet in a window."),
+    (1, "and used: its keys and its pointer.", "being built now"),
     (2, "sound, copy and paste.", "next."),
     (3, "using it from Windows, then the lock screen.", "after that."),
     (3, "phones, then a screen that fits, then sharing a Mac.", "later.")

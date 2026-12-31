@@ -12,17 +12,17 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 |---|---|---|
 | Open the app, see the AI PC, click it | **unproven** | The app found and opened the PC in a window that is never shown. Nobody has clicked. See [docs/proofs/app.md](docs/proofs/app.md) |
 | No PIN: who may come in | **done** | Tailscale says who calls. The Mac was let in, a program on the PC was not |
-| HEVC 4:2:0 | **done** offscreen | 4K at 60 a second, 0 decode errors. The bitrate goes down when the connection carries less |
+| HEVC 4:2:0, and 4:4:4 | **done** offscreen | 4K at 60 a second, 0 decode errors. The app takes 4:4:4 when both computers can. The bitrate goes down when the connection carries less |
 | In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
 | Full screen | **unproven** | In the app, with a strip at the top edge. Compile-checked and drawn as a picture only |
-| Smooth | **unproven** on a very busy Mac | At load under 30: 60 new pictures a second for 150 s. The stalls came from decoding on the network's thread, fixed. At load 200 an earlier version decoded only 13 to 26 a second |
-| Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. `try.sh control` sends the real keyboard and mouse, but is only compile-checked |
+| Smooth | **unproven** on a very busy Mac | Through the app, 150 s at load 27 to 106: 0, 0 and 109 packets lost of about 280,000, about 60 pictures a second, 32 to 35 ms, worst 0.19 s. Before: up to 12.9% lost, worst 9.1 s. Never tried at load 200 |
+| Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. `mac/app/open.sh control` sends the real keyboard and mouse, but was never run |
 | Keys, number pad, buttons, scrolling: into Windows | **unproven** | `win/input` is built and tested up to the call of `SendInput`, which has never been made. Off unless `share` gets `--inject`. [docs/proofs/input.md](docs/proofs/input.md) |
 | Pointer drawn by the viewer | **unproven** | Built and tested with made-up images. Nobody has seen it over the real desktop |
 | Lost packets sent again | **done** | Real losses, and losses made on purpose, up to 60 ms of each second without a missed second |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
-| Supervisor and worker as two processes | **done** | `win/host`. A killed or frozen worker comes back; the real screen was streamed for 24 seconds this way |
+| Supervisor and worker as two processes | **done**, without input | `win/host`. A killed or frozen worker comes back; the real screen was streamed for 24 seconds this way. It can't press keys yet: only `win/share` can |
 | Installed under Program Files, own firewall rule | **unproven** | `win/setup`, tried in a scratch folder only. The rule and the task were never made |
 | Block a device, also while it watches | **done** | Sent away 0.24 seconds after the command. A command, no button yet |
 | Waits for its Tailscale address and listens again | **unproven** on Windows | Works in simulation. Tailscale was never stopped |
@@ -41,15 +41,15 @@ The design's checks:
 
 ### Next
 
-1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time the person at that Mac agrees to.
-2. Open the app once and click: `mac/app/open.sh look`. It only looks, at a time the person at that Mac agrees to.
+1. See it: `mac/app/open.sh look`, at a time the person at that Mac agrees to. It opens the app, and only looks.
+2. Give `win/host` the hands of `win/share`: `WinHands`, with `HandsCare.settle` in each round and `release_all` at the start.
 3. The 150 second run once more when the Mac is at load 200, and one with a cable.
 4. The number pad in Notepad, then `mac/app/open.sh control`, both at an agreed time.
 5. Checks 1 to 5.
 
 ## Later
 
-Milestone 1b and on: as in the design. Nothing is started, except that HEVC 4:4:4 also ran end to end (10 seconds), and the
+Milestone 1b and on: as in the design. Nothing is started, except that HEVC 4:4:4 also runs end to end, and the
 Windows viewer's decoder and window are built (see `docs/proofs/windecode.md`).
 
 Two C files under `docs/design-time` and `win/decode/design-time` printed numbers from system headers once. They aren't part of the product.
