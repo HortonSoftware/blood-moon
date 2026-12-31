@@ -1,3 +1,230 @@
-/// The viewer's parts put together.
-/// Nothing is here yet.
+/// The viewer's parts put together: the loop between the network, the session, the window and the hands. One thread runs all
+/// of it.
 namespace remote.view
+
+/// The program around the loop.
+pub service Watcher {
+    /// Asked in every round. The session then ends in order.
+    fn should_stop() -> bool;
+    /// The session's own news, but not frames, pointers and images.
+    fn hear(news: News);
+}
+
+@derive(Copy, Eq, Show)
+pub enum News {
+    Connected { resumed: bool },
+    Lost,
+    Refused(remote.wire.RefusedWhy),
+    Ended(remote.wire.ByeWhy),
+    Stream(remote.wire.StreamConfig),
+    Status(remote.wire.HostStatus),
+    SinkFailed(remote.seams.SinkError),
+}
+
+/// Where one frame's time went. All in microseconds.
+@derive(Copy)
+priv struct Trip { frame: u32, shown_us: u64, encoded_us: u64, whole_us: u64 }
+
+/// Everything that was counted and measured. It holds numbers only.
+pub struct Record {
+    /// Frames that came whole, and how many of those were complete pictures.
+    pub frames: u64,
+    pub complete: u64,
+    pub bytes: u64,
+    pub shown: u64,
+    pub skipped: u64,
+    pub broken: u64,
+    /// By the host's clock alone.
+    pub encode: remote.meter.Samples,
+    /// From encoded there to whole here, by comparing the clocks: see `Viewer.local_time`.
+    pub way: remote.meter.Samples,
+    /// By our own clock alone: decoding, then drawing.
+    pub decode: remote.meter.Samples,
+    pub draw: remote.meter.Samples,
+    /// From shown there to drawn here, by comparing the clocks.
+    pub total: remote.meter.Samples,
+    /// Between two pictures that were drawn.
+    pub between: remote.meter.Samples,
+    /// Round trips, asked about four times a second.
+    pub round_trip: remote.meter.Samples,
+    /// How wrong the comparison of the clocks can be at most, either way.
+    pub doubt: remote.meter.Samples,
+    pub sizes: remote.meter.Samples,
+    /// Pictures drawn in each whole second since the first.
+    pub seconds: Vec<u32>,
+    /// Acts of the person that went to the host, and those that didn't because there was no session or it only looks.
+    pub acts: u64,
+    pub acts_dropped: u64,
+    /// From the first `Hello` to the first picture.
+    pub start_us: u64,
+    pub numbers: remote.session.ViewerNumbers,
+    priv trips: std.VecDeque<Trip>,
+    priv first_us: u64,
+    priv last_us: u64,
+}
+
+priv fn record_new(numbers: remote.session.ViewerNumbers) -> Record {
+    Record {
+        frames: 0, complete: 0, bytes: 0, shown: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
+        between: none(), round_trip: none(), doubt: none(), sizes: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
+        first_us: 0, last_us: 0,
+    }
+}
+
+priv fn none() -> remote.meter.Samples { remote.meter.Samples.new() }
+
+priv const AT_ONCE: u64 = 64
+
+/// Watches `host` until it is over. `nap_us` is the longest wait: it is how late a key or a finished drawing may be noticed.
+pub fn watch(settings: remote.session.ViewerSettings, host: std.sys.SocketAddr, seed: u64, nap_us: u64) -> Record
+    needs {
+        remote.seams.PacketClock, remote.seams.PacketNet, remote.seams.ViewerSink, remote.seams.ViewerInput, Watcher
+    } fails { remote.seams.NetError } {
+    let began = remote.seams.PacketClock.now_us()
+    let v = remote.session.Viewer.new(settings, seed, began)
+    let r = record_new(v.numbers())
+    let packet: Vec<u8> = []
+    let rtt: u64 = 0
+    let ping_us = began
+    while v.stage() != .Ended {
+        let now = remote.seams.PacketClock.now_us()
+        if Watcher.should_stop() { v.close(now) }
+        while remote.seams.ViewerInput.poll() is .Some(act) {
+            let taken = match move act {
+                .Event(e) => v.input(e, now)
+                .Motion(m) => v.motion(m, now)
+            }
+            if taken { r.acts += 1 } else { r.acts_dropped += 1 }
+        }
+        from_sink(mut v, mut r, began)
+
+        while v.next_event() is .Some(event) {
+            match move event {
+                .Connected { resumed } => Watcher.hear(.Connected { resumed })
+                .Lost => Watcher.hear(.Lost)
+                .Refused(why) => Watcher.hear(.Refused(why))
+                .Ended(why) => Watcher.hear(.Ended(why))
+                .Status(s) => {
+                    remote.seams.ViewerSink.status(s)
+                    Watcher.hear(.Status(s))
+                }
+                .Stream(c) => {
+                    Watcher.hear(.Stream(c))
+                    let opened: Result<(), remote.seams.SinkError> = try remote.seams.ViewerSink.open(c)
+                    if opened is .Err(e) { Watcher.hear(.SinkFailed(e)) }
+                }
+                .Frame(f) => frame(mut v, mut r, move f)
+                .Pointer(place) => remote.seams.ViewerSink.pointer(place)
+                .Shape(image) => remote.seams.ViewerSink.shape(move image)
+            }
+        }
+
+        loop {
+            let at = remote.seams.PacketClock.now_us()
+            if !v.next_packet(at, mut packet) { break }
+            let sent: Result<(), remote.seams.NetError> = try remote.seams.PacketNet.send(host, packet)
+            // One that doesn't go out counts as lost. The session tries again by itself.
+            if sent is .Err(.Closed) { fail .Closed }
+        }
+
+        let after = remote.seams.PacketClock.now_us()
+        if after >= ping_us {
+            ping_us = after + remote.session.PING_US
+            let measured = v.numbers().rtt_us
+            if measured != 0 && measured != rtt { r.round_trip.add(measured) }
+            rtt = measured
+            if v.clock_doubt() is .Some(d) { r.doubt.add(d) }
+        }
+        let wait = std.u64.saturating_sub(std.num.min(v.wake_at(), after + nap_us), after)
+        for i in 0..AT_ONCE {
+            let got: Result<Option<std.sys.SocketAddr>, remote.seams.NetError> = try remote.seams.PacketNet.receive(mut packet, if i == 0 { wait } else { 0 })
+            match got {
+                .Ok(.Some(_)) => v.receive(packet, remote.seams.PacketClock.now_us())
+                .Ok(.None) | .Err(.NotNow) | .Err(.AddressGone) => break
+                .Err(.Closed) => fail .Closed
+            }
+        }
+    }
+    r.numbers = v.numbers()
+    r
+}
+
+/// A frame is whole. It goes to the sink, which decodes it before this returns.
+priv fn frame(mut v: remote.session.Viewer, mut r: Record, move f: remote.wire.Frame) needs { remote.seams.PacketClock, remote.seams.ViewerSink, Watcher } {
+    r.frames += 1
+    r.bytes += f.data.len()
+    if f.base == 0 { r.complete += 1 }
+    r.sizes.add(f.data.len())
+    r.encode.gap(f.encoded_us, f.shown_us)
+    if r.trips.len() >= 64 { let _ = r.trips.pop_front() }
+    let number = f.frame
+    r.trips.push_back(Trip { frame: number, shown_us: f.shown_us, encoded_us: f.encoded_us, whole_us: remote.seams.PacketClock.now_us() })
+    let done: Result<(), remote.seams.SinkError> = try remote.seams.ViewerSink.show(move f)
+    if done is .Err(e) {
+        Watcher.hear(.SinkFailed(e))
+        v.broken(number, 0)
+    }
+}
+
+priv fn from_sink(mut v: remote.session.Viewer, mut r: Record, began: u64) needs { remote.seams.PacketClock, remote.seams.ViewerSink } {
+    while remote.seams.ViewerSink.poll() is .Some(e) {
+        match e {
+            .Shown { frame: number, decoded_us, shown_us } => {
+                r.shown += 1
+                if r.first_us == 0 {
+                    r.first_us = shown_us
+                    r.start_us = std.u64.saturating_sub(shown_us, began)
+                } else { r.between.gap(shown_us, r.last_us) }
+                r.last_us = shown_us
+                let second = std.u64.saturating_sub(shown_us, r.first_us) / 1_000_000
+                while r.seconds.len() <= second && r.seconds.len() < 100_000 { r.seconds.push(0) }
+                if second < r.seconds.len() { r.seconds[second] += 1 }
+                note(v, mut r, number, decoded_us, shown_us)
+            }
+            .Skipped { .. } => r.skipped += 1
+            .Broken { frame: number, last_good } => {
+                r.broken += 1
+                v.broken(number, last_good)
+            }
+            .Closed => v.close(remote.seams.PacketClock.now_us())
+        }
+    }
+}
+
+priv fn note(v: remote.session.Viewer, mut r: Record, number: u32, decoded_us: u64, shown_us: u64) {
+    let trip: Option<Trip> = .None
+    while r.trips.pop_front() is .Some(t) {
+        if t.frame == number { trip = .Some(t) }
+        if t.frame >= number { break }
+    }
+    let .Some(t) = trip else { return }
+    r.decode.gap(decoded_us, t.whole_us)
+    r.draw.gap(shown_us, decoded_us)
+    if v.local_time(t.encoded_us) is .Some(at) { r.way.gap(t.whole_us, at) }
+    if v.local_time(t.shown_us) is .Some(at) { r.total.gap(shown_us, at) }
+}
+
+/// All of it as text.
+pub fn Record.text(r: Record) -> str {
+    let n = r.numbers
+    let out = "frames whole ${r.frames}, complete pictures ${r.complete}, drawn ${r.shown}, not drawn ${r.skipped}, decode errors ${r.broken}\n"
+    let whole: Vec<u32> = []
+    for i in 0..r.seconds.len() { if i + 1 < r.seconds.len() { whole.push(r.seconds[i]) } }
+    let sum: u64 = 0
+    for x in whole { sum += x.to_u64() }
+    let count = std.num.max(whole.len(), 1)
+    out.push("drawn a second: ${remote.meter.hundredths(sum * 100 / count)} on average over ${whole.len()} whole seconds; each: ${std.text.join([std.text.show(x) for x in whole], " ")}\n")
+    out.push("first picture ${remote.meter.ms(r.start_us)} ms after the first hello\n")
+    out.push(r.encode.line("host: shown -> encoded (host's clock)"))
+    out.push(r.way.line("encoded -> whole here (clocks compared)"))
+    out.push(r.decode.line("whole -> decoded (our clock)"))
+    out.push(r.draw.line("decoded -> drawn (our clock)"))
+    out.push(r.total.line("shown there -> drawn here (clocks compared)"))
+    out.push(r.between.line("between two pictures"))
+    out.push(r.round_trip.line("round trip, smoothed"))
+    out.push(r.doubt.line("clocks compared: wrong by at most"))
+    out.push(r.sizes.plain("bytes in a frame"))
+    out.push("packets from the host ${n.sent}, came ${n.came}, lost ${n.sent - n.came}; asked for missing parts ${n.asked} times, frames given up ${n.given_up}, packets refused ${n.bad_packets} ${n.last_bad}\n")
+    out.push("megabytes of picture ${remote.meter.hundredths(r.bytes / 10_000)}; acts sent ${r.acts}, not sent ${r.acts_dropped}\n")
+    out
+}

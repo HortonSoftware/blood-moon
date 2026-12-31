@@ -208,15 +208,20 @@ priv fn clock_ahead(pong: remote.wire.Pong, now_us: u64) -> i64 {
     (pong.received_us - pong.asked_us).to_i64() / 2 + (pong.answered_us - now_us).to_i64() / 2
 }
 
-/// A time of the other clock on ours, by the quickest of the last pings. `.None` before the first answer.
-@overflow(wrap)
-priv fn time_local(t: Timing, other_us: u64) -> Option<u64> {
+/// The quickest of the last round trips, with its clock difference. `.None` before the first answer.
+priv fn time_best(t: Timing) -> Option<(u64, i64)> {
     let best: Option<(u64, i64)> = .None
     for s in t.samples {
         let better = match best { .None => true, .Some(b) => s.0 < b.0 }
         if better { best = .Some(s) }
     }
-    let .Some(b) = best else { return .None }
+    best
+}
+
+/// A time of the other clock on ours, by the quickest of the last pings. `.None` before the first answer.
+@overflow(wrap)
+priv fn time_local(t: Timing, other_us: u64) -> Option<u64> {
+    let .Some(b) = time_best(t) else { return .None }
     .Some(other_us - b.1.to_u64())
 }
 

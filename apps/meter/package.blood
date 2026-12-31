@@ -1,5 +1,5 @@
-/// Measures the delay of each stage. For development only.
+/// Measures the delay of each stage, for the reports of the host and the viewer.
 Package {
     name: "remote.meter"
-    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+    caps: []
 }

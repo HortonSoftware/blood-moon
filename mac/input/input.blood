@@ -77,6 +77,8 @@ pub struct Hands {
     priv at: remote.wire.Spot,
     priv scroll_x: f64,
     priv scroll_y: f64,
+    /// The Mac's own pointer stays to be seen, because nothing is moved on the host.
+    priv only_looks: bool,
 }
 
 /// New hands with an empty inbox.
@@ -85,9 +87,15 @@ pub fn Hands.new() -> Hands {
     Hands {
         keyboard: remote.keys.MacKeyboard.new(), inbox: std.hot.box_new_shared<std.VecDeque<remote.seams.ViewerAct>>(move empty),
         focused: false, buttons: [], size: remote.picture.Size { width: 1, height: 1 }, at: remote.wire.Spot { x: 0, y: 0 },
-        scroll_x: 0.0, scroll_y: 0.0,
+        scroll_x: 0.0, scroll_y: 0.0, only_looks: false,
     }
 }
+
+/// For a session that only looks.
+pub fn Hands.only_look(mut h: Hands) { h.only_looks = true }
+
+/// The connection broke, and the host let go of everything by itself.
+pub fn Hands.host_released(mut h: Hands) { h.keyboard.host_released() }
 
 /// The inbox, for `WindowInput`.
 pub fn Hands.inbox(h: Hands) -> u64 { h.inbox }
@@ -235,7 +243,7 @@ pub fn Hands.round(mut h: Hands, mut w: remote.mac.show.Window, size: remote.pic
         }
         // AppKit would only beep at our keys. All else it needs for the window itself.
         if !(ours && h.focused && seen is .Key { .. }) { w.pass_on(event) }
-        if seen is .Move { .. } { w.hide_cursor(h.focused && is_on_picture(place)) }
+        if seen is .Move { .. } { w.hide_cursor(h.focused && !h.only_looks && is_on_picture(place)) }
     }
     h.settle(Events.pressed(Events.event_class()))
     h.focus(w.has_focus(), Events.flags_now(Events.event_class()))

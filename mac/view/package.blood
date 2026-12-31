@@ -1,0 +1,15 @@
+/// Mac: the program that shows another computer's screen. For now it is for proofs: it has a time limit and prints numbers.
+Package {
+    name: "remote.mac.view"
+    entry: "remote.mac.view.main"
+    deps: [
+        Dep { name: "remote.product" }, Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" },
+        Dep { name: "remote.session" }, Dep { name: "remote.view" }, Dep { name: "remote.sim" },
+        Dep { name: "remote.mac.decode", allow_ffi: true }, Dep { name: "remote.mac.show", allow_ffi: true },
+        Dep { name: "remote.mac.input", allow_ffi: true }, Dep { name: "remote.mac.net", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["remote_mac_watch", "pthread_create", "pthread_join"]
+        macos: Link { frameworks: ["AppKit"] }
+    }
+}

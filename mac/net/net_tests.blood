@@ -1,0 +1,23 @@
+namespace remote.mac.net
+
+test "packets cross this computer's loopback, and a wait ends on time" {
+    provide { std.sys.Host, Sock } {
+        // Two sockets that know each other's port: each is the other's host.
+        let a = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move a)
+        let there = std.sys.SocketAddr.localhost(std.sys.Net.local_port(a)?)
+        provide { MacNet(there) } {
+            let into: Vec<u8> = []
+            assert remote.seams.PacketNet.receive(mut into, 2000)? is .None
+            assert remote.seams.PacketNet.receive(mut into, 0)? is .None
+            remote.seams.PacketNet.send(there, [1, 2, 3])?
+            let got = std.bytes.Bytes.new()
+            let from = std.sys.Net.recv_from(a, mut got, 100)?.addr
+            assert got.len() == 3
+            let _ = std.sys.Net.send_to(a, from, Vec.filled<u8>(3000, 5))?
+            assert remote.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(there)
+            assert into.len() == remote.wire.MAX_PACKET + 1
+            assert (try remote.seams.PacketNet.send(std.sys.SocketAddr.localhost(9), [1])) == .Err(.NotNow)
+        }
+    }
+}

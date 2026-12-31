@@ -1,0 +1,31 @@
+namespace remote.win.net
+
+test "an address goes to Windows and back" {
+    let a = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([100, 64, 1, 2]), 24_870)
+    let .Some(b) = address_bytes(a) else { fail std.NotFound {} }
+    assert b[..8] == [2u8, 0, 0x61, 0x26, 100, 64, 1, 2]
+    assert b.len() == 16
+    assert read_address(b) == a
+    assert address_bytes(std.sys.SocketAddr.localhost_v6(1)) is .None
+}
+
+@target(os: "windows")
+test "packets cross this computer's loopback, and a wait ends on time" {
+    provide { std.sys.Host, std.Unsafe, Sock, remote.win.capture.Win } {
+        let here = std.sys.SocketAddr.localhost(24_871)
+        provide { WinNet(here, 0) } {
+            let into: Vec<u8> = []
+            let began = remote.win.capture.now_us()
+            assert remote.seams.PacketNet.receive(mut into, 3000)? is .None
+            let took = remote.win.capture.now_us() - began
+            assert took >= 2500
+            remote.seams.PacketNet.send(here, [1, 2, 3])?
+            assert remote.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(here)
+            assert into == [1u8, 2, 3]
+            remote.seams.PacketNet.send(here, Vec.filled<u8>(3000, 5))?
+            assert remote.seams.PacketNet.receive(mut into, 1_000_000)? is .Some(_)
+            assert into.len() == remote.wire.MAX_PACKET + 1
+            assert (try remote.wire.parse(into, .Host)) is .Err(_)
+        }
+    }
+}

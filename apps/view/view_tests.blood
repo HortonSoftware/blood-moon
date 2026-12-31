@@ -1,0 +1,110 @@
+/// The loop with a simulated window on one side and a real host's session on the other. Each round is one millisecond.
+namespace remote.view
+
+@derive(Copy)
+pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0 }
+
+pub service Teller { fn tale() -> Tale; }
+
+priv struct Far { host: remote.session.Host, tale: Tale }
+
+const HOST: u16 = 24_870
+
+/// Plays the host between the rounds of the viewer. It loses every packet with a number that `lose` divides, if that isn't 0.
+layer Rig(rounds: u64, lose: u64): Watcher, Teller
+    needs { remote.sim.ClockControl, remote.sim.NetControl, remote.seams.PacketClock } {
+    let far: std.sync.Shared<std.sync.Mutex<Far>> = new_shared()
+    fn should_stop() -> bool {
+        remote.sim.ClockControl.advance(1000)
+        let now = remote.seams.PacketClock.now_us()
+        let arrived = remote.sim.NetControl.take_sent()
+        let out = std.sync.Shared.with_mutex<Far, Vec<Vec<u8>>>(far, { mut f => play(mut f, arrived, now) })
+        for p in out {
+            let number = (try remote.wire.parse(p, .Host)) is .Ok(x) && lose != 0 && x.number % lose == 0
+            if !number { remote.sim.NetControl.deliver(std.sys.SocketAddr.localhost(HOST), p) }
+        }
+        std.sync.Shared.with_mutex<Far, bool>(far, { mut f => f.tale.rounds > rounds })
+    }
+    fn hear(_news: News) { std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.tale.news += 1 }) }
+    fn tale() -> Tale { std.sync.Shared.with_mutex<Far, Tale>(far, { mut f => f.tale }) }
+}
+
+priv fn new_shared() -> std.sync.Shared<std.sync.Mutex<Far>> { std.sync.Shared.new_mutex<Far>(new_far()) }
+priv fn new_far() -> Far {
+    let settings = remote.session.HostSettings { codecs: remote.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000 }
+    Far { host: remote.session.Host.new(settings, 9), tale: Tale {} }
+}
+
+priv fn play(mut f: Far, arrived: Vec<remote.sim.Parcel>, now: u64) -> Vec<Vec<u8>> {
+    f.tale.rounds += 1
+    let from = std.sys.SocketAddr.localhost(5000)
+    for p in arrived { f.host.receive(from, p.packet, now) }
+    while f.host.next_event() is .Some(e) {
+        match e {
+            .Ask { caller } => f.host.answer(caller, .Allowed { device: "mac" }, now)
+            .Start(_) => {
+                f.tale.streams += 1
+                f.tale.base = 0
+                f.tale.next_us = now
+                let _ = f.host.stream(remote.wire.StreamConfig {
+                    config: f.tale.streams, codec: .Hevc420, size: remote.picture.Size { width: 64, height: 64 }, rate: 60,
+                    color: remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
+                })
+            }
+            .BuildOn(n) => { f.tale.orders += 1; f.tale.base = n }
+            .Input(_) => f.tale.keys += 1
+            _ => ()
+        }
+    }
+    if f.tale.streams > 0 && now >= f.tale.next_us {
+        f.tale.next_us += remote.sim.FRAME_US
+        f.tale.frame += 1
+        let n = f.tale.frame
+        let data = remote.sim.pattern(n, 9000)
+        f.host.frame(remote.wire.Frame { config: f.tale.streams, frame: n, base: f.tale.base, shown_us: now - 900, encoded_us: now - 100, data }, now)
+        f.tale.base = n
+    }
+    let out: Vec<Vec<u8>> = []
+    let packet: Vec<u8> = []
+    while f.host.next_packet(now, mut packet) is .Some(_) { out.push(packet.clone()) }
+    out
+}
+
+/// One key, once there is a session.
+layer OneKey: remote.seams.ViewerInput needs { Teller, remote.seams.PacketClock } {
+    let done: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    fn poll() -> Option<remote.seams.ViewerAct> {
+        if remote.seams.PacketClock.now_us() < 500_000 { return .None }
+        if std.sync.Shared.with_mutex<bool, bool>(done, { mut d => std.mem.replace(mut d, true) }) { return .None }
+        .Some(.Event(.Key { usage: 4, down: true }))
+    }
+}
+
+priv fn settings() -> remote.session.ViewerSettings {
+    remote.session.ViewerSettings { codecs: remote.wire.CodecSet.new().with(.Hevc420), largest: remote.picture.Size { width: 3840, height: 2160 } }
+}
+
+test "frames are shown, a key arrives, and the record adds up" {
+    provide { remote.sim.ManualClock, remote.sim.MemoryNet, remote.sim.SimSink, Rig(2000, 0), OneKey } {
+        let r = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+        assert r.frames >= 118 && r.shown == r.frames && r.broken == 0 && r.complete == 1
+        assert Teller.tale().keys == 1 && r.acts == 1 && r.acts_dropped == 0
+        assert r.numbers.sent == r.numbers.came && r.numbers.asked == 0
+        assert r.encode.spread().median == 800
+        assert r.seconds[0] >= 59 && r.seconds[0] <= 61
+        // Both ends share one clock here, so the comparison must come out right within its own bound.
+        assert r.way.spread().worst <= 6000 + r.doubt.spread().worst
+        assert r.text().contains("decode errors 0")
+    }
+}
+
+test "with loss every frame still arrives in order and whole, and the loss is counted" {
+    provide { remote.sim.ManualClock, remote.sim.MemoryNet, remote.sim.SimSink, Rig(3000, 50), OneKey } {
+        let r = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+        assert r.broken == 0 && r.shown == r.frames
+        assert r.frames + r.numbers.given_up >= 170
+        let lost = r.numbers.sent - r.numbers.came
+        assert lost * 40 <= r.numbers.sent && lost * 60 >= r.numbers.sent
+        assert r.numbers.asked > 0
+    }
+}

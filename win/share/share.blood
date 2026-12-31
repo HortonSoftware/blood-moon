@@ -1,0 +1,227 @@
+/// share SECONDS MBIT CONTENT REPORT
+///
+/// Shares this computer's screen with one of the same person's own devices, at this computer's Tailscale address only. It ends
+/// after SECONDS, or 5 seconds after the viewer has left.
+/// CONTENT: `desktop`; `shuffle@60`, `scroll@60` or `card@60` for test pictures drawn on the card; `pattern` for made-up
+/// bytes that are no picture, which need neither a screen nor a card.
+/// Input is turned into what Windows would be told, counted, and thrown away. REPORT gets numbers only.
+namespace remote.win.share
+
+priv struct Order { seconds: u64, bits: u32, content: Option<remote.win.encode.Content>, report: str }
+
+priv fn whole(s: str) -> Option<u64> { try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None } }
+
+priv fn order(args: Vec<str>) -> Option<Order> {
+    if args.len() != 4 { return .None }
+    let parts = args[2].split("@")
+    let content: Option<remote.win.encode.Content> = if parts[0] == "pattern" { .None } else if parts[0] == "desktop" { .Some(.Desktop) } else {
+        let picture: remote.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
+        if parts.len() != 2 { return .None }
+        .Some(.Test { picture, rate: std.num.clamp(whole(parts[1])?, 1, 240).to_u16() })
+    }
+    .Some(Order { seconds: std.num.clamp(whole(args[0])?, 1, 7200), bits: (std.num.clamp(whole(args[1])?, 1, 400) * 1_000_000).to_u32(), content, report: args[3].clone() })
+}
+
+/// What the loop said, as numbers.
+priv struct Log {
+    end_us: u64,
+    /// When the viewer went, or 0 while it is here or none came yet.
+    gone_us: u64 = 0,
+    joined: u64 = 0,
+    resumed: u64 = 0,
+    turned_away: Vec<str>,
+    not_sent: u64 = 0,
+    failures: Vec<str>,
+    frames: u64 = 0,
+    complete: u64 = 0,
+    repeated: u64 = 0,
+    bytes: u64 = 0,
+    encode: remote.meter.Samples,
+    complete_encode: remote.meter.Samples,
+    handed: remote.meter.Samples,
+    out: remote.meter.Samples,
+    sizes: remote.meter.Samples,
+    /// Frames on their way out: number, and when they were encoded.
+    waiting: Vec<(u32, u64)>,
+}
+
+priv fn new_log(end_us: u64) -> std.sync.Shared<std.sync.Mutex<Log>> {
+    std.sync.Shared.new_mutex<Log>(Log {
+        end_us, turned_away: [], failures: [], encode: remote.meter.Samples.new(), complete_encode: remote.meter.Samples.new(),
+        handed: remote.meter.Samples.new(), out: remote.meter.Samples.new(), sizes: remote.meter.Samples.new(), waiting: [],
+    })
+}
+
+/// Says whether the frame that the source gave last is the old picture once more.
+pub service Repeats { fn last() -> bool; }
+layer RealRepeats: Repeats needs { remote.win.encode.SourceMeter } { fn last() -> bool { remote.win.encode.SourceMeter.times().repeated != 0 } }
+layer NoRepeats: Repeats { fn last() -> bool { false } }
+
+pub service Report { fn text() -> str; }
+
+priv const LINGER_US: u64 = 5_000_000
+
+layer Limits(end_us: u64): remote.host.Keeper, Report needs { remote.seams.PacketClock, Repeats } {
+    let log: std.sync.Shared<std.sync.Mutex<Log>> = new_log(end_us)
+    fn should_stop() -> bool {
+        let now = remote.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<Log, bool>(log, { mut l => now >= l.end_us || (l.gone_us != 0 && now >= l.gone_us + LINGER_US) })
+    }
+    fn hear(news: remote.host.News) {
+        let now = remote.seams.PacketClock.now_us()
+        let again = if news is .Frame { .. } { Repeats.last() } else { false }
+        std.sync.Shared.with_mutex<Log, ()>(log, { mut l => note(mut l, news, again, now) })
+    }
+    fn text() -> str { std.sync.Shared.with_mutex<Log, str>(log, { mut l => tell(l) }) }
+}
+
+priv fn note(mut l: Log, news: remote.host.News, again: bool, now: u64) {
+    match news {
+        .Joined { resumed, .. } => {
+            l.gone_us = 0
+            if resumed { l.resumed += 1 } else { l.joined += 1 }
+        }
+        .Gone => l.gone_us = now
+        .TurnedAway(why) => if l.turned_away.len() < 100 { l.turned_away.push("${why}") }
+        .SourceFailed(e) => if l.failures.len() < 20 { l.failures.push("${e}") }
+        .NotSent(_) => l.not_sent += 1
+        .Frame { frame, base, len, shown_us, encoded_us, at_us } => {
+            l.frames += 1
+            l.bytes += len
+            l.sizes.add(len)
+            l.handed.gap(at_us, encoded_us)
+            if base == 0 {
+                l.complete += 1
+                l.complete_encode.gap(encoded_us, shown_us)
+            } else if again { l.repeated += 1 } else { l.encode.gap(encoded_us, shown_us) }
+            if l.waiting.len() >= 64 { l.waiting.drop_front(1) }
+            l.waiting.push((frame, encoded_us))
+        }
+        .Out { frame, at_us } => {
+            if l.waiting.find_index({ w => w.0 == frame }) is .Some(i) { l.out.gap(at_us, l.waiting[i].1) }
+            l.waiting.retain({ w => w.0 > frame })
+        }
+    }
+}
+
+priv fn tell(l: Log) -> str {
+    let out = "viewers let in ${l.joined}, came back ${l.resumed}, turned away ${l.turned_away.len()} ${std.text.join(l.turned_away, " ")}\n"
+    out.push("frames ${l.frames}: complete ${l.complete}, the same picture again ${l.repeated}; megabytes ${remote.meter.hundredths(l.bytes / 10_000)}\n")
+    out.push(l.encode.line("new picture, shown -> encoded"))
+    out.push(l.complete_encode.line("complete picture, shown -> encoded"))
+    out.push(l.handed.line("encoded -> with the session"))
+    out.push(l.out.line("encoded -> last part sent"))
+    out.push(l.sizes.plain("bytes in a frame"))
+    out.push("packets that Windows didn't take ${l.not_sent}; source failures ${l.failures.len()} ${std.text.join(l.failures, " ")}\n")
+    out
+}
+
+/// What Windows would have been told. The last step, `SendInput`, isn't here.
+priv struct Noted { held: remote.keys.Held, told: Vec<str>, unknown: u64 = 0, moves: u64 = 0, releases: u64 = 0, left_down: u64 = 0 }
+priv fn new_noted() -> std.sync.Shared<std.sync.Mutex<Noted>> { std.sync.Shared.new_mutex<Noted>(Noted { held: remote.keys.Held.new(), told: [] }) }
+
+pub service InputReport { fn input_text() -> str; }
+
+/// Takes input as far as the call that would press the key, and stops there.
+layer NoHands: remote.seams.HostInput, InputReport {
+    let noted: std.sync.Shared<std.sync.Mutex<Noted>> = new_noted()
+    fn apply(event: remote.wire.InputEvent) { std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n => take_input(mut n, event) }) }
+    fn motion(_m: remote.wire.Motion) { std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n => n.moves += 1 }) }
+    fn release_all() {
+        std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n =>
+            n.releases += 1
+            n.left_down += n.held.release().len()
+        })
+    }
+    fn input_text() -> str {
+        std.sync.Shared.with_mutex<Noted, str>(noted, { mut n =>
+            "input, none of it used: ${n.told.len()} events, ${n.unknown} without a Windows key, ${n.moves} moves, let go of everything ${n.releases} times with ${n.left_down} down\nWindows would be told: ${std.text.join(n.told, " ")}\n"
+        })
+    }
+}
+
+priv fn sign(down: bool) -> str { if down { "+" } else { "-" } }
+
+/// The report names the first 64 of them. The Mac's window only looks and sends none, so these are the test keys of `view`.
+priv fn take_input(mut n: Noted, e: remote.wire.InputEvent) {
+    if !n.held.note(e) { return }
+    if n.told.len() >= 64 { return }
+    match e {
+        .Key { usage, down } => match remote.keys.to_windows(usage) {
+            .Some(.Scan { code, extended }) => n.told.push("${sign(down)}scan${code}${if extended { "e" } else { "" }}")
+            .Some(.Meaning(v)) => n.told.push("${sign(down)}vk${v}")
+            .None => n.unknown += 1
+        }
+        .Pad { key, down } => n.told.push("${sign(down)}vk${remote.keys.pad_to_windows(key)}")
+        .Button { down, .. } => n.told.push("${sign(down)}button")
+        .CapsLock(_) => n.told.push("caps")
+        .Text(_) => n.told.push("text")
+        .ReleaseAll => ()
+    }
+}
+
+@derive(Copy)
+priv enum Bad { NoAddress, Net(remote.seams.NetError), NoRandom }
+
+/// The first of this computer's own Tailscale addresses that is IPv4. There is no other way to listen.
+priv fn listen_at() -> std.sys.SocketAddr needs { remote.who.LocalApi } fails { Bad } {
+    let .Some(all) = remote.who.own_addresses() else { fail .NoAddress }
+    for ip in all { if ip is .V4(_) { return std.sys.SocketAddr.from_ip(ip, remote.product.PORT) } }
+    fail .NoAddress
+}
+
+priv fn random() -> u64 needs { std.sys.Random } fails { Bad } {
+    let b = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => fail .NoRandom }
+    let n: u64 = 0
+    for x in b { n = (n << 8) | x.to_u64() }
+    n
+}
+
+priv fn run(o: Order, nap_us: u64) -> str
+    needs {
+        remote.seams.PacketClock, remote.seams.PacketNet, remote.seams.HostSource, remote.seams.HostInput, InputReport,
+        remote.seams.Doorman, remote.host.Keeper, Report, std.sys.Random
+    } fails { Bad } {
+    let codecs = remote.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444)
+    let seed = random()?
+    let n = remote.host.serve(remote.session.HostSettings { codecs, bits_per_second: o.bits }, seed, nap_us) catch { e => fail .Net(e) }
+    let out = Report.text()
+    out.push("round trip ${remote.meter.ms(n.rtt_us)} ms; packets sent in the last session ${n.sent}; parts sent again ${n.repeated}; frames not sent ${n.skipped}; packets refused ${n.bad_packets}, belonging to nobody ${n.strange_packets}\n")
+    out.push(InputReport.input_text())
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } {
+        let args = std.os.args()
+        let .Some(o) = order(args) else { return 2 }
+        let text = provide {
+            remote.win.capture.Win, remote.win.capture.Call, remote.win.capture.WinClock, remote.win.encode.Entries, Entry, remote.who.Win,
+            remote.win.net.Sock, remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone())
+        } {
+            try {
+                let _ = Entry.exact_timers(1)
+                let at = listen_at()?
+                let end_us = remote.win.capture.now_us() + o.seconds * 1_000_000
+                match o.content {
+                    .Some(content) => provide { remote.win.encode.WinSource(content) } {
+                        let bell = remote.win.encode.SourceBell.bell()
+                        provide { remote.win.net.WinNet(at, bell), DoorThread(bell), RealRepeats, Limits(end_us), NoHands } {
+                            let text = run(o, 100_000)?
+                            text.push("source: ${remote.win.encode.SourceMeter.counts()} ${remote.win.encode.SourceMeter.fault()}\n")
+                            text
+                        }
+                    }
+                    .None => provide { remote.sim.SimSource, remote.win.net.WinNet(at, 0), DoorThread(0), NoRepeats, Limits(end_us), NoHands } { run(o, 1000)? }
+                }
+            } catch {
+                remote.win.net.NoSocket { code } => "FAILED: no socket, Windows says ${code}\n"
+                Bad.NoAddress => "FAILED: Tailscale isn't running here, or doesn't answer\n"
+                Bad.Net(e) => "FAILED: ${e}\n"
+                Bad.NoRandom => "FAILED: no random numbers\n"
+            }
+        }
+        try { std.sys.write_text(o.report, text)? } catch { std.sys.IoError { .. } => { return 3 } }
+        if text.starts_with("FAILED") { 1 } else { 0 }
+    }
+}

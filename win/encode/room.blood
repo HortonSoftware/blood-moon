@@ -47,7 +47,7 @@ pub struct FrameTimes {
 }
 
 /// Pictures counted by the capture thread. For measuring only.
-@derive(Copy) @repr(C)
+@derive(Copy, Show) @repr(C)
 pub struct Counts {
     /// New pictures.
     pub captured: u64,

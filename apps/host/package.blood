@@ -1,5 +1,10 @@
-/// The host's parts put together.
+/// The host's parts put together: the loop between the network, the session and the source. No system calls.
 Package {
     name: "remote.host"
-    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.session" }, Dep { name: "remote.who" }]
+    caps: []
+    deps: [
+        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.session" },
+        Dep { name: "remote.meter" },
+    ]
+    test_deps: [Dep { name: "remote.sim" }]
 }

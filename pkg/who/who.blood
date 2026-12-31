@@ -46,6 +46,14 @@ fn ask_me() -> Option<Me> needs { LocalApi } {
     read_me(reply)
 }
 
+/// This computer's own Tailscale addresses: the only ones a host listens on. `.None` while Tailscale isn't running, or when
+/// this computer belongs to no person.
+pub fn own_addresses() -> Option<Vec<std.sys.IpAddr>> needs { LocalApi } {
+    let .Some(me) = ask_me() else { return .None }
+    let Me { addresses, .. } = move me
+    .Some(move addresses)
+}
+
 fn is_loopback(ip: std.sys.IpAddr) -> bool {
     match ip {
         .V4(a) => a.bits() >> 24 == 127

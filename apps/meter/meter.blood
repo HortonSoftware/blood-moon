@@ -1,3 +1,57 @@
-/// Measures the delay of each stage. For development only.
-/// Nothing is here yet.
+/// Measures the delay of each stage, for the reports of the host and the viewer. It keeps numbers only.
 namespace remote.meter
+
+/// The most samples kept. Later ones are counted but not kept: at 60 a second that is over an hour.
+pub const MOST: u64 = 250_000
+
+/// Many times, or sizes, of one kind.
+pub struct Samples { priv kept: Vec<u32>, priv all: u64 }
+
+pub fn Samples.new() -> Samples { Samples { kept: [], all: 0 } }
+
+pub fn Samples.add(mut s: Samples, value: u64) {
+    s.all += 1
+    if s.kept.len() < MOST { s.kept.push(std.num.min(value, std.u32.MAX.to_u64()).to_u32()) }
+}
+
+/// Adds `later - earlier`, or nothing when `later` is earlier.
+pub fn Samples.gap(mut s: Samples, later: u64, earlier: u64) { s.add(std.u64.saturating_sub(later, earlier)) }
+
+pub fn Samples.count(s: Samples) -> u64 { s.all }
+
+@derive(Copy, Eq, Show)
+pub struct Spread { pub median: u64, pub p95: u64, pub p99: u64, pub worst: u64 }
+
+/// The value that this many percent don't exceed. All 0 without samples.
+pub fn Samples.spread(s: Samples) -> Spread {
+    let v = s.kept.clone()
+    if v.is_empty() { return Spread { median: 0, p95: 0, p99: 0, worst: 0 } }
+    v.sort()
+    let n = v.len()
+    Spread {
+        median: v[(n - 1) / 2].to_u64(), p95: v[(n * 95 - 1) / 100].to_u64(), p99: v[(n * 99 - 1) / 100].to_u64(), worst: v[n - 1].to_u64(),
+    }
+}
+
+/// One line about times in microseconds, written as milliseconds.
+pub fn Samples.line(s: Samples, name: str) -> str {
+    if s.all == 0 { return "${name}: none\n" }
+    let r = s.spread()
+    "${name}: n=${s.all} median=${ms(r.median)} p95=${ms(r.p95)} p99=${ms(r.p99)} worst=${ms(r.worst)} ms\n"
+}
+
+/// One line about plain numbers.
+pub fn Samples.plain(s: Samples, name: str) -> str {
+    if s.all == 0 { return "${name}: none\n" }
+    let r = s.spread()
+    "${name}: n=${s.all} median=${r.median} p95=${r.p95} worst=${r.worst}\n"
+}
+
+/// Microseconds as milliseconds with two places.
+pub fn ms(us: u64) -> str { hundredths((us + 5) / 10) }
+
+/// 1234 as "12.34".
+pub fn hundredths(n: u64) -> str {
+    let rest = n % 100
+    "${n / 100}.${if rest < 10 { "0" } else { "" }}${rest}"
+}

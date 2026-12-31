@@ -1,0 +1,119 @@
+/// Windows: one UDP socket, as `PacketNet`. A wait ends for a packet, for the bell of the source, or on time to less than a
+/// millisecond, where Windows' own time limits are up to 16 late.
+namespace remote.win.net
+
+pub shareable extern service Sock {
+    fn startup(version: u16, @ptr mut data: [u8]) -> i32 = "WSAStartup"
+    fn socket(family: i32, kind: i32, protocol: i32, info: u64, group: u32, flags: u32) -> u64 = "WSASocketW"
+    fn ioctl(s: u64, code: u32, @ptr given: [u8], given_len: u32, out: u64, out_len: u32, mut done: u32, overlapped: u64, routine: u64) -> i32 = "WSAIoctl"
+    fn select(s: u64, event: u64, what: i32) -> i32 = "WSAEventSelect"
+    fn last_error() -> i32 = "WSAGetLastError"
+    fn bind(s: u64, @ptr address: [u8], len: i32) -> i32 = "bind"
+    fn close(s: u64) -> i32 = "closesocket"
+    fn receive(s: u64, @ptr mut into: [u8], len: i32, flags: i32, @ptr mut from: [u8], mut from_len: i32) -> i32 = "recvfrom"
+    fn send(s: u64, @ptr packet: [u8], len: i32, flags: i32, @ptr to: [u8], to_len: i32) -> i32 = "sendto"
+    fn option(s: u64, level: i32, name: i32, @ptr value: [u8], len: i32) -> i32 = "setsockopt"
+}
+
+/// Why there is no socket, with Windows' number.
+@derive(Copy, Eq, Show)
+pub struct NoSocket { pub code: i32 }
+
+priv const ADDRESS_LEN: i32 = 16
+priv const NO_SOCKET: u64 = 0xffff_ffff_ffff_ffff
+/// Room for about 0.8 seconds at 40 Mbit/s, for the moments when this program doesn't get to run.
+priv const BUFFER_LEN: u32 = 4_194_304
+
+/// A `sockaddr_in`. Only IPv4: Tailscale gives every device such an address.
+priv fn address_bytes(a: std.sys.SocketAddr) -> Option<Vec<u8>> {
+    let .V4(ip) = a.ip() else { return .None }
+    let out: Vec<u8> = [2, 0]
+    out.push((a.port() >> 8).to_u8())
+    out.push((a.port() & 255).to_u8())
+    out.push_bytes(ip.octets())
+    out.resize_u8(ADDRESS_LEN.to_u64(), 0)
+    .Some(move out)
+}
+
+priv fn read_address(b: [u8]) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([b[4], b[5], b[6], b[7]]), (b[2].to_u16() << 8) | b[3].to_u16())
+}
+
+priv fn open(at: std.sys.SocketAddr, event: u64) -> u64 needs { Sock } fails { NoSocket } {
+    let .Some(address) = address_bytes(at) else { fail NoSocket { code: 10047 } }
+    let data = Vec.filled<u8>(512, 0)
+    let started = Sock.startup(0x0202, mut data)
+    if started != 0 { fail NoSocket { code: started } }
+    // 0x81: overlapped, and no child process gets it.
+    let s = Sock.socket(2, 2, 17, 0, 0, 0x81)
+    if s == NO_SOCKET { fail NoSocket { code: Sock.last_error() } }
+    errdefer shut(s)
+    let size: Vec<u8> = []
+    size.push_u32_le(BUFFER_LEN)
+    // Hints: the socket works with less.
+    let _ = Sock.option(s, 0xffff, 0x1002, size, 4)
+    let _ = Sock.option(s, 0xffff, 0x1001, size, 4)
+    // Else a viewer that has gone makes the next `recvfrom` fail (SIO_UDP_CONNRESET).
+    let done: u32 = 0
+    let _ = Sock.ioctl(s, 0x9800_000c, [0u8, 0, 0, 0], 4, 0, 0, mut done, 0, 0)
+    if Sock.bind(s, address, ADDRESS_LEN) != 0 { fail NoSocket { code: Sock.last_error() } }
+    if Sock.select(s, event, 1) != 0 { fail NoSocket { code: Sock.last_error() } }
+    s
+}
+priv fn shut(s: u64) needs { Sock } { let _ = Sock.close(s) }
+/// It lets one wait go and then closes itself again.
+priv fn new_event() -> u64 needs { remote.win.capture.Win } { remote.win.capture.Win.create_event(0, 0, 0, 0) }
+priv fn close_handle(h: u64) needs { remote.win.capture.Win } { let _ = remote.win.capture.Win.close(h) }
+
+priv fn error_of(code: i32) -> remote.seams.NetError {
+    match code {
+        // The address isn't ours any more, or the network is down.
+        10049 | 10050 => .AddressGone
+        10038 | 10004 => .Closed
+        _ => .NotNow
+    }
+}
+
+/// Listens at `at` only. `bell` is a Windows event that also ends a wait, or 0.
+pub layer WinNet(at: std.sys.SocketAddr, bell: u64): remote.seams.PacketNet
+    needs { Sock, remote.win.capture.Win } fails { NoSocket } {
+    let event: u64 = new_event()
+    defer close_handle(event)
+    let timer: u64 = remote.win.capture.new_timer()
+    defer close_handle(timer)
+    let socket: u64 = open(at, event)?
+    defer shut(socket)
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { remote.seams.NetError } {
+        let .Some(address) = address_bytes(to) else { fail .NotNow }
+        if Sock.send(socket, packet, packet.len().to_i32(), 0, address, ADDRESS_LEN) < 0 { fail error_of(Sock.last_error()) }
+    }
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { remote.seams.NetError } {
+        if take(socket, mut into)? is .Some(from) { return .Some(from) }
+        if wait_us == 0 { return .None }
+        remote.win.capture.set_timer(timer, wait_us)
+        let handles: Vec<u64> = [event, timer]
+        if bell != 0 { handles.push(bell) }
+        let _ = remote.win.capture.Win.wait_any(handles.len().to_u32(), handles, 0, std.num.min(wait_us / 1000 + 20, 60_000).to_u32())
+        take(socket, mut into)?
+    }
+}
+
+priv fn take(s: u64, mut into: Vec<u8>) -> Option<std.sys.SocketAddr> needs { Sock } fails { remote.seams.NetError } {
+    let most = remote.wire.MAX_PACKET + 1
+    into.clear()
+    into.resize_u8(most, 0)
+    let from = Vec.filled<u8>(ADDRESS_LEN.to_u64(), 0)
+    let from_len = ADDRESS_LEN
+    let n = Sock.receive(s, mut into, most.to_i32(), 0, mut from, mut from_len)
+    if n >= 0 {
+        into.truncate(n.to_u64())
+        return .Some(read_address(from))
+    }
+    let code = Sock.last_error()
+    // Longer than any packet of ours: what fits stays, and the parser refuses it.
+    if code == 10040 { return .Some(read_address(from)) }
+    into.clear()
+    // Nothing there, or an old send that found nobody.
+    if code == 10035 || code == 10054 { return .None }
+    fail error_of(code)
+}

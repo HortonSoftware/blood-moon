@@ -1,0 +1,80 @@
+/// Mac: one UDP socket to one host, as `PacketNet`. The socket is connected, so the system drops what comes from anywhere
+/// else.
+namespace remote.mac.net
+
+pub shareable extern service Sock {
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn connect(s: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn send(s: i32, packet: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn receive(s: i32, mut into: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn option(s: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt"
+    fn close(s: i32) -> i32 = "close"
+}
+
+@derive(Copy, Eq, Show)
+pub struct NoSocket { pub code: i32 }
+
+priv const SOCKET_LEVEL: i32 = 0xffff
+
+/// A `sockaddr_in`. Only IPv4: Tailscale gives every device such an address.
+priv fn address_bytes(a: std.sys.SocketAddr) -> Option<Vec<u8>> {
+    let .V4(ip) = a.ip() else { return .None }
+    let out: Vec<u8> = [16, 2]
+    out.push((a.port() >> 8).to_u8())
+    out.push((a.port() & 255).to_u8())
+    out.push_bytes(ip.octets())
+    out.resize_u8(16, 0)
+    .Some(move out)
+}
+
+priv fn open(host: std.sys.SocketAddr) -> i32 needs { Sock } fails { NoSocket } {
+    let .Some(address) = address_bytes(host) else { fail NoSocket { code: 47 } }
+    let s = Sock.socket(2, 2, 17) catch { e => fail NoSocket { code: e.code } }
+    errdefer shut(s)
+    let size: Vec<u8> = []
+    size.push_u32_le(4_194_304)
+    // Hints: the socket works with less.
+    let _ = Sock.option(s, SOCKET_LEVEL, 0x1002, size, 4)
+    let _ = Sock.option(s, SOCKET_LEVEL, 0x1001, size, 4)
+    let _ = Sock.connect(s, address, 16) catch { e => fail NoSocket { code: e.code } }
+    s
+}
+priv fn shut(s: i32) needs { Sock } { let _ = Sock.close(s) }
+
+/// Talks to `host` only. It takes any free port of its own.
+pub layer MacNet(host: std.sys.SocketAddr): remote.seams.PacketNet needs { Sock } fails { NoSocket } {
+    let socket: i32 = open(host)?
+    defer shut(socket)
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { remote.seams.NetError } {
+        if to != host { fail .NotNow }
+        let _ = Sock.send(socket, packet, 0x80) catch { e => fail error_of(e.code) }
+    }
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { remote.seams.NetError } {
+        let most = remote.wire.MAX_PACKET + 1
+        into.clear()
+        into.resize_u8(most, 0)
+        if wait_us != 0 {
+            // A `timeval`: how long `recv` may wait.
+            let limit: Vec<u8> = []
+            limit.push_u64_le(wait_us / 1_000_000)
+            limit.push_u64_le(wait_us % 1_000_000)
+            let _ = Sock.option(socket, SOCKET_LEVEL, 0x1006, limit, 16)
+        }
+        let got = try Sock.receive(socket, mut into, if wait_us == 0 { 0x80 } else { 0 })
+        match got {
+            .Ok(n) => { into.truncate(n.to_u64()); .Some(host) }
+            .Err(e) => {
+                into.clear()
+                match e.code {
+                    // Nothing there, a signal, or a host that isn't listening yet.
+                    35 | 4 | 61 => .None
+                    code => fail error_of(code)
+                }
+            }
+        }
+    }
+}
+
+priv fn error_of(code: i32) -> remote.seams.NetError {
+    match code { 49 => .AddressGone, 9 => .Closed, _ => .NotNow }
+}

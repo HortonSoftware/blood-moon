@@ -187,6 +187,9 @@ pub fn Viewer.numbers(v: Viewer) -> ViewerNumbers {
 /// up to half the difference between the way there and the way back.
 pub fn Viewer.local_time(v: Viewer, host_us: u64) -> Option<u64> { time_local(v.timing, host_us) }
 
+/// How wrong `local_time` can be at most, either way: half of the round trip that it goes by. `.None` before the first answer.
+pub fn Viewer.clock_doubt(v: Viewer) -> Option<u64> { if time_best(v.timing) is .Some(b) { .Some((b.0 + 1) / 2) } else { .None } }
+
 /// The next thing for the app, or `.None`.
 pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_front() }
 

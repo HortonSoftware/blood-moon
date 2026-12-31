@@ -1,0 +1,13 @@
+namespace remote.meter
+
+test "a spread is right for few and for many samples" {
+    let s = Samples.new()
+    assert s.line("x") == "x: none\n"
+    s.gap(5, 9)
+    assert s.spread() == Spread { median: 0, p95: 0, p99: 0, worst: 0 }
+    let t = Samples.new()
+    for i in 1..=100u64 { t.add(101 - i) }
+    assert t.spread() == Spread { median: 50, p95: 95, p99: 99, worst: 100 }
+    t.add(1_234_567)
+    assert t.line("x") == "x: n=101 median=0.05 p95=0.10 p99=0.10 worst=1234.57 ms\n"
+}
