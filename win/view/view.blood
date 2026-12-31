@@ -1,0 +1,38 @@
+/// The window's side of the sessions. The program with the window calls all of this on the window's thread.
+///
+/// STILL TO BE FILLED IN, see docs/CONTRACTS.md, "The app's window on Windows". Until then every computer says that there is no way to it.
+namespace bloodmoon.win.view
+
+pub struct Viewer {
+    /// `ui`'s window, and the mailbox of the program's threads.
+    priv window: u64,
+    priv mail: u64,
+    /// `bloodmoon.desk.Job.how`.
+    priv how: u32,
+    /// For a check: nothing is sent, and the window counts as seen.
+    priv unseen: bool,
+}
+
+pub fn Viewer.new(mail: u64, how: u32, unseen: bool) -> Viewer { Viewer { window: 0, mail, how, unseen } }
+
+/// The handle of `ui`'s window, as soon as it is there. Before that nothing can be opened.
+pub fn Viewer.set_window(mut v: Viewer, window: u64) { v.window = window }
+
+/// `Act.Begin`: ends the session that is there, and starts another one.
+pub fn Viewer.begin(mut v: Viewer, session: u64, _address: std.sys.Ipv4Addr) needs { bloodmoon.desk.Bell } {
+    v.end()
+    bloodmoon.desk.post(v.mail, .NoNetwork { session })
+}
+
+/// `Act.End`: hides the picture at once and lets go of all keys. The session's thread may take a moment more.
+pub fn Viewer.end(mut _: Viewer) {}
+
+/// Once for each round of the window: buries what `Mail.over` names, brings the picture's place, the focus and the pointer up to date, and tells the
+/// state what it sees: the first picture, full screen. True when the window has to be drawn again.
+pub fn Viewer.round(mut _: Viewer, mut _: bloodmoon.app.State) -> bool { false }
+
+/// What the person asked of this program while the other computer had the keys, such as `.Leave` or `.Top(true)`. The oldest first.
+pub fn Viewer.next_wish(mut _: Viewer) -> Option<bloodmoon.app.Msg> { .None }
+
+/// The program ends: every other computer hears that we go, and all threads have returned.
+pub fn Viewer.close(mut v: Viewer) { v.end() }

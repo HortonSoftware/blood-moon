@@ -97,7 +97,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |
 | `apps/app` | `bloodmoon.app` | The app that people open: its states and how they look | done |
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
-| `mac/shots` | `bloodmoon.mac.shots` | Draws every state into a picture | done |
+| `apps/shots` | `bloodmoon.shots` | Draws every state into a picture | done |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard
 and Android get theirs when their milestone starts.

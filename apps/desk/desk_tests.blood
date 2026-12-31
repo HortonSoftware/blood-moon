@@ -1,0 +1,60 @@
+namespace bloodmoon.desk
+
+priv layer NoBell: Bell { fn ring(_: u64) {} }
+
+priv layer Paper: Keep {
+    let lines: std.sync.Shared<std.sync.Mutex<Vec<str>>> = new_lines()
+    defer end_lines(move lines)
+    fn read(line: Line) -> str { std.sync.Shared.with_mutex<Vec<str>, str>(lines, { mut l => l[at(line)].clone() }) }
+    fn write(line: Line, text: str) { std.sync.Shared.with_mutex<Vec<str>, ()>(lines, { mut l => l[at(line)] = text.clone() }) }
+}
+priv fn new_lines() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>(["", "", ""]) }
+priv fn end_lines(move l: std.sync.Shared<std.sync.Mutex<Vec<str>>>) { std.sync.Shared.release_mutex(move l) }
+priv fn at(line: Line) -> u64 { match line { .Picture => 0, .Removed => 1, .Update => 2 } }
+
+test "what is remembered comes back whole, and nonsense counts as nothing" {
+    provide { Paper } {
+        assert kept() == bloodmoon.choice.Choice {} && kept_removed() == [] && kept_last() == bloodmoon.update.Last {}
+        let c = bloodmoon.choice.Choice { preset: .Low }.open_advanced()
+        keep(c)
+        keep_removed(["nOne", "nTwo"])
+        let s = bloodmoon.app.State {}
+        remember(mut s)
+        assert s.choice == c && s.more && s.removed == ["nOne", "nTwo"]
+        Keep.write(.Picture, "9 something new")
+        assert kept() == bloodmoon.choice.Choice {}
+    }
+}
+
+test "a session's wish reaches only that session, once" {
+    let mail = open_mail(0)
+    let s = bloodmoon.app.State { session: 3 }
+    tell_wish(mail, s)
+    let j = Job { mail, place: 0, board: 0, inbox: 0, news: bloodmoon.hands.new_news(), session: 2, address: 0, how: CONTROL }
+    provide { NoBell, NeverClosed, std.sys.SystemStdio } {
+        provide { Reporter(j) } { assert bloodmoon.view.Watcher.wish() == .None }
+        provide { Reporter(Job { session: 3, ..j }) } {
+            assert bloodmoon.view.Watcher.wish() == .Some(s.choice.wish()) && bloodmoon.view.Watcher.wish() == .None
+            bloodmoon.view.Watcher.hear(.Lost)
+        }
+        say_over(j)
+    }
+    assert bloodmoon.hands.read_news(j.news) == 1
+    assert in_mail<bool>(mail, { mut m => m.over == [2] && m.notes == [.News { session: 3, news: .Lost }] })
+}
+priv layer NeverClosed: Showing { fn is_closed() -> bool { false } }
+
+test "the picture ends the Moon at first, and after a break only a new one does" {
+    let s = bloodmoon.app.State { stage: .Connecting }
+    assert !see_picture(mut s, false, false) && see_picture(mut s, true, false) && s.is_live()
+    assert !see_picture(mut s, true, false)
+    s.old = true
+    assert !see_picture(mut s, true, true) && s.old
+    assert see_picture(mut s, true, false) && !s.old
+}
+
+test "a check's words" {
+    assert read_check(["7"]) is .Ok(c) && c.seconds == 7 && c.name == "" && c.how() == MEASURE
+    assert read_check(["7", "Studio", "hevc420"]) is .Ok(d) && d.how() == MEASURE_420 && d.choices.is_empty()
+    assert read_check(["7", "Studio", "high+nonsense"]) is .Err(word) && word == "nonsense"
+}

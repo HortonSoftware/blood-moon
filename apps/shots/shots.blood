@@ -3,7 +3,7 @@
 /// Draws the app in every state and in three sizes of its window, and writes a PNG for each into FOLDER. It also clicks: each picture whose name ends in
 /// "-click" fails when the click didn't do what it should. FONTS is the folder with the website's fonts. The
 /// computers and their screen are invented. No window opens.
-namespace bloodmoon.mac.shots
+namespace bloodmoon.shots
 
 priv fn computer(n: u8, name: str, can: bloodmoon.app.Can) -> bloodmoon.app.Computer {
     bloodmoon.app.Computer { id: name.clone(), name: name.clone(), address: std.sys.Ipv4Addr.from_octets([100, 64, 0, n]), can }

@@ -77,6 +77,33 @@ pub fn Window.open(title: str, size: bloodmoon.picture.Size, visible: bool) -> W
     errdefer bloodmoon.win.decode.give_back(room)
     // Pixels are pixels, whatever the display's scale. It fails when somebody already set it, which is fine. (-4: PER_MONITOR_AWARE_V2)
     let _ = Desk.real_pixels(-4)
+    let name = class_in(room)
+    let words = room + 512
+    put_text(words, title)
+    let handle = Desk.create(0, bloodmoon.win.decode.address_of(name), bloodmoon.win.decode.address_of(words), 0x00cf_0000, std.i32.MIN, std.i32.MIN,
+        size.width.to_i32(), size.height.to_i32(), 0, 0, 0, 0)
+    if handle == 0 { fail bloodmoon.win.decode.WinError { what: "CreateWindowExW", code: 0 } }
+    if visible { let _ = Desk.show(handle, 1) }
+    Window { handle, room }
+}
+
+/// A place for the picture inside a window that somebody else made, for example Blood's `ui`: `area` in the pixels of that window's inside.
+/// `ui` draws over everything in its window and leaves clear what it doesn't draw, so its buttons and words lie over the picture. The mouse goes to
+/// the other window. Only that window's thread may call this and what changes the window.
+pub fn Window.inside(parent: u64, x: i32, y: i32, size: bloodmoon.picture.Size) -> Window
+    needs { std.Unsafe, Desk, bloodmoon.win.decode.Win } fails { bloodmoon.win.decode.WinError } {
+    let room = bloodmoon.win.decode.memory(ROOM)?
+    errdefer bloodmoon.win.decode.give_back(room)
+    let name = class_in(room)
+    // A child that is there to be seen, doesn't draw over others like it, and takes no mouse (WS_DISABLED).
+    let handle = Desk.create(0, bloodmoon.win.decode.address_of(name), bloodmoon.win.decode.address_of(name), 0x5c00_0000, x, y, size.width.to_i32(),
+        size.height.to_i32(), parent, 0, 0, 0)
+    if handle == 0 { fail bloodmoon.win.decode.WinError { what: "CreateWindowExW", code: 0 } }
+    Window { handle, room }
+}
+
+/// Makes sure that Windows knows our class. Gives the address of its name.
+priv fn class_in(room: u64) -> u64 needs { std.Unsafe, Desk } {
     let class = room
     let name = room + 128
     put_text(name, "bloodmoon.win.show")
@@ -86,13 +113,7 @@ pub fn Window.open(title: str, size: bloodmoon.picture.Size, visible: bool) -> W
     bloodmoon.win.decode.put64(class + bloodmoon.win.decode.P_CLASS_NAME, name)
     // It fails for the second window, because the class is there already. A real failure shows in the next call.
     let _ = Desk.register(bloodmoon.win.decode.address_of(class))
-    let words = room + 512
-    put_text(words, title)
-    let handle = Desk.create(0, bloodmoon.win.decode.address_of(name), bloodmoon.win.decode.address_of(words), 0x00cf_0000, std.i32.MIN, std.i32.MIN,
-        size.width.to_i32(), size.height.to_i32(), 0, 0, 0, 0)
-    if handle == 0 { fail bloodmoon.win.decode.WinError { what: "CreateWindowExW", code: 0 } }
-    if visible { let _ = Desk.show(handle, 1) }
-    Window { handle, room }
+    name
 }
 
 pub fn Window.close(mut w: Window) needs { Desk, bloodmoon.win.decode.Win } {

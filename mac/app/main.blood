@@ -168,7 +168,7 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
             .CopySite => if !a.unseen { copy_site(Defaults.general(Defaults.board_class())) }
             .Check => bloodmoon.desk.in_mail<()>(a.mail, { mut m => m.check = true })
             .Visit(to) => if !a.unseen { visit(to) }
-            .FullScreen => ()
+            .FullScreen | .Share { .. } => ()
         }
     }
     let over = bloodmoon.desk.in_mail<Vec<u64>>(a.mail, { mut m => std.mem.replace(mut m.over, []) })

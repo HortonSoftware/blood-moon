@@ -80,6 +80,8 @@ pub enum Msg {
     Beat,
     /// There is something in the mailbox.
     Mail,
+    /// Shares this computer's screen, or stops that. Only where `State.sharing` is there.
+    Share { on: bool },
 }
 
 /// What is opened outside of this app.
@@ -101,7 +103,13 @@ pub enum Note {
     Wants(Msg),
     /// What GitHub names as the newest version, or `.None` when it didn't say. `asked` when the person wanted to know.
     Newest { version: Option<bloodmoon.update.Version>, asked: bool },
+    /// How it is with this computer's own screen. `.None` when nobody here can say or change it.
+    Sharing(Option<Sharing>),
 }
+
+/// Whether this computer shares its own screen, and one line on how that goes, in the words that its icon has too.
+@derive(Eq, Show)
+pub struct Sharing { pub on: bool, pub line: str }
 
 /// The answer to the person's question for a newer version.
 @derive(Copy, Eq, Show)
@@ -123,6 +131,8 @@ pub enum Act {
     CopySite,
     /// Asks GitHub for the newest version.
     Check,
+    /// Tells this computer's host. `Note.Sharing` says what came of it.
+    Share { on: bool },
 }
 
 /// The pictures, once the window has them.
@@ -191,6 +201,10 @@ pub struct State {
     /// Its program is too old to change the picture.
     pub fixed: bool = false,
     pub art: Art = Art {},
+    /// `.None` where this program can't share a screen, as on the Mac.
+    pub sharing: Option<Sharing> = .None,
+    /// The system puts its three buttons into the strip, at its left. Elsewhere the window has a title bar of its own above all of this.
+    pub lights: bool = true,
 }
 
 /// How long between two `Beat`s, and how many of them a computer gets to answer.
@@ -248,6 +262,8 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         }
         .Check => .Some(.Check)
         .Update => .Some(.Visit(.Download))
+        // The switch moves when the host has done it.
+        .Share { on } => if s.sharing is .Some(now) && now.on != on { .Some(.Share { on }) } else { .None }
         .Hush { of } => { if of == s.answers { s.answer = .Nothing }; .None }
         .More => { s.more = !s.more; .None }
         .Pick(p) => choose(mut s, bloodmoon.choice.Choice { advanced: false, preset: p, ..s.choice })
@@ -386,6 +402,7 @@ pub fn hear(mut s: State, note: Note) -> Option<Act> {
     match note {
         .Found(all) => { s.tailnet = .Running; s.all = all.clone(); s.sift(); .None }
         .Asked => { s.asked = true; .None }
+        .Sharing(now) => { s.sharing = now.clone(); .None }
         .NoTailnet(why) => { s.tailnet = why; s.asked = false; s.all.clear(); s.sift(); .None }
         .Wants(msg) => step(mut s, msg)
         .Newest { version, asked } => {

@@ -1,0 +1,17 @@
+/// Windows: the app that people open. A program of its own with the person's ordinary rights: nothing of the window is in the service.
+Package {
+    name: "bloodmoon.win.app"
+    entry: "bloodmoon.win.app.main"
+    deps: [
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.product" },
+        Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.door", allow_ffi: true },
+        Dep { name: "bloodmoon.win.view", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["blood_win_hwnd_for_host", "blood_win_wake_ui", "bloodmoon_win_app_find", "bloodmoon_win_app_updates", "SetDefaultDllDirectories"]
+        // No console window.
+        windows: Link { libs: ["user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

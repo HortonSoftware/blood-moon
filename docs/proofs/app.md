@@ -10,7 +10,7 @@ in a window that was **never shown**. **Nobody has clicked in it, typed in it or
 
     scripts/build-app.sh                       # out/Blood Moon.app and out/icon.png. Opens nothing
     . scripts/env.sh
-    blood build bloodmoon.mac.shots.main -o out/shots
+    blood build bloodmoon.shots.main -o out/shots
     out/shots .cache/shots website/site/files/fonts        # every state as a picture, with invented names, no window
     scripts/build-share.sh                     # the host's program for this checkout, once
     mac/app/check.sh                           # finds the PC, opens it, prints each state. Shows nothing, sends no key
@@ -70,7 +70,7 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
 
 ## Settings, sizes and the title bar, December 31, 2026
 
-- `mac/shots` draws 31 states at 900x600, 1440x900 and 2235x1400 and clicks in four of them. `place` has a test over 40 pairs of window size and list length.
+- `apps/shots` draws 31 states at 900x600, 1440x900 and 2235x1400 and clicks in four of them. `place` has a test over 40 pairs of window size and list length.
 - `mac/app/check.sh card@60 24 high+low`: the app, never shown, opened the AI PC with High and picked Low after 12 seconds. The PC answered both wishes. The second
   answer took 0.44 s and said 8 Mbit/s, but still 2160 lines and HEVC 4:4:4, because `WinSource` didn't follow those two
   then. It does now: [release.md](release.md).
@@ -81,7 +81,7 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
 
 ## Adding, removing and updates, December 31, 2026
 
-- `mac/shots` draws 47 states in the three sizes, and clicks: the right button and the three dots open the menu of the right computer, "Remove from list"
+- `apps/shots` draws 47 states in the three sizes, and clicks: the right button and the three dots open the menu of the right computer, "Remove from list"
   removes it, "Bring back" brings it back, "Not sharing" and "Add a computer" open the panel.
 - `check` of the packaged 0.2.0 against GitHub, where 0.1.0 was the latest: no newer version. The same app built as 0.0.9 named 0.1.0 after 0.28 s, and with
   GitHub out of reach nothing, while the list came as before.

@@ -1,0 +1,21 @@
+/// Windows, development only: how the app's window works there. See docs/proofs/winapp.md. It never shows a window where a person sees it, takes no
+/// focus and sends no key or pointer to anybody but its own window.
+Package {
+    name: "bloodmoon.win.apptrial"
+    entry: "bloodmoon.win.apptrial.main"
+    deps: [
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.picture" },
+        Dep { name: "bloodmoon.win.decode", allow_ffi: true }, Dep { name: "bloodmoon.win.show", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "blood_win_hwnd_for_host", "blood_win_wake_ui", "bloodmoon_win_apptrial_waker", "CreateThread", "Sleep", "GetWindowLongPtrW",
+            "SetWindowLongPtrW", "SetWindowPos", "ShowWindow", "GetDpiForWindow", "GetSystemMetrics", "GetForegroundWindow", "PostMessageW", "SendMessageW",
+            "GetWindowRect", "GetClientRect", "WindowFromPoint", "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject",
+            "DeleteObject", "PrintWindow", "IsWindowVisible", "ClientToScreen", "GetCurrentProcess", "GetProcessTimes",
+        ]
+        windows: Link { libs: ["user32", "gdi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

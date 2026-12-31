@@ -1,0 +1,318 @@
+/// apptrial fonts FROM TO [FROM TO]...    Windows' own DirectWrite unpacks a WOFF2 font into a plain one
+/// apptrial window FONTS FOLDER           the real window with the real drawing, far outside of all screens. Its report and pictures go into FOLDER
+namespace bloodmoon.win.apptrial
+
+@target(os: "windows")
+pub shareable extern service Sys {
+    fn hwnd(host: u64) -> u64 = "blood_win_hwnd_for_host"
+    fn wake() = "blood_win_wake_ui"
+    @c_symbol("bloodmoon_win_apptrial_waker") fn waker() -> std.ffi.CFn<fn(u64) -> u32>
+    fn thread(security: u64, stack: u64, entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+    fn nap(ms: u32) = "Sleep"
+    fn note(w: u64, which: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_note(w: u64, which: i32, to: i64) -> i64 = "SetWindowLongPtrW"
+    fn place(w: u64, after: u64, x: i32, y: i32, wide: i32, high: i32, how: u32) -> i32 = "SetWindowPos"
+    fn show(w: u64, how: i32) -> i32 = "ShowWindow"
+    fn dpi(w: u64) -> u32 = "GetDpiForWindow"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn front() -> u64 = "GetForegroundWindow"
+    fn post(w: u64, message: u32, a: u64, b: i64) -> i32 = "PostMessageW"
+    fn tell(w: u64, message: u32, a: u64, b: i64) -> i64 = "SendMessageW"
+    fn outside(w: u64, @ptr mut r: [i32]) -> i32 = "GetWindowRect"
+    fn inside(w: u64, @ptr mut r: [i32]) -> i32 = "GetClientRect"
+    fn to_screen(w: u64, @ptr mut p: [i32]) -> i32 = "ClientToScreen"
+    fn window_at(point: u64) -> u64 = "WindowFromPoint"
+    fn dc(w: u64) -> u64 = "GetDC"
+    fn free_dc(w: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn new_dc(like: u64) -> u64 = "CreateCompatibleDC"
+    fn drop_dc(dc: u64) -> i32 = "DeleteDC"
+    fn bitmap(dc: u64, about: u64, usage: u32, mut bits: u64, section: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn select(dc: u64, what: u64) -> u64 = "SelectObject"
+    fn drop(what: u64) -> i32 = "DeleteObject"
+    fn print(w: u64, dc: u64, how: u32) -> i32 = "PrintWindow"
+    fn this() -> u64 = "GetCurrentProcess"
+    fn times(p: u64, mut born: u64, mut gone: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+}
+
+/// Wakes the window's thread after half a second, five times.
+@c_fn("bloodmoon_win_apptrial_waker")
+pub fn waker(_: u64) -> u32 {
+    provide { Sys } { for _ in 0..5u64 { Sys.nap(500); Sys.wake() } }
+    0
+}
+
+priv fn computer(n: u8, name: str, can: bloodmoon.app.Can) -> bloodmoon.app.Computer {
+    bloodmoon.app.Computer { id: name.clone(), name: name.clone(), address: std.sys.Ipv4Addr.from_octets([100, 64, 0, n]), can }
+}
+
+priv struct Trial { s: bloodmoon.app.State, pictures: bloodmoon.desk.Pictures, hwnd: u64, lines: Vec<str>, folder: str }
+
+priv fn Trial.say(mut t: Trial, line: str) { t.lines.push(line.clone()) }
+
+/// What Windows puts together for this window: the child's picture and what `ui` drew over it.
+priv fn Trial.look(mut t: Trial, name: str) -> Option<bloodmoon.app.Pixels> needs { Sys, std.Unsafe, std.sys.Fs, bloodmoon.win.decode.Win } {
+    let r: [i32; 4] = [0; 4]
+    let _ = Sys.inside(t.hwnd, mut r)
+    let (wide, high) = (r[2].to_u64(), r[3].to_u64())
+    if wide == 0 || high == 0 { t.say("$name: no inside"); return .None }
+    let screen = Sys.dc(0)
+    let dc = Sys.new_dc(screen)
+    let about: Option<u64> = match (try bloodmoon.win.decode.memory(64)) { .Ok(m) => .Some(m), .Err(_) => .None }
+    let .Some(at) = about else { return .None }
+    let _ = bloodmoon.win.decode.blank(at, 64)
+    bloodmoon.win.decode.put32(at, 40)
+    bloodmoon.win.decode.put32(at + 4, wide.to_u32())
+    bloodmoon.win.decode.put32(at + 8, bits(-(high.to_i32())))
+    bloodmoon.win.decode.put16(at + 12, 1)
+    bloodmoon.win.decode.put16(at + 14, 32)
+    let bits: u64 = 0
+    let picture = Sys.bitmap(dc, at, 0, mut bits, 0, 0)
+    let old = Sys.select(dc, picture)
+    // 1: only the inside; 2: also what the graphics card puts together.
+    let ok = Sys.print(t.hwnd, dc, 3)
+    let rgba = Vec.with_capacity<u8>(wide * high * 4)
+    if bits != 0 {
+        for i in 0..wide * high {
+            let c = bloodmoon.win.decode.get32(bits + i * 4)
+            for n in [(c >> 16) & 255, (c >> 8) & 255, c & 255, 255] { rgba.push(n.to_u8()) }
+        }
+    }
+    let _ = Sys.select(dc, old)
+    let _ = Sys.drop(picture)
+    let _ = Sys.drop_dc(dc)
+    let _ = Sys.free_dc(0, screen)
+    bloodmoon.win.decode.give_back(at)
+    if bits == 0 { t.say("$name: no bitmap"); return .None }
+    let p = bloodmoon.app.Pixels { wide, high, rgba: move rgba }
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.write("${t.folder}\\$name.png", bloodmoon.app.png(p))
+    t.say("$name: PrintWindow $ok, $wide by $high, middle ${dot(p, wide / 2, high / 2)}, left edge ${dot(p, 3, high / 2)}, top ${dot(p, wide / 3, 5)}")
+    .Some(p)
+}
+priv fn dot(p: bloodmoon.app.Pixels, x: u64, y: u64) -> str { let i = (y * p.wide + x) * 4; "${p.rgba[i]},${p.rgba[i + 1]},${p.rgba[i + 2]}" }
+
+/// Fills the place for the picture with one colour, through win/show's own chain on another card device than `ui`'s.
+priv fn paint(card: bloodmoon.win.decode.Card, mut c: bloodmoon.win.show.Chain, size: bloodmoon.picture.Size, red: f32, green: f32, blue: f32) -> bloodmoon.win.show.Presented
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    c.resize(card, size)?
+    let d = bloodmoon.win.decode.blank(card.desc, 16)
+    for (i, f) in [(0u64, red), (4, green), (8, blue), (12, 1.0)] { bloodmoon.win.decode.put32(d + i, f.to_bits()) }
+    let _ = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_CLEAR_TARGET), card.context, c.target(), d)
+    c.present()?
+}
+
+/// The window's thread goes round until this long has passed.
+priv fn rounds(mut t: Trial, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, ms: u64) -> u64 needs { ui.WindowHost, std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    let n: u64 = 0
+    r.invalidate_all()
+    while std.sys.Clock.now() < until && r.next(mut t, shell, { _, t, mut v => bloodmoon.app.draw(t.s, mut v) }, { mut t, move m, mut cmds =>
+        if bloodmoon.app.step(mut t.s, m) == .Some(.FullScreen) { cmds.fullscreen() }
+    }) {
+        n += 1
+        t.pictures.refresh(mut t.s, mut r)
+    }
+    n
+}
+
+priv fn shell(_: Trial, mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
+    sh.window_with(ui.app.MAIN, "Blood Moon trial", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 960.0, h: 640.0 }, min: .Some(ui.Size { w: 640.0, h: 480.0 }), visible: false },
+    })
+    sh.every("beat", std.time.millis(50), .Mail)
+}
+
+priv fn bits(n: i32) -> u32 { (n.to_i64() & 0xFFFF_FFFF).to_u32() }
+/// Where a point of the inside is, as Windows packs it into a message.
+priv fn packed(x: i32, y: i32) -> i64 { ((y & 0xFFFF) << 16 | (x & 0xFFFF)).to_i64() }
+
+priv fn window(fonts: str, folder: str) -> u8
+    needs { Sys, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.show.Desk } {
+    let some = [computer(1, "Studio", .Open), computer(2, "Workshop PC", .Open), computer(3, "Living room", .Silent), computer(4, "Old laptop", .Offline)].to_vec()
+    let t = Trial { s: bloodmoon.app.State { tailnet: .Running, asked: true, all: some.clone(), computers: some.clone() }, pictures: bloodmoon.desk.Pictures.new(), hwnd: 0, lines: [], folder: folder.clone() }
+    let front = Sys.front()
+    let r = ui.app.Runner.open<ui.app.Main, bloodmoon.app.Msg>()
+    r.font(bloodmoon.app.PLAIN, "$fonts\\openmono-kinky-400.ttf")
+    r.font(bloodmoon.app.BOLD, "$fonts\\openmono-brand-700.ttf")
+    let _ = rounds(mut t, mut r, 300)
+    t.say("open ${r.is_open(ui.app.MAIN)}, errors ${r.open_error_count()}")
+    t.hwnd = Sys.hwnd(r.window_handle(ui.app.MAIN))
+    let ex = Sys.note(t.hwnd, -20)
+    t.say("window ${t.hwnd != 0}, composed by DirectComposition ${ex & 0x20_0000 != 0}, dpi ${Sys.dpi(t.hwnd)}, screens ${Sys.metric(80)}, all of them ${Sys.metric(78)} by ${Sys.metric(79)} from ${Sys.metric(76)}, ${Sys.metric(77)}")
+    if t.hwnd == 0 { return finish(mut t, 1) }
+    // No button in the taskbar, no focus, and farther left than any screen.
+    let _ = Sys.set_note(t.hwnd, -20, ex | 0x0800_0080)
+    let _ = Sys.place(t.hwnd, 1, -20_000, -20_000, 0, 0, 0x11)
+    let _ = Sys.show(t.hwnd, 4)
+    let _ = rounds(mut t, mut r, 600)
+    let _ = t.look("list")
+
+    // The right button on the second computer, the wheel over a long list: messages of its own window only.
+    let r4: [i32; 4] = [0; 4]
+    let _ = Sys.inside(t.hwnd, mut r4)
+    let scale = Sys.dpi(t.hwnd).to_f32() / 96.0
+    let (wide, high) = (r4[2].to_f32() / scale, r4[3].to_f32() / scale)
+    let p = t.s.place(wide, high)
+    let (x, y) = ((wide / 2.0 * scale).to_i32(), ((p.below_top + 81.0 * p.scale) * scale).to_i32())
+    let _ = Sys.post(t.hwnd, 0x200, 0, packed(x, y))
+    let _ = Sys.post(t.hwnd, 0x204, 2, packed(x, y))
+    let _ = Sys.post(t.hwnd, 0x205, 0, packed(x, y))
+    let _ = rounds(mut t, mut r, 400)
+    t.say("right click opened the menu of ${t.s.menu_of}")
+    let _ = t.look("menu")
+    let _ = bloodmoon.app.step(mut t.s, .Close)
+    for i in 0..12u8 { t.s.computers.push(computer(10 + i, "Another ${i}", .Offline)) }
+    let _ = rounds(mut t, mut r, 300)
+    let _ = t.look("long")
+    let at: [i32; 2] = [x, y]
+    let _ = Sys.to_screen(t.hwnd, mut at)
+    let _ = Sys.post(t.hwnd, 0x200, 0, packed(x, y))
+    for _ in 0..4u64 { let _ = Sys.post(t.hwnd, 0x20A, 0xFF88_0000, packed(at[0], at[1])) }
+    let _ = rounds(mut t, mut r, 500)
+    let _ = t.look("scrolled")
+
+    // The other computer's screen below `ui`: a child window with Direct3D 11.
+    t.s.target = .Some(some[0].clone())
+    t.s.stage = .Live { lost: false }
+    let strip = (bloodmoon.app.STRIP * scale).to_i32()
+    let size = bloodmoon.picture.Size { width: r4[2].to_u32(), height: (r4[3] - strip).to_u32() }
+    let done: Result<(), bloodmoon.win.decode.WinError> = try {
+        let pane = bloodmoon.win.show.Window.inside(t.hwnd, 0, strip, size)?
+        let card = bloodmoon.win.decode.Card.open()?
+        let chain = bloodmoon.win.show.Chain.open(card, pane, size)?
+        t.say("first picture ${paint(card, mut chain, size, 0.1, 0.6, 0.3)?}")
+        let _ = rounds(mut t, mut r, 400)
+        t.say("second picture ${paint(card, mut chain, size, 0.1, 0.6, 0.3)?}")
+        let _ = t.look("live")
+        t.s.settings = true
+        let _ = rounds(mut t, mut r, 400)
+        let _ = t.look("live-settings")
+        t.s.settings = false
+        t.s.old = true
+        let _ = rounds(mut t, mut r, 400)
+        let _ = t.look("live-dim")
+        t.s.old = false
+        let _ = rounds(mut t, mut r, 200)
+        // Who gets the mouse over the picture.
+        let middle: [i32; 2] = [r4[2] / 2, r4[3] / 2]
+        let _ = Sys.to_screen(t.hwnd, mut middle)
+        let hit = Sys.window_at((bits(middle[1]).to_u64() << 32) | bits(middle[0]).to_u64())
+        t.say("over the picture the mouse goes to ${if hit == t.hwnd { "ui's window" } else if hit == pane.handle() { "the picture" } else { "$hit" }}")
+        // 120 pictures while `ui` draws nothing, and then with the settings open.
+        for open in [false, true] {
+            t.s.settings = open
+            let _ = rounds(mut t, mut r, 200)
+            let (taken, busy, hidden) = (0u64, 0u64, 0u64)
+            let before = work()
+            let began = std.sys.Clock.now()
+            for i in 0..120u64 {
+                match paint(card, mut chain, size, 0.1, i.to_f32() / 120.0, 0.3)? {
+                    .Taken => { taken += 1 }
+                    .Busy => { busy += 1 }
+                    .Hidden => { hidden += 1 }
+                }
+                let _ = rounds_once(mut t, mut r)
+                std.sys.Clock.sleep(std.time.millis(8))
+            }
+            t.say("settings $open: 120 pictures in ${(std.sys.Clock.now() - began) / 1_000_000} ms, taken $taken, busy $busy, hidden $hidden, processor ${(work() - before) / 10_000} ms")
+        }
+        t.s.settings = false
+        chain.close()
+        pane.close()
+        card.close()
+    }
+    if done is .Err(e) { t.say("picture FAILED: ${e.what} ${e.code}") }
+
+    // Another screen with another scale, as Windows would say it.
+    t.s.stage = .List
+    let _ = rounds(mut t, mut r, 200)
+    let to: [i32; 4] = [0; 4]
+    let _ = Sys.outside(t.hwnd, mut to)
+    let other: u64 = if Sys.dpi(t.hwnd) == 144 { 96 } else { 144 }
+    let about: Result<u64, bloodmoon.win.decode.WinError> = try bloodmoon.win.decode.memory(16)
+    if about is .Ok(m) {
+        for i in 0..4u64 { bloodmoon.win.decode.put32(m + i * 4, bits(to[i])) }
+        bloodmoon.win.decode.put32(m + 8, bits(to[0] + 1600))
+        bloodmoon.win.decode.put32(m + 12, bits(to[1] + 1100))
+        let _ = Sys.tell(t.hwnd, 0x2E0, other << 16 | other, m.to_i64())
+        let _ = rounds(mut t, mut r, 500)
+        if r.window(ui.app.MAIN) is .Some(w) { t.say("told $other dpi: inside ${w.w} by ${w.h} points at scale ${w.scale}") }
+        let _ = t.look("other-scale")
+    }
+
+    // How soon a thread's word reaches the window, with nothing else to do.
+    let began = std.sys.Clock.now()
+    let _ = Sys.thread(0, 0, Sys.waker(), 0, 0, 0)
+    let turns: Vec<u64> = []
+    while std.sys.Clock.now() - began < 3_000_000_000 {
+        if !r.next(mut t, quiet_shell, { _, t, mut v => bloodmoon.app.draw(t.s, mut v) }, { mut t, move m, _ => { let _ = bloodmoon.app.step(mut t.s, m) } }) { break }
+        turns.push((std.sys.Clock.now() - began) / 1_000_000)
+    }
+    t.say("woken at 500, 1000, ... 2500 ms: turns at $turns")
+    t.say("the window in front is the same as before ${Sys.front() == front}, ours ${Sys.front() == t.hwnd}")
+    r.close()
+    finish(mut t, 0)
+}
+/// The same without the timer.
+priv fn quiet_shell(_: Trial, mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
+    sh.window_with(ui.app.MAIN, "Blood Moon trial", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 960.0, h: 640.0 }, min: .Some(ui.Size { w: 640.0, h: 480.0 }), visible: false },
+    })
+}
+priv fn rounds_once(mut t: Trial, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) -> bool needs { ui.WindowHost } {
+    r.wake_now()
+    r.next(mut t, shell, { _, t, mut v => bloodmoon.app.draw(t.s, mut v) }, { mut t, move m, _ => { let _ = bloodmoon.app.step(mut t.s, m) } })
+}
+/// The processor time of this program, in 100 nanoseconds.
+priv fn work() -> u64 needs { Sys } {
+    let (a, b, c, d) = (0u64, 0u64, 0u64, 0u64)
+    let _ = Sys.times(Sys.this(), mut a, mut b, mut c, mut d)
+    c + d
+}
+
+priv fn finish(mut t: Trial, code: u8) -> u8 needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.write_text("${t.folder}\\report.txt", "${std.text.join(t.lines, "\n")}\n")
+    code
+}
+
+/// `IDWriteFactory5`, by Microsoft's dwrite_3.h.
+priv const FACTORY5: bloodmoon.win.decode.Guid = bloodmoon.win.decode.Guid { low: 0x4F09_BE2A_958D_B99A, high: 0xD3D1_0398_1865_7DAF }
+
+priv fn unpack(from: str, to: str) needs { std.Unsafe, std.sys.Fs, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { std.sys.IoError, bloodmoon.win.decode.WinError } {
+    let packed = std.sys.Fs.read(from)?
+    let at = bloodmoon.win.decode.memory(packed.len() + 64)?
+    defer bloodmoon.win.decode.give_back(at)
+    bloodmoon.win.decode.put_bytes(at + 64, packed)
+    let make = bloodmoon.win.decode.function(c"dwrite.dll", c"DWriteCreateFactory", "DWriteCreateFactory")?
+    bloodmoon.win.decode.put_guid(at, FACTORY5)
+    bloodmoon.win.decode.put64(at + 16, 0)
+    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c3(make, 1, at, at + 16), "DWriteCreateFactory")?
+    let factory = bloodmoon.win.decode.get64(at + 16)
+    defer bloodmoon.win.decode.release(factory)
+    bloodmoon.win.decode.put64(at + 24, 0)
+    // UnpackFontFile, for a container of kind 2, WOFF2.
+    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c5(bloodmoon.win.decode.method(factory, 47), factory, 2, at + 64, packed.len(), at + 24), "UnpackFontFile")?
+    let stream = bloodmoon.win.decode.get64(at + 24)
+    defer bloodmoon.win.decode.release(stream)
+    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(stream, 5), stream, at + 32), "GetFileSize")?
+    let size = bloodmoon.win.decode.get64(at + 32)
+    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c5(bloodmoon.win.decode.method(stream, 3), stream, at + 40, 0, size, at + 48), "ReadFileFragment")?
+    let plain = Vec.filled<u8>(size, 0)
+    bloodmoon.win.decode.get_bytes(mut plain, bloodmoon.win.decode.get64(at + 40))
+    let _ = bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(stream, 4), stream, bloodmoon.win.decode.get64(at + 48))
+    std.sys.Fs.write(to, plain)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, Sys, ui.WindowHost, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.show.Desk } {
+        let args = std.os.args()
+        if args.len() == 3 && args[0] == "window" { return window(args[1], args[2]) }
+        if args.len() < 3 || args[0] != "fonts" { return 2 }
+        for i in 0..(args.len() - 1) / 2 {
+            try { unpack(args[1 + i * 2], args[2 + i * 2])? } catch {
+                std.sys.IoError { .. } => { return 3 }
+                bloodmoon.win.decode.WinError { what, code } => { let _: Result<(), std.sys.IoError> = try std.sys.write_text("${args[2 + i * 2]}.txt", "$what $code"); return 4 }
+            }
+        }
+        0
+    }
+}

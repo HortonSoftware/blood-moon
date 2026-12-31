@@ -186,7 +186,7 @@ pub fn is_id(id: [u8]) -> bool {
 
 /// What follows the head of a 200 reply. We ask in HTTP/1.0, so the body is never cut into chunks and ends with the
 /// connection.
-priv fn body(reply: [u8]) -> Option<[u8]> from { reply } {
+pub fn body(reply: [u8]) -> Option<[u8]> from { reply } {
     let end = head_len(reply)?
     let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(reply[..end])
     let .Ok(head) = text else { return .None }

@@ -411,3 +411,16 @@ test "a newer version gets a button, and only who asked hears the rest" {
     let _ = hear(mut s, .Newest { version: .Some(own), asked: false })
     assert s.newest is .None
 }
+
+test "the switch for this computer's own screen asks the host, and shows what the host says" {
+    let s = State {}
+    // Not here, as on the Mac.
+    assert step(mut s, .Share { on: true }) == .None
+    let _ = hear(mut s, .Sharing(.Some(Sharing { on: false, line: "Sharing is off" })))
+    assert step(mut s, .Share { on: false }) == .None
+    assert step(mut s, .Share { on: true }) == .Some(.Share { on: true }) && s.sharing is .Some(still) && !still.on
+    let _ = hear(mut s, .Sharing(.Some(Sharing { on: true, line: "Nobody is connected" })))
+    assert s.sharing is .Some(now) && now.on
+    let _ = hear(mut s, .Sharing(.None))
+    assert s.sharing == .None
+}

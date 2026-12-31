@@ -1,0 +1,62 @@
+/// The app's threads, and the bell that wakes the window.
+namespace bloodmoon.win.app
+
+@target(os: "windows")
+pub shareable extern service Own {
+    @c_symbol("bloodmoon_win_app_find") fn find() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bloodmoon_win_app_updates") fn updates() -> std.ffi.CFn<fn(u64) -> u32>
+    /// `ui`'s own: it ends the wait of the window's thread, also when it only begins to wait later.
+    fn wake() = "blood_win_wake_ui"
+    fn window(host: u64) -> u64 = "blood_win_hwnd_for_host"
+    fn library_folders(which: u32) -> i32 = "SetDefaultDllDirectories"
+}
+
+/// There is one window, so there is only one bell.
+pub layer WindowBell: bloodmoon.desk.Bell needs { Own } { fn ring(_: u64) { Own.wake() } }
+
+/// Memory for a thread's `Job`, for as long as the program runs. 0 when there is none.
+priv fn new_job(j: bloodmoon.desk.Job) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(std.mem.size_of<bloodmoon.desk.Job>())
+    if at != 0 { std.ffi.MutPtr.from_raw<bloodmoon.desk.Job>(at).write(j) }
+    at
+}
+
+/// The thread's handle, or 0.
+priv fn start(entry: std.ffi.CFn<fn(u64) -> u32>, job: u64) -> u64 needs { bloodmoon.win.capture.Win } {
+    if job == 0 { return 0 }
+    let id: u32 = 0
+    bloodmoon.win.capture.Win.create_thread(0, 0, entry, job, 0, mut id)
+}
+
+/// Tailscale itself, through its pipe. It is asked nothing that `tailscale status` doesn't show.
+pub layer Pipe: bloodmoon.desk.Tailnet needs { bloodmoon.who.LocalApi } {
+    fn computers() -> bloodmoon.app.Told {
+        let asked: Result<Vec<u8>, bloodmoon.who.NoAnswer> = try bloodmoon.who.LocalApi.get("/localapi/v0/status")
+        match asked {
+            .Err(.Missing) => .No(.Missing)
+            .Err(_) => .No(.Off)
+            .Ok(reply) => if bloodmoon.who.body(reply) is .Some(json) { bloodmoon.app.read_status(json) } else { .No(.Off) }
+        }
+    }
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_app_find")
+pub fn find_entry(job: u64) -> u32 {
+    provide { std.Unsafe, Own, bloodmoon.who.Win, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let mail = std.ffi.MutPtr.from_raw<bloodmoon.desk.Job>(job).read().mail
+        provide { WindowBell, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()) } { provide { Pipe } { bloodmoon.desk.find(mail) } }
+    }
+    0
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_app_updates")
+pub fn updates_entry(job: u64) -> u32 {
+    provide { std.Unsafe, Own, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let j = std.ffi.MutPtr.from_raw<bloodmoon.desk.Job>(job).read()
+        let curl = "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe"
+        provide { WindowBell, Files(folder()) } { bloodmoon.desk.updates(j.mail, j.how >= bloodmoon.desk.MEASURE, curl) }
+    }
+    0
+}

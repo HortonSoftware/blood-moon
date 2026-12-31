@@ -1,7 +1,7 @@
-/// Mac: draws every state of the app into files, with invented computers. No window opens.
+/// Development only, on the Mac and on Windows: draws every state of the app into files, with invented computers. No window opens.
 Package {
-    name: "bloodmoon.mac.shots"
-    entry: "bloodmoon.mac.shots.main"
+    name: "bloodmoon.shots"
+    entry: "bloodmoon.shots.main"
     deps: [
         Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.update" }, Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.picture" }, Dep { name: "moon" }, Dep { name: "press" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },

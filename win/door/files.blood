@@ -2,6 +2,11 @@
 namespace bloodmoon.win.door
 
 pub fn host_file() -> str { "${bloodmoon.product.SLUG}-host.exe" }
+/// The program with the window, which runs with the person's ordinary rights.
+pub fn window_file() -> str { "${bloodmoon.product.SLUG}.exe" }
+/// The website's two fonts as Windows reads them, beside the programs.
+pub const PLAIN_FONT: str = "openmono-kinky-400.ttf"
+pub const BOLD_FONT: str = "openmono-brand-700.ttf"
 pub fn setup_file() -> str { "${bloodmoon.product.SLUG}-setup.exe" }
 
 /// Where the host keeps what it remembers: a folder beside the programs, so only administrators change what lies in it.

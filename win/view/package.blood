@@ -1,0 +1,9 @@
+/// Windows: another computer's screen in the app's window: the place for the picture, the session's thread, keys and pointer.
+Package {
+    name: "bloodmoon.win.view"
+    deps: [
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.hands" },
+        Dep { name: "bloodmoon.win.show", allow_ffi: true }, Dep { name: "bloodmoon.win.decode", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: [] }
+}

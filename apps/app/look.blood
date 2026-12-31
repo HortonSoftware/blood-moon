@@ -229,7 +229,7 @@ priv fn live(s: State, mut v: ui.View<Msg>) {
 
 priv fn strip(s: State, mut v: ui.View<Msg>) {
     let above = if s.full { s.menu } else { 0.0 }
-    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: if s.full { 14.0 } else { 86.0 }, top: above, right: EDGE, bottom: 0.0 } })
+    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: if s.full || !s.lights { 14.0 } else { 86.0 }, top: above, right: EDGE, bottom: 0.0 } })
     let name = v.style(words(14.0, PLAIN, INK))
     v.row("strip", ui.Box { h: .Fixed { pt: STRIP + above }, gap: APART, align: .Center, style: plate }) { mut v =>
         v.text_box("name", if s.target is .Some(c) { c.name } else { "" }, .Fill, .Fixed { pt: 20.0 }, name)
