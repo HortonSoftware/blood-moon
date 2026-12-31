@@ -22,6 +22,7 @@ The names never change: the website links to `releases/latest/download/NAME`.
    date in `website/start/page.blood`, and `docs/release-notes/VERSION.md`.
 2. `scripts/check.sh`, `scripts/website.sh check`, `scripts/website.sh build`, on the PC `scripts\check.cmd`. Commit.
 3. `scripts/release.sh`. It stops when Apple, Gatekeeper or the trial on the PC says no.
+   Files that were removed from the repository since stay in the PC's copy, and the build can stumble over them: delete them there.
 4. Tag, push, and `gh release create vVERSION out/release/* --notes-file docs/release-notes/VERSION.md`. Don't mark it as a
    pre-release: GitHub leaves those out of `latest`, and the website's links would lead nowhere.
    The tag has to be `v` and three numbers: older apps read it to find out that there is a new version.
