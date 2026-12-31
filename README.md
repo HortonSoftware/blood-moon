@@ -18,7 +18,8 @@ know whose computer is calling. Read [SECURITY.md](SECURITY.md) before you use i
 ## Get going
 
 1. Install Tailscale on both, and sign in to the same account.
-2. On the PC, run `Blood-Moon-Windows-Setup.exe`. It is not signed, so Windows warns you: choose **More info**, then **Run anyway**.
+2. On the PC, run `Blood-Moon-Windows-Setup.exe`. It is not signed, so Windows warns you: choose **More info**, then **Run anyway**. Then
+   **Install**, and Yes when Windows asks for an administrator.
 3. On the Mac, open `Blood-Moon-Mac.dmg`, drag Blood Moon to Applications, open it, and click your PC.
 
 The PC shares its screen from then on, whenever you are signed in to Windows. To remove it: Windows' Settings, Apps, Blood Moon.

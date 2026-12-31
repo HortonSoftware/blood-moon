@@ -1,7 +1,7 @@
 # The host on a Windows computer: install, block, run for long
 
-**State: tried in scratch folders. It was never installed for real**, so the firewall rule and the entry in Installed apps have not
-been made yet. Measurements and what is unproven: [proofs/running.md](proofs/running.md).
+**State: installed for real on one PC, over ssh.** Windows' question for an administrator and a real sign-in were not tried. Measurements:
+[proofs/release.md](proofs/release.md) and [proofs/running.md](proofs/running.md).
 
 ## Install, update and remove
 

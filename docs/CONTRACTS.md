@@ -77,7 +77,7 @@ In the app: `Watcher.wish()` in `apps/view` is asked in every round and gives a 
 |---|---|---|---|---|---|
 | High, the default | 40 | 60 | the screen's | HEVC 4:4:4 | The settings used so far: 60 a second, 32 to 35 ms (`docs/proofs/stream.md`) |
 | Medium | 20 | 60 | the screen's | HEVC 4:2:0 | Measured at 20 Mbit/s: 60.2 a second, 28 ms, the same as at 40 (`docs/proofs/net.md`) |
-| Low | 8 | 60 | 1080 lines | HEVC 4:2:0 | **Reckoned, not measured.** At 4K so few bits would stop at each complete picture; 1080 lines have a quarter of the pixels |
+| Low | 8 | 60 | 1080 lines | HEVC 4:2:0 | **Measured since: 59.9 a second at 1080 lines (`docs/proofs/stream.md`).** At 4K so few bits would stop at each complete picture; 1080 lines have a quarter of the pixels |
 
 There is no "automatic": every preset already goes down with the connection, and a very high limit measured worse than High. More than 60
 pictures a second was never measured, so it isn't offered. `Choice` is what the app keeps in its file, as one line.

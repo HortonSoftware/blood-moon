@@ -1,32 +1,37 @@
 # Plan
 
 The design is `DESIGN.md` in the folder of the study (`STUDY` in `local.env`); its section 16 has the milestones. This file says where
-they stand. Since the tables below were written, the owner used the app with picture, mouse and keyboard and called it good; the numbers and
-single checks below were not repeated then. For 0.1.0 the app has picture settings, fills its window at every size, and its top works like a title bar: [docs/proofs/app.md](docs/proofs/app.md). The release is in work.
-**done** was run and passed. **unproven** is written but not shown to work as the design asks. **missing** isn't written.
+they stand. **done** was run and passed. **unproven** is written but not shown to work as the design asks. **missing** isn't written.
+
+## Version 0.1.0
+
+State on December 31, 2026. Its owner used the app with picture, mouse and keyboard, through `win/share`, and called it good. After that came picture settings, a window that
+fills at every size, a top that works like a title bar, one setup file for Windows and the release files. What was tried with those very
+files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and published by hand: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Milestone 1a: the picture and the keys
 
-State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.md), and
+State on December 31, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.md), and
 [docs/proofs/net.md](docs/proofs/net.md) for loss and stalls.
 
 | Item | State | What is so |
 |---|---|---|
-| Open the app, see the AI PC, click it | **unproven** | The app found and opened the PC in a window that is never shown. Nobody has clicked. See [docs/proofs/app.md](docs/proofs/app.md) |
+| Open the app, see the AI PC, click it | **done** | Its owner did. The packaged app also found and opened the installed host by itself, unseen |
 | No PIN: who may come in | **done** | Tailscale says who calls. The Mac was let in, a program on the PC was not |
 | HEVC 4:2:0, and 4:4:4 | **done** offscreen | 4K at 60 a second, 0 decode errors. The app takes 4:4:4 when both computers can. The bitrate goes down when the connection carries less |
-| In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
+| Low, Medium, High, and each number | **done** | Changed eight times in one session with the installed host: codec, size, rate and bitrate followed within 0.5 s, 0 decode errors |
+| In a window | **done** | Its owner used it. Resizing and the double click on the top are new since then, and tested without a visible window only |
 | Full screen | **unproven** | In the app, with a strip at the top edge. Compile-checked and drawn as a picture only |
-| Smooth | **unproven** on a very busy Mac | Through the app, 150 s at load 27 to 106: 0, 0 and 109 packets lost of about 280,000, about 60 pictures a second, 32 to 35 ms, worst 0.19 s. Before: up to 12.9% lost, worst 9.1 s. Never tried at load 200 |
-| Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. `mac/app/open.sh control` sends the real keyboard and mouse, but was never run |
-| Keys, number pad, buttons, scrolling: into Windows | **unproven** | `win/input` is built and tested up to the call of `SendInput`, which has never been made. Off unless `share` gets `--inject`. [docs/proofs/input.md](docs/proofs/input.md) |
-| Pointer drawn by the viewer | **unproven** | Built and tested with made-up images. Nobody has seen it over the real desktop |
+| Smooth | **unproven** on a very busy Mac | The packaged app, 150 s of the scrolling test picture in 4:4:4 at load 5 to 14: 0 of 286,709 packets lost, 59.99 pictures a second, 29 ms in the middle, worst 0.16 s. Earlier at load 27 to 106: 0, 0 and 109 lost of about 280,000. Never tried at load 200 |
+| Keys, buttons, pointer: Mac to host | **done** by use | Its owner used keyboard and mouse. The number pad, Command as the Windows key and held keys were not looked at one by one |
+| Keys, buttons, pointer: into Windows | **done** by use, number pad **unproven** | Through `win/share`. The installed host has the same code and never pressed a key so far. [docs/proofs/input.md](docs/proofs/input.md) |
+| Pointer drawn by the viewer | **done** by use | No defect was reported. Not measured |
 | Lost packets sent again | **done** | Real losses, and losses made on purpose, up to 60 ms of each second without a missed second |
-| Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
+| Automatic reconnect | **done** | A 4 second stop, and an installed worker that was ended while a viewer watched: the same session went on after 4.6 s |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
 | Supervisor and worker as two processes | **done**, its real keys unproven | `win/host`. A killed or frozen worker comes back, and the supervisor lets go of the key that it held. A killed supervisor is back within a minute. It uses the same hands as `win/share`; as tests press nothing, it never pressed a real key |
 | Icon next to the clock | **done**, never clicked | Who is connected, on and off, quit. Its choices were sent as messages |
-| Installed under Program Files, own firewall rule | **unproven** | `win/setup`, one file. Files, shortcut, update and removal were tried in a scratch folder, the task under another name. The rule, the entry in Installed apps and Windows' question for an administrator were never made |
+| Installed under Program Files, own firewall rule | **done** | For real on the AI PC: installed, removed, installed again, and once more over the running one. The rule is for our program, UDP 24870, Tailscale addresses on both sides. **Unproven:** Windows' question for an administrator, a real sign-in |
 | Block a device, also while it watches | **done** | Sent away 0.24 seconds after the command. A command, no button yet |
 | Waits for its Tailscale address and listens again | **unproven** on Windows | Works in simulation. Tailscale was never stopped |
 | Message when the PC is locked | **missing** | Comes with the lock screen |
@@ -44,10 +49,10 @@ The design's checks:
 
 ### Next
 
-1. See it: `mac/app/open.sh look`, at a time the person at that Mac agrees to. It opens the app, and only looks.
-2. Install `out\bloodmoon-setup.exe` for real once, sign out and in, and remove it.
-3. The 150 second run once more when the Mac is at load 200, and one with a cable.
-4. The number pad in Notepad, then `mac/app/open.sh control`, both at an agreed time.
+1. Its owner uses the installed host from the packaged app: keys, the double click on the top, the settings, the icon next to the clock.
+2. Sign out of Windows and in again: the host has to be there.
+3. The number pad in Notepad, at an agreed time.
+4. The 150 second run once more when the Mac is at load 200, and one with a cable.
 5. Checks 1 to 5.
 
 ## Later

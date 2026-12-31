@@ -66,13 +66,14 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
 - `mac/app/open.sh` as a whole.
 - Locked, blocked and wrong-version hosts. They have tests and pictures only.
 - Tailscale off or missing on this Mac. Turning it off wasn't allowed; the test reads made-up answers.
-- Another Mac: the signature has no identity, so it is for this Mac only.
+- Another Mac. The release has a signature that other Macs take, but it was only opened here.
 
 ## Settings, sizes and the title bar, December 31, 2026
 
 - `mac/shots` draws 31 states at 900x600, 1440x900 and 2235x1400 and clicks in four of them. `place` has a test over 40 pairs of window size and list length.
-- `mac/app/check.sh card@60 24 low`: the app, never shown, opened the AI PC with High and picked Low after 12 seconds. The PC answered both wishes. The second
-  answer took 0.44 s and said 8 Mbit/s, but still 2160 lines and HEVC 4:4:4, because `WinSource` didn't follow those two yet. The settings then say "In use: 2160p, HEVC 4:4:4".
+- `mac/app/check.sh card@60 24 high+low`: the app, never shown, opened the AI PC with High and picked Low after 12 seconds. The PC answered both wishes. The second
+  answer took 0.44 s and said 8 Mbit/s, but still 2160 lines and HEVC 4:4:4, because `WinSource` didn't follow those two
+  then. It does now: [release.md](release.md).
 - A double click on the top makes a hidden window fill the screen and brings it back (`mac/input/catch_tests.blood`). That test finds out what a press would do before
   anything moves; a real drag of a window was never made.
 - The choice is the key `picture` in the app's preferences, `com.hortonsoftware.bloodmoon`. A check neither reads nor writes it.
