@@ -1,4 +1,4 @@
-/// One supervisor at a time, and the way to tell it to stop.
+/// One supervisor at a time, and the way to tell it, or the trial program `share`, to stop.
 namespace bloodmoon.win.door
 
 @target(os: "windows")
@@ -9,9 +9,14 @@ pub shareable extern service Names {
 
 /// While this event exists, a supervisor runs, and setting it tells that one to stop. Gives the event, and whether it is new.
 /// 0 when there is none, and then nobody can tell this supervisor to stop.
-pub fn stop_event() -> (u64, bool) needs { Names } {
+pub fn stop_event() -> (u64, bool) needs { Names } { named_event("host") }
+
+/// The same for `share`: `win/share/run.ps1 -Stop` sets it, so that the program lets go of all keys before it ends.
+pub fn share_stop_event() -> u64 needs { Names } { named_event("share").0 }
+
+priv fn named_event(whose: str) -> (u64, bool) needs { Names } {
     provide { std.mem.Arena } {
-        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str("Global\\${bloodmoon.product.SLUG}-host-stop")
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str("Global\\${bloodmoon.product.SLUG}-${whose}-stop")
         let .Ok(name) = made else { return (0, true) }
         let event = Names.create_event(0, 1, 0, name)
         // 5: it belongs to another account, so a supervisor of that one runs.

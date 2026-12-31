@@ -13,3 +13,23 @@ test "real keys need the exact switch, in its own place" {
     assert order(["60", "40", "desktop", "--inject"]) is .Some(_)
     assert order(["60", "40", "desktop", "r.txt", "--inject", "x"]) is .None
 }
+
+layer Say(at_us: u64): Told needs { bloodmoon.seams.PacketClock } { fn to_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= at_us } }
+layer Yes: bloodmoon.seams.Door { fn admit(_caller: std.sys.IpAddr) -> bloodmoon.seams.Admission { .Allowed { device: "laptop" } } }
+
+test "told to stop with a key down, it says goodbye and lets go before it ends" {
+    provide {
+        bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSource, Yes, bloodmoon.host.DoorHere, bloodmoon.win.input.NotedInjector
+        bloodmoon.win.input.WinHands, NoRepeats, Say(1_000_000), Limits(60_000_000)
+    } {
+        let codecs = bloodmoon.wire.CodecSet.new().with(.Hevc420)
+        let h = bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs, bits_per_second: 40_000_000 }, 5)
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0x05, down: true })
+        assert [s.brief() for s in bloodmoon.win.input.Noted.take()] == ["+scan48"]
+        assert !bloodmoon.host.Keeper.should_stop()
+        bloodmoon.sim.ClockControl.advance(1_000_000)
+        assert bloodmoon.host.Keeper.should_stop()
+        bloodmoon.host.serve_with(mut h, 1000)?
+        assert [s.brief() for s in bloodmoon.win.input.Noted.take()] == ["-scan48"]
+    }
+}

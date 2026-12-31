@@ -65,6 +65,11 @@ The rise at 60 a second would be about 240 bytes for each frame. With twice as m
 4 MB and still rising at the end, but it went up and down within 4 MB from the first minute on. So it looks like heaps that fill
 up, not like something forgotten. 240 openings left nothing behind either.
 
+## Whose task it is
+
+`setup` took the person from `USERDOMAIN`, which over ssh is the workgroup and not the computer, so Windows would have refused the
+task. It now asks Windows (`GetUserNameExW`). `bloodmoon-setup task`, run over ssh on the AI PC, names the right account.
+
 ## Limits
 
 - The soak program draws its test pictures on the card. **Reading the real screen for hours isn't covered**, nor is an hour at 60 a

@@ -7,5 +7,5 @@ Package {
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true },
         Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
     ]
-    ffi: Ffi { symbols: ["GetSystemDirectoryA", "RemoveDirectoryA"] }
+    ffi: Ffi { symbols: ["GetSystemDirectoryA", "RemoveDirectoryA", "GetUserNameExW"], windows: Link { libs: ["secur32"] } }
 }

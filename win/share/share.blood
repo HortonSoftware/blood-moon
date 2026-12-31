@@ -71,10 +71,18 @@ pub service Report { fn text() -> str; }
 
 priv const LINGER_US: u64 = 5_000_000
 
-layer Limits(end_us: u64): bloodmoon.host.Keeper, Report needs { bloodmoon.seams.PacketClock, Repeats, bloodmoon.win.input.HandsCare } {
+/// Whether somebody told this program to stop before its time.
+pub service Told { fn to_stop() -> bool; }
+layer ToldByEvent(event: u64): Told needs { bloodmoon.win.capture.Win } {
+    fn to_stop() -> bool { event != 0 && bloodmoon.win.capture.Win.wait(event, 0) == 0 }
+}
+
+/// Every end goes through here and not through killing the program: only then the viewer hears of it and no key stays down.
+layer Limits(end_us: u64): bloodmoon.host.Keeper, Report needs { bloodmoon.seams.PacketClock, Repeats, bloodmoon.win.input.HandsCare, Told } {
     let log: std.sync.Shared<std.sync.Mutex<Log>> = new_log(end_us)
     fn should_stop() -> bool {
         bloodmoon.win.input.HandsCare.settle()
+        if Told.to_stop() { return true }
         let now = bloodmoon.seams.PacketClock.now_us()
         std.sync.Shared.with_mutex<Log, bool>(log, { mut l => now >= l.end_us || (l.gone_us != 0 && now >= l.gone_us + LINGER_US) })
     }
@@ -206,8 +214,10 @@ pub fn main() -> u8 {
         let door: bloodmoon.win.door.Through = .Tailscale { blocks: bloodmoon.win.door.blocks_file(folder) }
         let text = provide {
             bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, Clocks, bloodmoon.win.door.Entry, bloodmoon.who.Win,
-            bloodmoon.win.net.Sock, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
+            bloodmoon.win.net.Sock, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.win.door.Names
         } {
+            let stop = bloodmoon.win.door.share_stop_event()
+            defer bloodmoon.win.door.close(stop)
             try {
                 let _ = Clocks.exact_timers(1)
                 let at = listen_at()?
@@ -220,18 +230,18 @@ pub fn main() -> u8 {
                         bloodmoon.win.input.User, bloodmoon.win.input.RealInjector, bloodmoon.win.input.WinHands, Numbers, bloodmoon.win.encode.WinSource(content)
                     } {
                         let bell = bloodmoon.win.encode.SourceBell.bell()
-                        provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, Limits(end_us) } { run_screen(o)? }
+                        provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, ToldByEvent(stop), Limits(end_us) } { run_screen(o)? }
                     }
                     (.Some(content), false) => provide {
                         bloodmoon.win.input.NotedInjector, bloodmoon.win.input.WinHands, Pretended(o.hands == .Name), bloodmoon.win.encode.WinSource(content)
                     } {
                         let bell = bloodmoon.win.encode.SourceBell.bell()
-                        provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, Limits(end_us) } { run_screen(o)? }
+                        provide { bloodmoon.win.net.WinNet(at, bell), bloodmoon.win.door.DoorThread(bell, door), RealRepeats, ToldByEvent(stop), Limits(end_us) } { run_screen(o)? }
                     }
                     (.None, true) => fail Bad.NothingToSee
                     (.None, false) => provide {
                         bloodmoon.win.input.NotedInjector, bloodmoon.win.input.WinHands, Pretended(o.hands == .Name), bloodmoon.sim.SimSource
-                        bloodmoon.win.net.WinNet(at, 0), bloodmoon.win.door.DoorThread(0, door), NoRepeats, Limits(end_us)
+                        bloodmoon.win.net.WinNet(at, 0), bloodmoon.win.door.DoorThread(0, door), NoRepeats, ToldByEvent(stop), Limits(end_us)
                     } { run(o, 1000)? }
                 }
             } catch {

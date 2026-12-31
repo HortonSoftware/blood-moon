@@ -38,6 +38,11 @@ Milliseconds as median / 95% / 99% / worst.
 - The host counted 0 keys and 0 moves in all runs, and pressed nothing. Of the desktop, only these counts were kept.
 - After each run the PC's task, program and port were gone.
 
+**One more run by a reviewer,** 10:16 PM, after the change to `-Stop` below: 150 s of `scroll@60` in 4:4:4 through the app, Mac at load
+34 to 95, the PC's processor at 26 to 98%. Packets lost 377 of 287,843 (0.13%), 592 parts sent again, 0 frames given up, 0 decode
+errors, 8961 of 8962 frames whole. Shown there to decoded here 33.5 / 44.7 / 63 / 253, between two pictures 16.3 / 27.4 / 35 / 211. So
+the loss isn't always zero, but it was made good each time.
+
 # The first version
 
 ## Numbers

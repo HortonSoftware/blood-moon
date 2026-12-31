@@ -86,6 +86,8 @@ for every later packet. Before the first release, change version 1 freely. After
 - On Windows the only call that presses anything is `Injector.send` in `win/input`. `RealInjector` makes it, and `NotedInjector` stands in for
   it. A program provides the real one only after an explicit switch (`share --inject`), and a test never does.
 - The host's program calls `HandsCare.settle` in every round. Windows takes no release while the lock screen is up, so it is kept until then.
+- Never kill a program that presses keys: it can't let go then. `win/share/run.ps1 -Stop` sets an event, the program says goodbye and lets go,
+  and only one that doesn't end within 5 seconds is killed. Tried on the PC with a test key held and its viewer killed, without pressing anything.
 - A lost connection, a takeover or an end: the host calls `HostInput.release_all`. Scroll totals begin at 0 again after it.
 
 ## 3. Interfaces (`pkg/seams/seams.blood`)

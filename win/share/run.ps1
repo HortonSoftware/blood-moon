@@ -5,7 +5,8 @@
 #   -NameKeys  the report names the first keys that came. Only for viewers that make them up
 #   -Inject    THE VIEWER PRESSES REAL KEYS AND BUTTONS ON THIS PC. Only when the person at this PC agreed to that
 #   -Ask       only says how things are
-#   -Stop      ends the share.exe beside this script. The run that started it then cleans up
+#   -Stop      tells the share.exe beside this script to end. It lets go of all keys first. The run that started it then cleans
+#              up, and if that run is gone, this does
 param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$NameKeys, [switch]$Inject, [switch]$Ask, [switch]$Stop)
 $ErrorActionPreference = 'Stop'
 $out = $PSScriptRoot
@@ -16,7 +17,22 @@ function State {
     "left: task $([bool](Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)), firewall rule $([bool](Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)), programs $((Ours).Count), port $(@(Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue).Count)"
 }
 if ($Ask) { State; return }
-if ($Stop) { foreach ($p in Ours) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; return }
+# A killed program can't let go of a key that is down, so it is asked first and killed only when it doesn't answer.
+function End-Ours {
+    if (-not (Ours)) { return }
+    try { $e = [Threading.EventWaitHandle]::OpenExisting('Global\bloodmoon-share-stop'); $null = $e.Set(); $e.Dispose() } catch { }
+    $until = (Get-Date).AddSeconds(5)
+    while ((Ours) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 100 }
+    foreach ($p in Ours) { 'killed, because it did not end when told'; Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+if ($Stop) {
+    End-Ours
+    Start-Sleep -Seconds 2
+    # Only a task that starts this very program is ours.
+    $left = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($left -and $left.Actions[0].Execute -eq $exe -and -not (Ours)) { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
+    return
+}
 if (Ours) { throw 'share.exe is running already' }
 # One host at a time on this PC, whichever checkout it comes from.
 if (Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue) { throw 'UDP port 24870 is in use: another checkout is measuring' }
@@ -55,8 +71,8 @@ try {
     Start-Sleep -Milliseconds 500
     if (Test-Path $report) { Get-Content $report } else { 'no report' }
 } finally {
+    End-Ours
     if (-not $Here) { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
-    foreach ($p in Ours) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
     if ($Firewall) { Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue }
     Remove-Item $report -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300

@@ -42,3 +42,19 @@ test "the task runs with ordinary rights, for as long as it likes, and names can
     assert text.contains("<Command>C:\\Program Files\\Blood Moon\\bloodmoon-host.exe</Command>")
     assert text.contains("<RunLevel>LeastPrivilege</RunLevel>") && text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
 }
+
+@target(os: "windows")
+test "the person is an account of this computer, also over ssh, where the environment names the workgroup" {
+    provide { Windows, std.sys.SystemEnv } {
+        let .Some(who) = person() else { fail std.NotFound {} }
+        let parts = who.split("\\")
+        assert parts.len() == 2 && std.text.ascii_lower_str(parts[1]) == std.text.ascii_lower_str(std.sys.Env.var("USERNAME") ?? "")
+        assert std.text.ascii_lower_str(parts[0]) != "workgroup" && !parts[0].is_empty()
+    }
+}
+
+test "a name comes out of Windows' UTF-16 whole or not at all" {
+    // P, C, a backslash, J, o with two dots, the euro sign, and a character of two units.
+    assert name_of([0x50, 0x43, 0x5C, 0x4A, 0xF6, 0x20AC, 0xD83C, 0xDF15]) == .Some("PC\\J\u{F6}\u{20AC}\u{1F315}")
+    assert name_of([0x50, 0xD83C]) is .None && name_of([0xD83C, 0x50]) is .None && name_of([0xDF15]) is .None
+}
