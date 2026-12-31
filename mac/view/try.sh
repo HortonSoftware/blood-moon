@@ -5,6 +5,8 @@
 #            count: the same without decoding, for CONTENT `pattern`
 #            window: SHOWS A WINDOW AND TAKES THE FOCUS. Run it only when the person at this Mac agreed to that. It only
 #            looks: nothing is sent to the PC. Command-Q or the red button closes it.
+#            control: the same window, and THIS KEYBOARD AND MOUSE WORK ON THE PC while it has the focus. Run it only when the
+#            people at both computers agreed. CONTENT must be `desktop`. Command-Q leaves.
 #   CONTENT  desktop, shuffle@60, scroll@60, card@60 or pattern
 #   CODEC    hevc420, hevc444 or h264
 # The program on the PC starts for this and ends 5 seconds after the viewer, and its task is removed.
@@ -12,12 +14,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 . scripts/env.sh
-how=${1:?window, hidden, offscreen or count}; content=${2:-desktop}; seconds=${3:-60}; codec=${4:-hevc420}; mbit=${5:-40}
+how=${1:?window, control, hidden, offscreen or count}; content=${2:-desktop}; seconds=${3:-60}; codec=${4:-hevc420}; mbit=${5:-40}
 address=$(tailscale ip -4 "${PC#*@}")
 mkdir -p out
 blood build bloodmoon.mac.view.main -o out/view > /dev/null
 extra=""
 [ "$content" = pattern ] && extra="$extra -Here"
+case "$how" in
+  control) [ "$content" = desktop ] || { echo "control needs desktop" >&2; exit 2; }; extra="$extra -Inject" ;;
+  offscreen|count) extra="$extra -NameKeys" ;;
+esac
 [ "${FIREWALL:-0}" = 1 ] && extra="$extra -Firewall"
 log=$(mktemp -t blood-moon)
 trap 'rm -f "$log"' EXIT

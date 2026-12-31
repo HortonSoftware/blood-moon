@@ -1,0 +1,37 @@
+namespace bloodmoon.win.typeproof
+
+test "it types only when told to in full" {
+    assert order(["look", "r"]) == .Some(.Look { report: "r" })
+    assert order(["type", "r", "f", "--inject"]) == .Some(.Type { report: "r", file: "f" })
+    let wrong: Vec<Vec<str>> = [["type", "r", "f"], ["type", "r", "f", "yes"], ["look", "r", "--inject"], ["look"]]
+    for args in wrong { assert order(args) is .None }
+}
+
+/// Notepad is in front for the first `calls` questions, and then something else. It doesn't wait.
+layer Pretend(calls: u64): Watch {
+    let left: std.sync.Shared<std.sync.Mutex<u64>> = counter(calls)
+    fn is_ours_in_front() -> bool {
+        std.sync.Shared.with_mutex<u64, bool>(left, { mut n =>
+            let yes = n > 0
+            if yes { n -= 1 }
+            yes
+        })
+    }
+    fn pause(_ms: u32) { () }
+}
+priv fn counter(n: u64) -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex<u64>(n) }
+
+priv fn told() -> str needs { bloodmoon.win.input.Noted } { std.text.join([s.brief() for s in bloodmoon.win.input.Noted.take()], " ") }
+
+test "the proof sends ten digits and Ctrl+S, and stops when Notepad isn't in front" {
+    provide { Pretend(1000), bloodmoon.win.input.NotedInjector, bloodmoon.win.input.WinHands } {
+        type_digits()?
+        let digits = std.text.join(["+vk${96 + d} -vk${96 + d}" for d in 0..10u64], " ")
+        assert told() == "${digits} +scan29 +scan31 -scan31 -scan29"
+    }
+    provide { Pretend(3), bloodmoon.win.input.NotedInjector, bloodmoon.win.input.WinHands } {
+        assert (try type_digits()) is .Err(.NotInFront { digits: 1 })
+        // The key that was down is let go.
+        assert told() == "+vk96 -vk96 +vk97 -vk97"
+    }
+}

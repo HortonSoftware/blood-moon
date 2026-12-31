@@ -1,0 +1,43 @@
+/// Made by docs/design-time/win_numbers.c from the Windows SDK's headers. Don't edit.
+namespace bloodmoon.win.input
+
+priv const INPUT_SIZE: u64 = 40
+priv const INPUT_KIND: u64 = 0
+priv const KIND_MOUSE: u32 = 0x0
+priv const KIND_KEY: u32 = 0x1
+priv const KEY_VIRTUAL: u64 = 8
+priv const KEY_SCAN: u64 = 10
+priv const KEY_FLAGS: u64 = 12
+priv const MOUSE_X: u64 = 8
+priv const MOUSE_Y: u64 = 12
+priv const MOUSE_DATA: u64 = 16
+priv const MOUSE_FLAGS: u64 = 20
+priv const EXTENDED: u32 = 0x1
+priv const UP: u32 = 0x2
+priv const UNICODE: u32 = 0x4
+priv const SCANCODE: u32 = 0x8
+priv const MOVE: u32 = 0x1
+priv const ABSOLUTE: u32 = 0x8000
+priv const VIRTUAL_DESK: u32 = 0x4000
+priv const LEFT_DOWN: u32 = 0x2
+priv const LEFT_UP: u32 = 0x4
+priv const RIGHT_DOWN: u32 = 0x8
+priv const RIGHT_UP: u32 = 0x10
+priv const MIDDLE_DOWN: u32 = 0x20
+priv const MIDDLE_UP: u32 = 0x40
+priv const X_DOWN: u32 = 0x80
+priv const X_UP: u32 = 0x100
+priv const X_BACK: u32 = 0x1
+priv const X_FORWARD: u32 = 0x2
+priv const WHEEL: u32 = 0x800
+priv const WHEEL_SIDEWAYS: u32 = 0x1000
+priv const VK_CAPS: u32 = 0x14
+priv const SCREEN_WIDE: u32 = 0x0
+priv const SCREEN_HIGH: u32 = 0x1
+priv const SWAPPED: u32 = 0x17
+priv const DESK_LEFT: u32 = 0x4c
+priv const DESK_TOP: u32 = 0x4d
+priv const DESK_WIDE: u32 = 0x4e
+priv const DESK_HIGH: u32 = 0x4f
+priv const SAMPLE_KEY: [u64; 5] = [0x0000000000000001, 0x5566778833441122, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000]
+priv const SAMPLE_MOUSE: [u64; 5] = [0x0000000000000000, 0xfffffffe11223344, 0x55667788ffffff88, 0x0000000000000000, 0x0000000000000000]

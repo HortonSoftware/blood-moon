@@ -1,0 +1,15 @@
+namespace bloodmoon.win.share
+
+test "real keys need the exact switch, in its own place" {
+    let four: Vec<str> = ["60", "40", "desktop", "r.txt"]
+    let .Some(plain) = order(four) else { assert false; return () }
+    assert plain.hands == .Count
+    for (word, hands) in [("--inject", Option<Hands>.Some(.Inject)), ("--name-keys", .Some(.Name)), ("inject", .None), ("--Inject", .None), ("", .None)] {
+        let args = four.clone()
+        args.push(word.clone())
+        let got = match order(args) { .Some(o) => Option<Hands>.Some(o.hands), .None => Option<Hands>.None }
+        assert got == hands
+    }
+    assert order(["60", "40", "desktop", "--inject"]) is .Some(_)
+    assert order(["60", "40", "desktop", "r.txt", "--inject", "x"]) is .None
+}

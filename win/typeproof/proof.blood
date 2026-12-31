@@ -1,0 +1,158 @@
+/// typeproof look REPORT
+/// typeproof type REPORT FILE --inject
+///
+/// `look` asks Windows for the desktop's size, the screen's place and the lock keys. It presses nothing and shows nothing.
+///
+/// `type` opens the empty file FILE in Notepad, switches Num Lock off, types 0 to 9 on the number pad through the host's own
+/// `WinHands`, saves with Ctrl+S, puts Num Lock back and closes the window. The proof is what is in FILE then. Before every key it
+/// checks that Notepad with this very file is in front, and stops if it isn't. Start it with `run.ps1`.
+namespace bloodmoon.win.typeproof
+
+extern service Front {
+    fn front() -> u64 = "GetForegroundWindow";
+    fn class_name(window: u64, @ptr mut to: [u8], room: i32) -> i32 = "GetClassNameA";
+    fn title(window: u64, @ptr mut to: [u8], room: i32) -> i32 = "GetWindowTextA";
+    fn post(window: u64, message: u32, a: u64, b: u64) -> i32 = "PostMessageA";
+    fn open(owner: u64, verb: std.ffi.CStr, file: std.ffi.CStr, @ptr arguments: [u8], folder: u64, show: i32) -> u64 = "ShellExecuteA";
+    fn sleep(ms: u32) = "Sleep";
+}
+
+@derive(Eq, Show)
+priv enum Order { Look { report: str }, Type { report: str, file: str } }
+
+priv fn order(args: Vec<str>) -> Option<Order> {
+    if args.len() == 2 && args[0] == "look" { return .Some(.Look { report: args[1].clone() }) }
+    if args.len() == 4 && args[0] == "type" && args[3] == "--inject" { return .Some(.Type { report: args[1].clone(), file: args[2].clone() }) }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+priv enum Stop {
+    /// Notepad with our file didn't come to the front in a minute, or something else is there now.
+    NotInFront { digits: u64 },
+    NotOpened,
+    NumLockStayed,
+}
+
+priv const NUM_LOCK: u16 = 0x90
+/// The name in Notepad's title.
+priv const FILE_NAME: str = "bloodmoon-numpad-proof"
+priv const DIGITS: str = "0123456789"
+
+priv fn text_of(bytes: Vec<u8>, n: i32) -> str {
+    let plain: Vec<u8> = []
+    for i in 0..std.num.min(std.num.max(n, 0).to_u64(), bytes.len()) { if bytes[i] >= 0x20 && bytes[i] < 0x7F { plain.push(bytes[i]) } }
+    std.text.from_utf8_slice(plain) catch { std.Malformed { .. } => "not text" }
+}
+
+/// The window in front, if it is Notepad with our file. Its title is compared and never kept.
+priv fn our_window() -> Option<u64> needs { Front } {
+    let window = Front.front()
+    if window == 0 { return .None }
+    let name: Vec<u8> = Vec.filled(64, 0u8)
+    let n = Front.class_name(window, mut name, 64)
+    if text_of(name, n) != "Notepad" { return .None }
+    let title: Vec<u8> = Vec.filled(256, 0u8)
+    let t = Front.title(window, mut title, 256)
+    if text_of(title, t).contains(FILE_NAME) { .Some(window) } else { .None }
+}
+
+/// What the typing needs to know of the screen.
+service Watch {
+    fn is_ours_in_front() -> bool;
+    fn pause(ms: u32);
+}
+layer RealWatch: Watch needs { Front } {
+    fn is_ours_in_front() -> bool { our_window() is .Some(_) }
+    fn pause(ms: u32) { Front.sleep(ms) }
+}
+
+/// The person may click on the window when Windows doesn't bring it to the front by itself.
+priv fn wait_for_window() -> Option<u64> needs { Front } {
+    for _ in 0..300u64 {
+        if our_window() is .Some(w) { return .Some(w) }
+        Front.sleep(200)
+    }
+    .None
+}
+
+/// Presses Num Lock itself. The app never does this: it is here only so that the proof begins with Num Lock off.
+priv fn set_num_lock(on: bool) -> bool needs { bloodmoon.win.input.Injector, bloodmoon.win.input.User, Front } {
+    if bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32()) == on { return true }
+    let _ = bloodmoon.win.input.Injector.send([
+        .Key { virtual: NUM_LOCK, scan: 0x45, flags: 1 }
+        .Key { virtual: NUM_LOCK, scan: 0x45, flags: 3 }
+    ])
+    Front.sleep(200)
+    bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32()) == on
+}
+
+priv fn press(e: bloodmoon.wire.InputEvent, digits: u64) needs { bloodmoon.seams.HostInput, Watch } fails { Stop } {
+    if !Watch.is_ours_in_front() { fail .NotInFront { digits } }
+    bloodmoon.seams.HostInput.apply(e)
+    Watch.pause(30)
+}
+
+/// Types and saves.
+priv fn type_digits() needs { bloodmoon.seams.HostInput, Watch } fails { Stop } {
+    defer bloodmoon.seams.HostInput.release_all()
+    for d in 0..10u64 {
+        press(.Pad { key: .Digit(d.to_u8()), down: true }, d)?
+        press(.Pad { key: .Digit(d.to_u8()), down: false }, d)?
+    }
+    // Ctrl+S.
+    for (usage, down) in [(0xE0u8, true), (0x16, true), (0x16, false), (0xE0, false)] { press(.Key { usage, down }, 10)? }
+}
+
+priv fn prove(file: str) -> str
+    needs { bloodmoon.seams.HostInput, bloodmoon.win.input.Injector, bloodmoon.win.input.User, Front, Watch, std.sys.Fs } fails { Stop } {
+    let arguments: Vec<u8> = []
+    arguments.push_bytes(std.bytes.of_str("\"${file}\""))
+    arguments.push(0)
+    if Front.open(0, c"open", c"notepad.exe", arguments, 0, 1) <= 32 { fail .NotOpened }
+    let .Some(window) = wait_for_window() else { fail .NotInFront { digits: 0 } }
+    // The window is there, but its text may need a moment more.
+    Front.sleep(1000)
+    if our_window() is .None { fail .NotInFront { digits: 0 } }
+    let was_on = bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32())
+    defer { let _ = set_num_lock(was_on) }
+    if !set_num_lock(false) { fail .NumLockStayed }
+    type_digits()?
+    let still_off = !bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32())
+    let text = ""
+    for _ in 0..25u64 {
+        Front.sleep(200)
+        // Notepad may be writing it just now.
+        let now: Option<str> = try std.sys.Fs.read_text(file)
+        if now is .Some(t) { text = t }
+        if !text.is_empty() { break }
+    }
+    let right = text.trim() == DIGITS
+    // Saved, so Notepad asks nothing. Anything else stays open for the person to look at.
+    if right { let _ = Front.post(window, 0x10, 0, 0) }
+    "Num Lock was ${if was_on { "on" } else { "off" }} before, off while typing: ${still_off}\n${if right { "PASSED: Notepad saved 0123456789" } else { "FAILED: Notepad saved ${text.len()} bytes that aren't 0123456789. Its window is still open" }}\n"
+}
+
+priv fn look() -> str needs { bloodmoon.win.input.Injector, bloodmoon.win.input.User } {
+    let desk = bloodmoon.win.input.Injector.desk()
+    let screen = bloodmoon.win.input.Injector.screen()
+    let scaled = bloodmoon.win.input.User.metric(78)
+    "all screens ${desk}, ${scaled} wide for a program that knows nothing of scaling\nthe screen in the picture ${screen}\nbuttons exchanged ${bloodmoon.win.input.Injector.is_swapped()}, Caps Lock on ${bloodmoon.win.input.Injector.caps_is_on()}, Num Lock on ${bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32())}\n"
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, Front, bloodmoon.win.input.User, bloodmoon.win.input.RealInjector
+    } {
+        let .Some(o) = order(std.os.args()) else { return 2 }
+        let (report, text) = match o {
+            .Look { report } => (report.clone(), look())
+            .Type { report, file } => {
+                let said = provide { bloodmoon.win.input.WinHands, RealWatch } { prove(file) catch { e => "FAILED: ${e}\n" } }
+                (report.clone(), said)
+            }
+        }
+        try { std.sys.write_text(report, text)? } catch { std.sys.IoError { .. } => { return 3 } }
+        if text.contains("FAILED") { 1 } else { 0 }
+    }
+}

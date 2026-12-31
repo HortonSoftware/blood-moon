@@ -1,5 +1,17 @@
 /// Windows: keys, buttons and pointer into the desktop, as `HostInput`.
 Package {
     name: "bloodmoon.win.input"
-    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" }]
+    deps: [
+        Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+    ]
+    test_deps: [Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.picture" }]
+    ffi: Ffi {
+        symbols: [
+            "SendInput", "GetSystemMetrics", "GetKeyState", "SetThreadDpiAwarenessContext",
+            // Only tests call these. They ask how Windows reads a key, and press nothing.
+            "MapVirtualKeyW", "ToUnicodeEx", "GetKeyboardLayout",
+        ]
+        windows: Link { libs: ["user32"] }
+    }
 }

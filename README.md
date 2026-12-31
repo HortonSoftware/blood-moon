@@ -9,7 +9,7 @@ One app that shows and controls your own computers from each other, written in [
 - The website: [website](website), a workspace of its own
 
 State: the AI PC's desktop is captured, sent over Tailscale, decoded and drawn on the MacBook, so far only in memory. Nobody has
-seen it in a window, and no key reaches Windows yet. What is done and what isn't: [PLAN.md](PLAN.md).
+seen it in a window, and no key has been pressed on Windows yet: that is built, and off. What is done and what isn't: [PLAN.md](PLAN.md).
 
 ## Settings
 
@@ -50,6 +50,7 @@ scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.NAME.main -
 scripts/build-share.sh                    # once in each checkout, and after changes: builds the host's program on the AI PC
 mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
 mac/view/try.sh window desktop 300        # opens a window here and takes the focus. It only looks
+mac/view/try.sh control desktop 300       # the same, and this keyboard and mouse work on the PC. Ask at both computers first
 ```
 
 The PC has one screen, one encoder in use and one port 24870, so only one checkout can measure at a time. A second one is refused.
@@ -68,7 +69,8 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/stream` | `bloodmoon.stream` | HEVC and H.264 headers | done |
 | `pkg/keys` | `bloodmoon.keys` | Key tables, number pad, Caps Lock | done |
 | `win/capture`, `win/encode` | `bloodmoon.win.*` | The host's side on Windows | done |
-| `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows | missing |
+| `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows | built, never used for real |
+| `win/typeproof` | `bloodmoon.win.typeproof` | The number pad in Notepad, for an agreed time | not run |
 | `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
 | `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |

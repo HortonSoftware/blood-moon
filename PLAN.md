@@ -15,8 +15,8 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 | In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
 | Full screen | **unproven** | Compile-checked only |
 | Smooth | **unproven** | Median about 30 ms, but stalls of 0.3 to 1.8 seconds. Cause only partly known |
-| Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. A real keyboard wasn't used, and the window only looks for now |
-| Keys, number pad, buttons, scrolling: into Windows | **missing** | `win/input` with `SendInput` |
+| Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. `try.sh control` sends the real keyboard and mouse, but is only compile-checked |
+| Keys, number pad, buttons, scrolling: into Windows | **unproven** | `win/input` is built and tested up to the call of `SendInput`, which has never been made. Off unless `share` gets `--inject`. [docs/proofs/input.md](docs/proofs/input.md) |
 | Pointer drawn by the viewer | **unproven** | Built and tested with made-up images. Nobody has seen it over the real desktop |
 | Lost packets sent again | **unproven** on a real network | Works in simulation. Short runs lost none and asked needlessly for late ones. Two 150 s runs lost 3.6% and 12.9%, with frames given up |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
@@ -29,7 +29,7 @@ The design's checks:
 
 | | Check | State |
 |---|---|---|
-| 1 | Number pad types 0 to 9 in Notepad with Num Lock off | **missing**, needs `win/input` |
+| 1 | Number pad types 0 to 9 in Notepad with Num Lock off | **unproven**. `win/typeproof/run.ps1 -Type` is ready for an agreed time |
 | 2 | Back after sleep and after a Tailscale restart, no key stuck | **unproven**. Only the 4 second stop was tried; its held key was let go |
 | 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
 | 4 | A second device takes over | **unproven**. A second viewer on the same Mac did |
@@ -40,7 +40,7 @@ The design's checks:
 
 1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time the person at that Mac agrees to.
 2. Find the stalls: the same run on a quiet Mac, and one with a cable. Then ask for late parts less eagerly.
-3. `win/input`, tried in a virtual machine or at an agreed time.
+3. The number pad in Notepad, then `mac/view/try.sh control`, both at an agreed time.
 4. The app around it: the list of computers and the click.
 5. Checks 1 to 5.
 

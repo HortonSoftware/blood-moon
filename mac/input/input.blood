@@ -50,6 +50,14 @@ pub fn see(event: u64) -> Seen needs { Events } {
     }
 }
 
+/// The modifier keys at that moment.
+priv fn Seen.flags(s: Seen) -> Option<u64> {
+    match s {
+        .Key { flags, .. } | .Modifier { flags, .. } | .Button { flags, .. } | .Move { flags } | .Scroll { flags, .. } => .Some(flags)
+        .Other => .None
+    }
+}
+
 /// What the person wants from this program instead of the host.
 @derive(Copy, Eq, Show)
 pub enum Wish {
@@ -77,6 +85,9 @@ pub struct Hands {
     priv at: bloodmoon.wire.Spot,
     priv scroll_x: f64,
     priv scroll_y: f64,
+    /// How often the connection came or went, counted by the session's thread, and how much of that we know.
+    priv news: u64,
+    priv known: u64,
     /// The Mac's own pointer stays to be seen, because nothing is moved on the host.
     priv only_looks: bool,
 }
@@ -87,15 +98,32 @@ pub fn Hands.new() -> Hands {
     Hands {
         keyboard: bloodmoon.keys.MacKeyboard.new(), inbox: std.hot.box_new_shared<std.VecDeque<bloodmoon.seams.ViewerAct>>(move empty),
         focused: false, buttons: [], size: bloodmoon.picture.Size { width: 1, height: 1 }, at: bloodmoon.wire.Spot { x: 0, y: 0 },
-        scroll_x: 0.0, scroll_y: 0.0, only_looks: false,
+        scroll_x: 0.0, scroll_y: 0.0, news: std.hot.box_new_shared<u64>(0u64), known: 0, only_looks: false,
     }
 }
 
 /// For a session that only looks.
 pub fn Hands.only_look(mut h: Hands) { h.only_looks = true }
 
-/// The connection broke, and the host let go of everything by itself.
-pub fn Hands.host_released(mut h: Hands) { h.keyboard.host_released() }
+/// For `tell_connection`.
+pub fn Hands.news(h: Hands) -> u64 { h.news }
+
+/// The connection has come or gone. The session's thread says so, with the address from `Hands.news`.
+pub fn tell_connection(news: u64) { while std.hot.try_with_box_mut<u64, ()>(news, { mut n => n += 1 }) is .None {} }
+
+/// After the connection has come or gone, the host has nothing down and may not know about Caps Lock. Fingers that are still on
+/// a modifier press it again with the next key. A button has to be pressed again.
+priv fn Hands.catch_up(mut h: Hands, flags: u64) {
+    let now = loop { if std.hot.try_with_box_mut<u64, u64>(h.news, { mut n => n }) is .Some(n) { break n } }
+    if now == h.known { return () }
+    h.known = now
+    h.keyboard.host_released()
+    h.buttons.clear()
+    if h.focused {
+        let acts = h.keyboard.enter(flags)
+        let _ = h.send(acts)
+    }
+}
 
 /// The inbox, for `WindowInput`.
 pub fn Hands.inbox(h: Hands) -> u64 { h.inbox }
@@ -155,6 +183,7 @@ pub fn Hands.focus(mut h: Hands, focused: bool, flags: u64) {
 /// Takes in one event. `place` is where it happened on the picture: see `Window.place_of`.
 pub fn Hands.take(mut h: Hands, seen: Seen, place: Option<bloodmoon.mac.show.Point>) -> Wish {
     if !h.focused { return .Nothing }
+    if seen.flags() is .Some(flags) { h.catch_up(flags) }
     match seen {
         .Key { code, down, flags } => {
             let healed = h.keyboard.check(flags)
@@ -247,6 +276,7 @@ pub fn Hands.round(mut h: Hands, mut w: bloodmoon.mac.show.Window, size: bloodmo
     }
     h.settle(Events.pressed(Events.event_class()))
     h.focus(w.has_focus(), Events.flags_now(Events.event_class()))
+    h.catch_up(Events.flags_now(Events.event_class()))
     if !h.focused { w.hide_cursor(false) }
     w.refresh()
 }
