@@ -1,4 +1,5 @@
 /// viewtrial window FONTS FOLDER ADDRESS   the app's window far outside of all screens, without the focus, with one computer in its list
+/// viewtrial show FONTS FOLDER ADDRESS     the same as an ordinary window in front. Only for a test machine
 /// viewtrial encoder ADDRESS FOLDER SECONDS   a host of test pictures through this computer's encoder. It presses nothing
 /// viewtrial host ADDRESS FOLDER SECONDS   a host of made-up pictures for a test machine without an encoder. It says what it would press
 ///
@@ -15,6 +16,7 @@ pub shareable extern service Sys {
     fn show(w: u64, how: i32) -> i32 = "ShowWindow"
     fn dpi(w: u64) -> u32 = "GetDpiForWindow"
     fn front() -> u64 = "GetForegroundWindow"
+    fn to_front(w: u64) -> i32 = "SetForegroundWindow"
     fn inside(w: u64, @ptr mut r: [i32]) -> i32 = "GetClientRect"
     fn dc(w: u64) -> u64 = "GetDC"
     fn free_dc(w: u64, dc: u64) -> i32 = "ReleaseDC"
@@ -45,7 +47,7 @@ pub fn main() -> u8 {
                 host(bloodmoon.win.encode.SourceBell.bell(), true, args[1], args[2], seconds)
             }
         }
-        provide { Sys, ui.WindowHost } { provide { Wake } { window(args[1], args[2], args[3]) } }
+        provide { Sys, ui.WindowHost } { provide { Wake } { window(args[0] == "show", args[1], args[2], args[3]) } }
     }
 }
 
@@ -72,7 +74,7 @@ priv fn orders(path: str) -> Vec<Vec<str>> needs { std.sys.Fs } {
     out
 }
 
-priv fn window(fonts: str, folder: str, address: str) -> u8
+priv fn window(plain: bool, fonts: str, folder: str, address: str) -> u8
     needs { Sys, std.Unsafe, std.sys.Fs, ui.WindowHost, bloodmoon.win.capture.Win, bloodmoon.desk.Bell } {
     let at: Result<std.sys.Ipv4Addr, std.Malformed> = try std.sys.Ipv4Addr.parse(address)
     let .Ok(ip) = at else { return 2 }
@@ -92,10 +94,12 @@ priv fn window(fonts: str, folder: str, address: str) -> u8
         if bloodmoon.desk.in_mail<bool>(t.mail, { mut m => !m.notes.is_empty() }) { let _ = r.send(mut t, ui.app.MAIN, .Mail, update) }
         if t.window == 0 && r.is_open(ui.app.MAIN) {
             t.window = Sys.hwnd(r.window_handle(ui.app.MAIN))
-            // No button in the taskbar, no focus, and farther left than any screen.
-            let _ = Sys.set_note(t.window, -20, Sys.note(t.window, -20) | 0x0800_0080)
-            let _ = Sys.place(t.window, 1, -20_000, -20_000, 0, 0, 0x11)
-            let _ = Sys.show(t.window, 4)
+            if plain { let _ = Sys.show(t.window, 5); let _ = Sys.to_front(t.window) } else {
+                // No button in the taskbar, no focus, and farther left than any screen.
+                let _ = Sys.set_note(t.window, -20, Sys.note(t.window, -20) | 0x0800_0080)
+                let _ = Sys.place(t.window, 1, -20_000, -20_000, 0, 0, 0x11)
+                let _ = Sys.show(t.window, 4)
+            }
             t.viewer.set_window(t.window)
             say(report, t.began, "window, dpi ${Sys.dpi(t.window)}")
         }

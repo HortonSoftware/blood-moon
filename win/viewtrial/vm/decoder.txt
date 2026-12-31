@@ -1,0 +1,69 @@
+/// Stand-in for a test machine without a video decoder, see docs/proofs/winview.md. It is never built into a product: `win/viewtrial/vm.sh` puts it in
+/// place of `win/decode/decoder.blood` in a copy of the sources. A frame is a number, and the picture shows that number.
+namespace bloodmoon.win.decode
+
+@derive(Eq, Show)
+pub enum DecodeError { Broken(bloodmoon.stream.StreamError), NotAsAnnounced, NoDecoder, System(WinError) }
+
+pub struct Decoder { priv stream: bloodmoon.wire.StreamConfig, priv texture: u64, priv pixels: u64, priv next: u32 }
+priv const SLOTS: u32 = 8
+
+pub fn Decoder.new(card: Card, stream: bloodmoon.wire.StreamConfig) -> Decoder needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    try {
+        let t = blank(card.desc, SIZE_TEX)
+        put32(t + P_TEX_WIDTH, stream.size.width)
+        put32(t + P_TEX_HEIGHT, stream.size.height)
+        put32(t + P_TEX_MIPS, 1)
+        put32(t + P_TEX_SLICES, SLOTS)
+        put32(t + P_TEX_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM)
+        put32(t + P_TEX_SAMPLES, 1)
+        put32(t + P_TEX_BIND, D3D11_BIND_SHADER_RESOURCE)
+        put64(card.out, 0)
+        good(Com.c4(method(card.device, M_TEXTURE), card.device, t, 0, card.out), "CreateTexture2D for the stand-in")?
+        let texture = get64(card.out)
+        Decoder { stream, texture, pixels: memory(stream.size.width.to_u64() * stream.size.height.to_u64() * 4)?, next: 0 }
+    } catch { w => fail .System(w) }
+}
+
+/// The memory for the pixels stays: this is for minutes.
+pub fn Decoder.close(mut d: Decoder) needs { std.Unsafe, Com } {
+    release(d.texture)
+    d.texture = 0
+}
+
+/// V, U and Y of a picture: a white frame of 8 pixels, a corner of 64 in red at the top left, 16 boxes for the number's bits, and a column that moves.
+priv fn color(x: u32, y: u32, w: u32, h: u32, n: u32) -> u32 {
+    if x < 8 || y < 8 || x + 8 >= w || y + 8 >= h { return 0xFFEB_8080 }
+    if x < 72 && y < 72 { return 0xFF3F_66F0 }
+    if y >= 200 && y < 240 && x >= 100 && x < 740 {
+        let b = (x - 100) / 40
+        if (x - 100) % 40 < 4 { return 0xFF10_8080 }
+        return if (n >> (15 - b)) & 1 == 1 { 0xFFEB_8080 } else { 0xFF50_8080 }
+    }
+    let at = n * 8 % w
+    if y >= 300 && y < 400 && x >= at && x < at + 8 { return 0xFFD2_1092 }
+    0xFF60_8080
+}
+
+pub fn Decoder.decode(mut d: Decoder, card: Card, frame: bloodmoon.wire.Frame, now_us: u64) -> bloodmoon.picture.Picture
+    needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    if frame.data.len() < 4 { fail .NotAsAnnounced }
+    let n = frame.data[0].to_u32() | (frame.data[1].to_u32() << 8) | (frame.data[2].to_u32() << 16) | (frame.data[3].to_u32() << 24)
+    let (w, h) = (d.stream.size.width, d.stream.size.height)
+    for y in 0..h { for x in 0..w { put32(d.pixels + (y.to_u64() * w.to_u64() + x.to_u64()) * 4, color(x, y, w, h, n)) } }
+    let slot = d.next
+    d.next = (d.next + 1) % SLOTS
+    let _ = Com.c7(method(card.context, M_UPDATE), card.context, d.texture, slot.to_u64(), 0, d.pixels, w.to_u64() * 4, 0)
+    let about = bloodmoon.picture.About { size: d.stream.size, coded: d.stream.size, layout: .Ayuv, color: d.stream.color }
+    let stamps = bloodmoon.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: now_us }
+    let texture = d.texture
+    add_ref(texture)
+    try { bloodmoon.picture.Picture.new(.D3d11 { texture, slice: slot }, about, stamps)? } catch { _ => {
+        release(texture)
+        fail .NotAsAnnounced
+    } }
+}
+
+pub fn Decoder.give_back(mut d: Decoder, handle: bloodmoon.picture.Handle) needs { std.Unsafe, Com } {
+    if handle is .D3d11 { texture, .. } { release(texture) }
+}
