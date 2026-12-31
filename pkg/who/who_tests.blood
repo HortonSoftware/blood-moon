@@ -1,0 +1,110 @@
+/// The rule for who may come in. All names, numbers and addresses are made up.
+namespace remote.who
+
+/// Answers with fixed texts. An empty one means that Tailscale doesn't answer.
+priv layer Pretend(move status: str, move whois: str): LocalApi {
+    fn get(path: str) -> Vec<u8> fails { NoAnswer } {
+        let text = if path.starts_with("/localapi/v0/status?") { status } else { whois }
+        if text.is_empty() { fail .Missing }
+        std.bytes.of_str(text)
+    }
+}
+
+priv fn ok(json: str) -> str { "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n${json}" }
+
+priv const ME: str = r#"{"BackendState":"Running","Self":{"ID":"nHostCNTRL","UserID":11,"TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}}"#
+priv const LAPTOP: str = r#"{"Node":{"ID":5,"StableID":"nLaptopCNTRL","Name":"laptop.example.","User":11,"Addresses":["100.64.0.2/32","fd7a:115c:a1e0::2/128"]},"UserProfile":{"ID":11,"LoginName":"pat@example.com"}}"#
+
+priv fn at(text: str) -> std.sys.IpAddr fails { std.Malformed } { std.sys.IpAddr.parse(text)? }
+
+priv fn ask(status: str, whois: str, caller: str) -> remote.seams.Admission fails { std.Malformed } {
+    let ip = at(caller)?
+    provide { Pretend(status.clone(), whois.clone()), TailscaleDoor(["nLostCNTRL"]) } { remote.seams.Door.admit(ip) }
+}
+
+/// The laptop asks, with one change to what Tailscale says about it.
+priv fn changed(from: str, to: str) -> remote.seams.Admission fails { std.Malformed } {
+    assert LAPTOP.contains(from)
+    ask(ok(ME), ok(LAPTOP.replace(from, to)), "100.64.0.2")?
+}
+
+priv fn changed_me(from: str, to: str) -> remote.seams.Admission fails { std.Malformed } {
+    assert ME.contains(from)
+    ask(ok(ME.replace(from, to)), ok(LAPTOP), "100.64.0.2")?
+}
+
+test "another device of the same person comes in, by either address" {
+    assert ask(ok(ME), ok(LAPTOP), "100.64.0.2")? == .Allowed { device: "nLaptopCNTRL" }
+    assert ask(ok(ME), ok(LAPTOP), "fd7a:115c:a1e0::2")? == .Allowed { device: "nLaptopCNTRL" }
+    assert changed("\"User\":11,", "\"User\":11,\"Tags\":[],\"Sharer\":0,")? == .Allowed { device: "nLaptopCNTRL" }
+    assert changed("\"User\":11,", "\"User\":11,\"Tags\":null,")? == .Allowed { device: "nLaptopCNTRL" }
+}
+
+test "the host itself is refused, by any of its addresses" {
+    for own in ["100.64.0.1", "fd7a:115c:a1e0::1", "127.0.0.1", "127.9.9.9", "::1"] {
+        assert ask(ok(ME), ok(LAPTOP), own)? == .Refused(.ThisComputer)
+    }
+    // Known only by its ID, for example just after its address changed.
+    assert changed("nLaptopCNTRL", "nHostCNTRL")? == .Refused(.ThisComputer)
+}
+
+test "other people's, shared, tagged and blocked devices are refused" {
+    let other = LAPTOP.replace("\"User\":11", "\"User\":12").replace("{\"ID\":11", "{\"ID\":12")
+    assert ask(ok(ME), ok(other), "100.64.0.2")? == .Refused(.OtherUser)
+    assert changed("\"User\":11,", "\"User\":11,\"Sharer\":12,")? == .Refused(.NotPersonal)
+    assert changed("\"User\":11,", "\"User\":11,\"Tags\":[\"tag:server\"],")? == .Refused(.NotPersonal)
+    assert changed("nLaptopCNTRL", "nLostCNTRL")? == .Refused(.Blocked)
+}
+
+test "a field of an unexpected kind refuses" {
+    assert changed("\"User\":11,", "\"User\":11,\"Tags\":\"\",")? == .Refused(.NotPersonal)
+    assert changed("\"User\":11,", "\"User\":11,\"Sharer\":true,")? == .Refused(.NotPersonal)
+    assert changed("\"User\":11,", "\"User\":\"11\",")? == .Refused(.Unknown)
+    assert changed("\"User\":11,", "\"User\":-11,")? == .Refused(.Unknown)
+    assert changed("\"User\":11,", "")? == .Refused(.Unknown)
+    assert changed("{\"ID\":11", "{\"ID\":12")? == .Refused(.Unknown)
+    assert changed("\"StableID\":\"nLaptopCNTRL\",", "")? == .Refused(.Unknown)
+    assert changed("nLaptopCNTRL", "")? == .Refused(.Unknown)
+    assert changed("nLaptopCNTRL", "n Laptop\\n")? == .Refused(.Unknown)
+}
+
+test "an answer about another address refuses" {
+    assert ask(ok(ME), ok(LAPTOP), "100.64.0.3")? == .Refused(.Unknown)
+    // A device behind a route: named, but not at its own address.
+    assert ask(ok(ME), ok(LAPTOP), "192.0.2.7")? == .Refused(.Unknown)
+    assert changed("100.64.0.2/32", "100.64.0.0/10")? == .Refused(.Unknown)
+    assert ask(ok(ME), ok(LAPTOP), "::ffff:100.64.0.2")? == .Refused(.Unknown)
+}
+
+test "everybody is refused when Tailscale doesn't answer, is stopped, or says no" {
+    assert ask("", ok(LAPTOP), "100.64.0.2")? == .Refused(.Unknown)
+    assert ask(ok(ME), "", "100.64.0.2")? == .Refused(.Unknown)
+    let no = "HTTP/1.0 404 Not Found\r\n\r\nno match for IP"
+    assert ask(ok(ME), no, "100.64.0.2")? == .Refused(.Unknown)
+    assert ask("HTTP/1.0 403 Forbidden\r\n\r\n${ME}", ok(LAPTOP), "100.64.0.2")? == .Refused(.Unknown)
+    assert changed_me("Running", "Stopped")? == .Refused(.Unknown)
+    assert changed_me("Running", "NeedsLogin")? == .Refused(.Unknown)
+    assert changed_me("\"UserID\":11", "\"UserID\":0")? == .Refused(.Unknown)
+    assert changed_me("\"UserID\":11", "\"UserID\":11,\"Tags\":[\"tag:server\"]")? == .Refused(.Unknown)
+    assert changed_me("[\"100.64.0.1\",\"fd7a:115c:a1e0::1\"]", "[]")? == .Refused(.Unknown)
+}
+
+test "a reply cut short at any byte refuses" {
+    let whole = ok(LAPTOP)
+    let me = ok(ME)
+    for n in 0..whole.len() {
+        assert ask(me, whole[0..n], "100.64.0.2")? == .Refused(.Unknown)
+    }
+    for n in 0..me.len() {
+        assert ask(me[0..n], whole, "100.64.0.2")? == .Refused(.Unknown)
+    }
+}
+
+test "the head of a reply is checked" {
+    let good = "HTTP/1.1 200 OK\r\nContent-Length: ${LAPTOP.len()}\r\n\r\n${LAPTOP}"
+    assert ask(ok(ME), good, "100.64.0.2")? == .Allowed { device: "nLaptopCNTRL" }
+    assert ask(ok(ME), good.replace("Length: ", "Length: 1"), "100.64.0.2")? == .Refused(.Unknown)
+    assert ask(ok(ME), good.replace("Length: ", "Length: x"), "100.64.0.2")? == .Refused(.Unknown)
+    assert ask(ok(ME), good.replace("Content-Length: ${LAPTOP.len()}", "transfer-encoding: chunked"), "100.64.0.2")? == .Refused(.Unknown)
+    assert ask(ok(ME), good.replace("HTTP/1.1 200", "HTTP/2 200"), "100.64.0.2")? == .Refused(.Unknown)
+}
