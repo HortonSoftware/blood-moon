@@ -1,0 +1,14 @@
+namespace remote.win.share
+
+test "an address that waits already isn't asked about twice" {
+    let empty: Vec<std.sys.IpAddr> = []
+    let box = std.hot.box_new_shared<Vec<std.sys.IpAddr>>(move empty)
+    let stranger = std.sys.IpAddr.parse("100.64.0.9")?
+    let own = std.sys.IpAddr.parse("100.64.0.2")?
+    for _ in 0..200u64 { put_question(box, stranger) }
+    // There is still room for the person's own device.
+    put_question(box, own)
+    assert take_question(box) == .Some(stranger)
+    assert take_question(box) == .Some(own)
+    assert take_question(box) is .None
+}

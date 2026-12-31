@@ -41,7 +41,7 @@ priv fn close_desk(at: u64) needs { remote.win.capture.Win, std.Unsafe } {
     remote.win.capture.give_back(at)
 }
 
-/// Asks `Door` on a thread of its own. Only an address is asked about once at a time.
+/// Asks `Door` on a thread of its own. An address that still waits isn't put in again: one answer serves all its ports.
 pub layer DoorThread(bell: u64): remote.seams.Doorman needs { remote.win.capture.Win, std.Unsafe, Entry } {
     let at: u64 = open_desk(bell)
     defer close_desk(at)
@@ -62,7 +62,7 @@ pub layer DoorThread(bell: u64): remote.seams.Doorman needs { remote.win.capture
 
 // The other side holds a box for a moment at most, so each of these tries until it is free.
 priv fn put_question(q: u64, caller: std.sys.IpAddr) {
-    while std.hot.try_with_box_mut<Vec<std.sys.IpAddr>, ()>(q, { mut v => if v.len() < 64 { v.push(caller) } }) is .None {}
+    while std.hot.try_with_box_mut<Vec<std.sys.IpAddr>, ()>(q, { mut v => if v.len() < 64 && !v.contains(caller) { v.push(caller) } }) is .None {}
 }
 priv fn take_question(q: u64) -> Option<std.sys.IpAddr> {
     loop { if std.hot.try_with_box_mut<Vec<std.sys.IpAddr>, Option<std.sys.IpAddr>>(q, { mut v => if v.is_empty() { Option<std.sys.IpAddr>.None } else { v.try_remove(0) } }) is .Some(a) { return a } }
