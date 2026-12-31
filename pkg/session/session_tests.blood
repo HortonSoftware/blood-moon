@@ -724,7 +724,9 @@ priv fn edge(mut state: u64) -> u64 {
 priv fn edge32(mut state: u64) -> u32 { (edge(mut state) & 0xFFFF_FFFF).to_u32() }
 
 priv fn wild_up(mut state: u64) -> bloodmoon.wire.Message {
-    match draw(mut state) % 9 {
+    match draw(mut state) % 11 {
+        9 => .Control(bloodmoon.wire.ControlBatch { first: edge32(mut state), items: [.Show((1 + draw(mut state) % 5).to_u16()), .Show((1 + edge(mut state) % 65_535).to_u16())] })
+        10 => .Motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 9, y: 65_535 }, scroll_x: 0, scroll_y: 0, on: (edge(mut state) % 65_536).to_u16() })
         7 => .Control(bloodmoon.wire.ControlBatch { first: edge32(mut state), items: [.ViewOnly(false), .Wish(bloodmoon.wire.PictureWish { number: std.num.max(edge32(mut state), 1), lines: 1080 })] })
         0 => .Refresh(bloodmoon.wire.Refresh { lost: edge32(mut state), last_good: edge32(mut state) })
         1 => {
@@ -741,7 +743,12 @@ priv fn wild_up(mut state: u64) -> bloodmoon.wire.Message {
 }
 
 priv fn wild_down(mut state: u64, zeros: [u8]) -> bloodmoon.wire.Message from { zeros } {
-    match draw(mut state) % 7 {
+    match draw(mut state) % 8 {
+        7 => {
+            let place = bloodmoon.wire.ScreenInfo { number: (1 + draw(mut state) % 4).to_u16(), label: 1, left: -65_536, top: 65_536, size: big(), is_main: draw(mut state) % 2 == 0 }
+            let stream = bloodmoon.wire.StreamConfig { on: (edge(mut state) % 65_536).to_u16(), ..stream_of(9) }
+            .Control(bloodmoon.wire.ControlBatch { first: edge32(mut state), items: [.Screens(bloodmoon.wire.ScreenList { screens: [place], left_out: 255 }), .Stream(stream)] })
+        }
         0 | 1 => {
             let frame = edge32(mut state)
             let base = edge32(mut state)

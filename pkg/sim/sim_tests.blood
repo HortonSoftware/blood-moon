@@ -82,7 +82,7 @@ priv fn run(mut l: Link, count: u64) needs { bloodmoon.seams.PacketClock, ClockC
                     bloodmoon.wire.write(mut packet, .Host, bloodmoon.wire.Packet { session: S, number, message: .Video(f.part(i)?) })?
                     l.send(bloodmoon.seams.PacketClock.now_us(), packet)
                 }
-                .Pointer(_) | .Shape(_) | .Status(_) => ()
+                .Pointer(_) | .Shape(_) | .Status(_) | .Screens(_) => ()
             }
         }
         ClockControl.advance(1000)

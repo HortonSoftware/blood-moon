@@ -87,6 +87,9 @@ password is on `Winlogon`; an administrator's question is on `Winlogon` too. The
 
 The flag's meaning is as on Windows 8 and later. -1 means that Windows doesn't know yet: treat it as somebody else.
 
+**Several screens.** While Windows asks something, the screen with that question is shown, and then the chosen one again: see [CONTRACTS.md](CONTRACTS.md), "Several
+screens". Only made-up layouts were tried.
+
 **Display off.** By default Windows turns the display off one minute after locking. Capture then gives **no picture at all**, so a viewer who connects would
 wait for ever. On `Start` Screen moves the mouse by nothing (`SendInput`, `MOUSEEVENTF_MOVE`, 0, 0), which turns the display on, and holds
 `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)` until `Stop`. That call alone doesn't turn it on. The computer's

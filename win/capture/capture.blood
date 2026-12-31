@@ -2,7 +2,7 @@
 /// Desktop Duplication gives a picture when the screen changes. It is copied on the card, and never comes to main memory.
 namespace bloodmoon.win.capture
 
-/// The first screen of the first graphics card. One thread at a time.
+/// One screen of this computer. One thread at a time.
 ///
 /// It has a Direct3D device of its own. Waiting for the screen locks the device it waits on: when the encoder shared it, NVENC
 /// stood still for as long as the wait took (measured, `docs/proofs/host.md`).
@@ -12,12 +12,16 @@ pub struct Desktop {
     pub encoder_device: u64,
     priv device: u64,
     priv context: u64,
+    /// The screen's own, the way that it is turned.
     pub size: bloodmoon.picture.Size,
     /// The size of the pictures in the slots: `size`, unless `make_smaller` was called.
     pub picture: bloodmoon.picture.Size,
     /// Pictures a second that the screen shows.
     pub rate: u16,
     priv duplication: u64,
+    /// Windows gives the picture of a turned screen as the panel has it, so it is turned here. `surface` is its size before that.
+    priv turned: Turned,
+    priv surface: bloodmoon.picture.Size,
     /// `DXGI_OUTDUPL_FRAME_INFO`, then room for two addresses and an identifier.
     priv info: u64,
     priv shrink: Shrink,
@@ -54,25 +58,25 @@ pub fn Desktop.without_screen() -> Desktop needs { Win, Call, std.Unsafe } fails
     let scratch = block(64)
     if scratch == 0 { fail Fault { step: .Memory, code: 0 } }
     let size = bloodmoon.picture.Size { width: 3840, height: 2160 }
-    Desktop { encoder_device, device, context, size, picture: size, rate: 60, duplication: 0, info: 0, shrink: NO_SHRINK, scratch }
+    Desktop { encoder_device, device, context, size, picture: size, rate: 60, duplication: 0, turned: .Not, surface: size, info: 0, shrink: NO_SHRINK, scratch }
 }
 
-pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault } {
+/// Opens one of `find_screens`. Capture and encoder both run on the card that the screen hangs on: Windows captures it nowhere else.
+/// It fails as for a missing screen when the screens have changed since.
+pub fn Desktop.open(which: ScreenAt) -> Desktop needs { Win, Call, std.Unsafe } fails { Fault } {
     let scratch = block(1024)
     if scratch == 0 { fail Fault { step: .Memory, code: 0 } }
     defer give_back(scratch)
     let out = scratch + 512
     let id = scratch + 600
-    put_guid(id, IID_FACTORY1)
-    need(Call.c2(address(c"dxgi.dll", c"CreateDXGIFactory1")?, id, out), .Factory)?
-    let factory = get64(out)
+    let factory = open_factory()?
     defer release(factory)
-    need(Call.c3(method(factory, FACTORY_ENUM_ADAPTERS1), factory, 0, out), .Adapter)?
-    let adapter = get64(out)
+    let .Some(adapter) = nth(factory, FACTORY_ENUM_ADAPTERS1, which.card_at.to_u64(), .Adapter)? else { fail Fault { step: .Output, code: 0 } }
     defer release(adapter)
-    need(Call.c3(method(adapter, ADAPTER_ENUM_OUTPUTS), adapter, 0, out), .Output)?
-    let output = get64(out)
+    let .Some(output) = nth(adapter, ADAPTER_ENUM_OUTPUTS, which.output_at.to_u64(), .Output)? else { fail Fault { step: .Output, code: 0 } }
     defer release(output)
+    need(Call.c2(method(output, OUTPUT_GET_DESC), output, scratch), .Output)?
+    if display_number(scratch) != which.display || turned_from(get32(scratch + OUTPUT_DESC_ROTATION)) != which.turned { fail Fault { step: .Output, code: 0 } }
     put_guid(id, IID_OUTPUT1)
     need(Call.c3(method(output, QUERY_INTERFACE), output, id, out), .Output)?
     let output1 = get64(out)
@@ -90,9 +94,12 @@ pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault }
     errdefer release(duplication)
     // It returns nothing, so there is no number to look at.
     let _ = Call.c2(method(duplication, DUPL_GET_DESC), duplication, scratch)
-    let size = bloodmoon.picture.Size { width: get32(scratch + DUPL_DESC_WIDTH), height: get32(scratch + DUPL_DESC_HEIGHT) }
-    // 0 and 1 both mean "not turned".
-    if get32(scratch + DUPL_DESC_FORMAT) != FORMAT_BGRA8 || get32(scratch + DUPL_DESC_ROTATION) > 1 || !size.is_usable() {
+    let mode = bloodmoon.picture.Size { width: get32(scratch + DUPL_DESC_WIDTH), height: get32(scratch + DUPL_DESC_HEIGHT) }
+    let turned = turned_from(get32(scratch + DUPL_DESC_ROTATION))
+    // For a screen on its side the desktop's own numbers count: it isn't documented which way round the mode has them.
+    let size = if turned.is_sideways() { which.info.size } else { mode }
+    let surface = if turned.is_sideways() { bloodmoon.picture.Size { width: size.height, height: size.width } } else { size }
+    if get32(scratch + DUPL_DESC_FORMAT) != FORMAT_BGRA8 || !size.is_usable() {
         fail Fault { step: .DesktopFormat, code: get32(scratch + DUPL_DESC_FORMAT).to_i64() }
     }
     // A display that isn't real gives any numbers, for example none.
@@ -103,7 +110,7 @@ pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault }
     let info = block(FRAME_INFO_SIZE + 32 + 64)
     if info == 0 { fail Fault { step: .Memory, code: 0 } }
     put_guid(info + FRAME_INFO_SIZE + 16, IID_TEXTURE2D)
-    Desktop { encoder_device, device, context, size, picture: size, rate, duplication, info, shrink: NO_SHRINK, scratch: info + FRAME_INFO_SIZE + 32 }
+    Desktop { encoder_device, device, context, size, picture: size, rate, duplication, turned, surface, info, shrink: NO_SHRINK, scratch: info + FRAME_INFO_SIZE + 32 }
 }
 
 /// A Direct3D device on `adapter`, and its context.
@@ -246,6 +253,8 @@ pub fn Desktop.next(d: Desktop, into: Slot, wait_ms: u32, any: bool) -> Seen nee
         if Call.c3(method(resource, QUERY_INTERFACE), resource, out + 16, got) == 0 {
             let desktop = get64(got)
             defer release(desktop)
+            // A copy between two sizes does nothing at all, and nobody would hear of it.
+            if any && d.turned != .Not { d.check_surface(desktop)? }
             lock_side(into.screen_lock)?
             let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, d.canvas(into), desktop)
             d.finish(into)
@@ -266,6 +275,14 @@ pub fn Desktop.next(d: Desktop, into: Slot, wait_ms: u32, any: bool) -> Seen nee
     if shape_len != 0 { seen.shape = d.take_shape(shape_len) }
     need(Call.c1(method(d.duplication, DUPL_RELEASE_FRAME), d.duplication), .Acquire)?
     move seen
+}
+
+priv fn Desktop.check_surface(d: Desktop, texture: u64) needs { Win, Call, std.Unsafe } fails { Fault } {
+    let at = block(TEXTURE_DESC_SIZE)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    let _ = Call.c2(method(texture, TEXTURE_GET_DESC), texture, at)
+    if get32(at + TEXTURE_WIDTH) != d.surface.width || get32(at + TEXTURE_HEIGHT) != d.surface.height { fail Fault { step: .DesktopFormat, code: 0 } }
 }
 
 /// The new pointer image, or `.None` when Windows gives one that we can't read. The old one then stays.

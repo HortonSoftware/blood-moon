@@ -1,0 +1,96 @@
+/// Which screen is captured, looked at again while it runs.
+namespace bloodmoon.win.encode
+
+/// The capture thread's own.
+pub struct Chooser {
+    /// What was there at the last look.
+    all: Vec<bloodmoon.win.capture.ScreenAt>,
+    looked_us: u64,
+    checked_us: u64,
+    /// Where Windows asked something last, as long as it does. Between two of its pages there is no window for a moment.
+    asked_on: u16,
+    /// The round ends only to go on with another screen.
+    moves: bool,
+}
+
+/// How often it asks for all screens again, and how often only whether the right one is shown.
+priv const SCREENS_US: u64 = 2_000_000
+priv const CHECK_US: u64 = 250_000
+
+priv fn number_of(s: Option<bloodmoon.win.capture.ScreenAt>) -> u16 { match s { .Some(x) => x.info.number, .None => 0 } }
+
+/// Asks for the screens, tells the caller when they changed, and gives the one to show.
+pub fn Chooser.look(mut c: Chooser, r: Room, eyes: bloodmoon.win.capture.Eyes) -> Option<bloodmoon.win.capture.ScreenAt> needs { Native, std.Unsafe } {
+    let all = bloodmoon.win.capture.find_screens()
+    c.looked_us = bloodmoon.win.capture.now_us()
+    c.checked_us = c.looked_us
+    // In the middle of a change there may be none.
+    if all.is_empty() { return .None }
+    // Asking a card costs an encoder for a moment, so it is done here and not under the lock.
+    if c.all != all && all.any({ s => s.card != all[0].card }) { for s in all { try_card(r, s) } }
+    c.all = move all
+    let cards = r.with<[Card; 4]>() { mut d => d.cards }
+    let list = bloodmoon.win.capture.list_of(c.all, { card => can_encode(cards, card) })
+    let is_new = r.with<bool>() { mut d => d.list(list) }
+    if is_new { let _ = bloodmoon.win.capture.Win.set_event(r.ready) }
+    c.pick(r, eyes)
+}
+
+/// The one to show, out of those that the caller knows of.
+priv fn Chooser.pick(mut c: Chooser, r: Room, eyes: bloodmoon.win.capture.Eyes) -> Option<bloodmoon.win.capture.ScreenAt> needs { Native, std.Unsafe } {
+    let question: Option<u16> = .None
+    if eyes.is_question() {
+        let on = bloodmoon.win.capture.question_screen(c.all)
+        if on != 0 { c.asked_on = on }
+        question = .Some(c.asked_on)
+    } else { c.asked_on = 0 }
+    let number = r.with<u16>() { mut d =>
+        let list = d.listed()
+        let wanted = bloodmoon.seams.Wanted {
+            codecs: bloodmoon.wire.CodecSet.new(), largest: bloodmoon.picture.Size { width: 1, height: 1 }, bits_per_second: 0, screen: d.screen.to_u16(), asks: d.asks,
+        }
+        d.pick.choose(list, wanted, question)
+    }
+    for s in c.all { if s.info.number == number { return .Some(s) } }
+    .None
+}
+
+/// Whether the round has to end because another screen is to be shown, or this one is another now.
+pub fn Chooser.has_changed(mut c: Chooser, r: Room, eyes: bloodmoon.win.capture.Eyes, shown: Option<bloodmoon.win.capture.ScreenAt>) -> bool needs { Native, std.Unsafe } {
+    let now = bloodmoon.win.capture.now_us()
+    if now < c.checked_us + CHECK_US { return false }
+    c.checked_us = now
+    let next = if now >= c.looked_us + SCREENS_US { c.look(r, eyes) } else { c.pick(r, eyes) }
+    // None at all means that Windows is changing something. Capture notices by itself when that is about this screen.
+    let .Some(there) = next else { return false }
+    c.moves = !is_same(shown, there)
+    c.moves
+}
+
+/// The same picture. Where the screen lies on the desktop and what it is called make no difference to that.
+priv fn is_same(shown: Option<bloodmoon.win.capture.ScreenAt>, there: bloodmoon.win.capture.ScreenAt) -> bool {
+    match shown { .Some(s) => s.info.number == there.info.number && s.opens_like(there), .None => false }
+}
+
+priv fn can_encode(cards: [Card; 4], card: u64) -> bool {
+    for c in cards { if c.can != 0 && c.number == card { return c.can == 2 } }
+    // Never tried: it shows when it is asked for a picture.
+    true
+}
+
+/// Finds out whether the card of `s` has an encoder, once.
+priv fn try_card(r: Room, s: bloodmoon.win.capture.ScreenAt) needs { Native, std.Unsafe } {
+    let cards = r.with<[Card; 4]>() { mut d => d.cards }
+    for c in cards { if c.can != 0 && c.number == s.card { return } }
+    let tried: Result<(), bloodmoon.win.capture.Fault> = try open_on(s)
+    let can: u32 = if tried is .Ok(_) { 2 } else { 1 }
+    r.with<()>() { mut d =>
+        for i in 0..d.cards.len() { if d.cards[i].can == 0 { d.cards[i] = Card { number: s.card, can }; return } }
+    }
+}
+priv fn open_on(s: bloodmoon.win.capture.ScreenAt) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
+    let device = bloodmoon.win.capture.open_card(s)?
+    defer bloodmoon.win.capture.release(device)
+    let e = Encoder.open(device, bloodmoon.picture.Size { width: 1920, height: 1080 }, 60, .H264, 8_000_000)?
+    e.close()
+}

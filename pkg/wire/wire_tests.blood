@@ -25,6 +25,17 @@ priv fn small() -> StreamConfig { StreamConfig { config: 2, size: bloodmoon.pict
 priv fn wish() -> PictureWish { PictureWish { number: 3, codec: .Some(.Hevc420), bits_per_second: 8_000_000, rate: 60, lines: 1080 } }
 priv fn used() -> PictureUse { PictureUse { wish: 3, codec: .Hevc420, size: small().size, rate: 60, bits_per_second: 8_000_000 } }
 
+/// The main screen, and a turned one at its left.
+priv fn screens() -> ScreenList {
+    ScreenList {
+        screens: [
+            ScreenInfo { number: 0x1234, label: 1, left: 0, top: 0, size: size(), is_main: true },
+            ScreenInfo { number: 9, label: 2, left: -1080, top: -200, size: bloodmoon.picture.Size { width: 1080, height: 1920 }, is_main: false },
+        ],
+        left_out: 1,
+    }
+}
+
 priv fn frame(len: u64) -> Frame {
     let data: Vec<u8> = Vec.with_capacity(len)
     for i in 0..len { data.push((i % 251).to_u8()) }
@@ -57,20 +68,20 @@ priv fn samples() -> Vec<(Side, Vec<u8>)> fails { WireError } {
     all.push((.Viewer, bytes(.Viewer, S, .Resend(Resend { item: .Shape(4), ranges: [Parts { first: 0, count: 65535 }] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Refresh(Refresh { lost: 9, last_good: 7 }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Report(Report { first: 40, at_us: 9000, ages: [12, MISSING, 0] }))?))
-    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Stream(config()), .Stream(small()), .Use(used()), .Status(.Locked), .Bye(.TakenOver)] }))?))
-    all.push((.Viewer, bytes(.Viewer, S, .Control(ControlBatch { first: 2, items: [.ViewOnly(true), .Wish(wish()), .Bye(.Closed)] }))?))
+    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Screens(screens()), .Stream(config()), .Stream(StreamConfig { on: 9, ..small() }), .Use(used()), .Status(.Locked), .Bye(.TakenOver)] }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Control(ControlBatch { first: 2, items: [.ViewOnly(true), .Wish(wish()), .Show(9), .Bye(.Closed)] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Input(InputBatch { first: 1, items: [
         .Key { usage: 0xE4, down: true },
         .Pad { key: .Digit(7), down: true },
         .Pad { key: .Decimal, down: false },
         .Text("h\u{e9}llo"),
-        .Button { button: .Forward, down: true, at: Spot { x: 65535, y: 1 } },
+        .Button { button: .Forward, down: true, at: Spot { x: 65535, y: 1 }, on: 9 },
         .CapsLock(true),
         .ReleaseAll,
     ] }))?))
     all.push((.Host, bytes(.Host, S, .Confirm(Confirm { stream: .Input, next: 8 }))?))
-    all.push((.Viewer, bytes(.Viewer, S, .Motion(Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240 }))?))
-    all.push((.Host, bytes(.Host, S, .Pointer(PointerPlace { shape: 4, x: -3, y: 2000 }))?))
+    all.push((.Viewer, bytes(.Viewer, S, .Motion(Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240, on: 9 }))?))
+    all.push((.Host, bytes(.Host, S, .Pointer(PointerPlace { shape: 4, x: -3, y: 2000, on: 9 }))?))
     all.push((.Host, bytes(.Host, S, .Shape(p.part(3)?))?))
     all
 }
@@ -127,7 +138,7 @@ test "every kind comes back the same and has only one way to be written" {
 test "the bytes of a packet are fixed" {
     let got = bytes(.Viewer, S, .Input(InputBatch { first: 258, items: [.Key { usage: 0x59, down: true }] }))?
     let want: Vec<u8> = [
-        0x52, 0x4D, 3, 33,
+        0x52, 0x4D, 4, 33,
         0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
         3, 0, 0, 0, 0, 0, 0, 0,
         8, 0,
@@ -139,13 +150,13 @@ test "the bytes of a packet are fixed" {
 test "the bytes of wishes and answers are fixed" {
     let w = bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(wish())] }))?
     let want: Vec<u8> = [1, 0, 0, 0, 1, 5, 3, 0, 0, 0, 2, 0, 0x12, 0x7A, 0, 60, 0, 56, 4]
-    assert w[2] == 3 && w[HEADER_LEN..].to_vec() == want
+    assert w[2] == 4 && w[HEADER_LEN..].to_vec() == want
     let u = bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Use(used())] }))?
     want = [1, 0, 0, 0, 1, 6, 3, 0, 0, 0, 2, 128, 7, 0, 0, 56, 4, 0, 0, 60, 0, 0, 0x12, 0x7A, 0]
     assert u[HEADER_LEN..].to_vec() == want
 }
 
-priv fn old(from: Side, item: Control) -> bool {
+priv fn old(from: Side, move item: Control) -> bool {
     let out: Vec<u8> = []
     (try write(mut out, from, Packet { version: 1, session: S, number: 3, message: .Control(ControlBatch { first: 1, items: [item] }) })) is .Ok(_)
 }
@@ -159,21 +170,21 @@ test "version 1 has neither wishes nor a smaller picture" {
     assert refusal(w, .Viewer) == value(.Tag)
 }
 
-test "only version 3 knows the lock screen, and an older viewer hears that all is shown" {
+test "only version 3 and later know the lock screen, and an older viewer hears that all is shown" {
     let locked: Control = .Status(.LockScreen)
-    let w = bytes(.Host, S, .Control(ControlBatch { first: 1, items: [locked] }))?
-    assert w[2] == 3
+    let w = bytes(.Host, S, .Control(ControlBatch { first: 1, items: [locked.clone()] }))?
+    assert w[2] == VERSION
     let .Control(b) = parse(w, .Host)?.message else { fail WireError.NotOurs }
-    assert b.items == [locked]
+    assert b.items == [locked.clone()]
     let out: Vec<u8> = []
     for version in 1..3u8 {
-        assert (try write(mut out, .Host, Packet { version, session: S, number: 3, message: .Control(ControlBatch { first: 1, items: [locked] }) })) is .Err(_)
+        assert (try write(mut out, .Host, Packet { version, session: S, number: 3, message: .Control(ControlBatch { first: 1, items: [locked.clone()] }) })) is .Err(_)
         let past = w.clone()
         past[2] = version
         assert refusal(past, .Host) == value(.Reason)
         assert HostStatus.LockScreen.said_to(version) == .Showing && HostStatus.Locked.said_to(version) == .Locked
     }
-    assert HostStatus.LockScreen.said_to(3) == .LockScreen
+    assert HostStatus.LockScreen.said_to(3) == .LockScreen && HostStatus.LockScreen.said_to(4) == .LockScreen
 }
 
 test "a wish outside of the limits is refused, and limited to what is taken" {
@@ -213,9 +224,9 @@ test "values survive the trip" {
     let p = parse(all[15].1, .Viewer)?
     assert p.session == S
     let .Motion(m) = p.message else { fail WireError.NotOurs }
-    assert m == Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240 }
+    assert m == Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240, on: 9 }
     let .Pointer(place) = parse(all[16].1, .Host)?.message else { fail WireError.NotOurs }
-    assert place == PointerPlace { shape: 4, x: -3, y: 2000 }
+    assert place == PointerPlace { shape: 4, x: -3, y: 2000, on: 9 }
     let .Report(r) = parse(all[10].1, .Viewer)?.message else { fail WireError.NotOurs }
     assert r == Report { first: 40, at_us: 9000, ages: [12, MISSING, 0] }
 }
@@ -240,7 +251,7 @@ test "one byte too many is refused" {
     }
     let motion = samples()?[15].1.clone()
     motion.push(0)
-    assert refusal(motion, .Viewer) == .Some(.BodyLength { said: 20, got: 21 })
+    assert refusal(motion, .Viewer) == .Some(.BodyLength { said: 22, got: 23 })
     assert refusal(with_body(motion, motion[HEADER_LEN..]), .Viewer) == .Some(.Trailing { count: 1 })
 }
 
@@ -428,10 +439,12 @@ test "what can't be read can't be sent, and nothing half-written is left" {
 test "two computers agree on a version or find out that they can't" {
     assert pick_version(hello_of(1, 1)) == .Some(1)
     assert pick_version(hello_of(1, 2)) == .Some(2)
-    assert pick_version(hello_of(1, 9)) == .Some(3)
-    assert pick_version(hello_of(3, 9)) == .Some(3)
-    assert pick_version(hello_of(4, 9)) is .None
-    let newer = bytes(.Viewer, 0, .Hello(hello_of(4, 9)))?
+    assert pick_version(hello_of(1, 9)) == .Some(4)
+    assert pick_version(hello_of(3, 9)) == .Some(4)
+    assert pick_version(hello_of(1, 3)) == .Some(3)
+    assert pick_version(hello_of(4, 9)) == .Some(4)
+    assert pick_version(hello_of(5, 9)) is .None
+    let newer = bytes(.Viewer, 0, .Hello(hello_of(5, 9)))?
     assert refusal(newer, .Viewer) is .None
     // A codec from the future is ignored, not refused.
     newer.put_u16_le(HEADER_LEN + 18, 0x8004)

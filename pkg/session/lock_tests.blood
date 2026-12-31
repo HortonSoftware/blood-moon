@@ -21,8 +21,8 @@ priv fn new_screen(mut w: World, shows: bloodmoon.wire.HostStatus) {
     w.host.status(shows)
 }
 
-test "one session goes from the lock screen to the desktop, with viewers and hosts of 0.1.0, 0.2.0 and now" (seed: u64) {
-    for old in [1u8, 2, 0] {
+test "one session goes from the lock screen to the desktop, with viewers and hosts of 0.1.0, 0.2.0, 0.3.0 and now" (seed: u64) {
+    for old in [1u8, 2, 3, 0] {
         for shape in [GOOD, BAD] {
             let w = world(seed)
             w.old = old
@@ -41,7 +41,7 @@ test "one session goes from the lock screen to the desktop, with viewers and hos
             run(mut w, 500_000)
             let s = w.seats[0]
             assert w.held.has_key(4) && s.streams.len() == before + 1 && s.wrong == 0
-            assert told(s) == (if old == 0 { [.LockScreen, .Showing] } else { [] })
+            assert told(s) == (if old == 0 || old == 3 { [.LockScreen, .Showing] } else { [] })
             assert count_viewer(s, .Connected { resumed: false }) == 1 && count_viewer(s, .Lost) == 0
             assert w.host.numbers().bad_packets == 0 && s.viewer.numbers().bad_packets == 0
         }

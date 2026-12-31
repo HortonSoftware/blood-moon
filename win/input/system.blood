@@ -20,7 +20,7 @@ pub layer RealInjector: Injector needs { User, bloodmoon.win.capture.Win, bloodm
         User.send_input(strokes.len().to_u32(), words, INPUT_SIZE.to_i32()).to_u64()
     }
     fn desk() -> Area { desk_area() }
-    fn screen() -> Area { screen_area() }
+    fn screen(on: u16) -> Option<Area> { screen_area(on) }
     fn is_swapped() -> bool { User.metric(SWAPPED.to_i32()) != 0 }
     fn caps_is_on() -> bool { is_locked_on(VK_CAPS) }
 }
@@ -37,12 +37,16 @@ pub fn desk_area() -> Area needs { User } {
     a
 }
 
-/// The screen that `bloodmoon.win.capture` shows, or the main one when that can't be asked.
-pub fn screen_area() -> Area needs { User, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+/// The screen with this number, as `bloodmoon.win.capture` counts them. For 0 it is the main one, also when the screens can't be asked for.
+pub fn screen_area(on: u16) -> Option<Area> needs { User, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    for s in bloodmoon.win.capture.find_screens() {
+        let i = s.info
+        if i.number == on || (on == 0 && i.is_main) { return .Some(Area { left: i.left, top: i.top, width: i.size.width, height: i.size.height }) }
+    }
+    if on != 0 { return .None }
     let before = User.set_awareness(TRUE_PIXELS)
     defer if before != 0 { let _ = User.set_awareness(before) }
-    if bloodmoon.win.capture.screen_place() is .Some(p) { return Area { left: p.left, top: p.top, width: p.width, height: p.height } }
-    Area { left: 0, top: 0, width: whole(User.metric(SCREEN_WIDE.to_i32())), height: whole(User.metric(SCREEN_HIGH.to_i32())) }
+    .Some(Area { left: 0, top: 0, width: whole(User.metric(SCREEN_WIDE.to_i32())), height: whole(User.metric(SCREEN_HIGH.to_i32())) })
 }
 
 priv fn metrics(left: u32, top: u32, wide: u32, high: u32) -> Area needs { User } {

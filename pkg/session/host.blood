@@ -120,6 +120,12 @@ priv struct Guest {
     wish: bloodmoon.wire.PictureWish = bloodmoon.wire.PictureWish {},
     wish_next: Option<bloodmoon.wire.PictureWish> = .None,
     wish_due_us: u64 = 0,
+    /// The screen that the viewer asked for last, 0 for the main one, the one that waits as `wish_next` does, and how often it asked.
+    screen: u16 = 0,
+    screen_next: Option<u16> = .None,
+    asks: u32 = 0,
+    /// The screen of the last stream that the viewer heard of. 0 when the source doesn't say.
+    on: u16 = 0,
     /// The picture starts without a wish at this time. 0 when it has started.
     start_by_us: u64 = 0,
     /// The app hasn't taken the last `Start` yet, so a stream that comes now is still the old one.
@@ -182,6 +188,8 @@ pub struct Host {
     priv shapes: Vec<ShapeOut>,
     priv place: Option<bloodmoon.wire.PointerPlace>,
     priv status: bloodmoon.wire.HostStatus,
+    /// What the source said last. Empty when it didn't.
+    priv screens: bloodmoon.wire.ScreenList,
     priv pace: Pace,
     priv rate: Rate,
     priv held: bool,
@@ -214,6 +222,7 @@ pub fn Host.new(settings: HostSettings, seed: u64) -> Host {
         shapes: [],
         place: .None,
         status: .Showing,
+        screens: bloodmoon.wire.ScreenList.empty(),
         pace: Pace { bits_per_second: rate * PACE_PERCENT / 100 },
         rate: rate_new(rate),
         held: false,
@@ -437,6 +446,7 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
         let_go(mut h)
         let said = h.status.said_to(h.guest.version)
         if said != .Showing { out_push(mut h.guest.control, .Status(said)) }
+        if h.guest.version >= 4 && !h.screens.screens.is_empty() { out_push(mut h.guest.control, .Screens(h.screens.clone())) }
     }
     h.events.push_back(.Joined { device: h.guest.device.clone(), resumed })
     // One that comes back has said its wishes before.
@@ -463,6 +473,8 @@ priv fn start(mut h: Host) {
         codec: h.guest.wish.codec,
         rate: h.guest.wish.rate,
         lines: h.guest.wish.lines,
+        screen: h.guest.screen,
+        asks: h.guest.asks,
     }))
 }
 
@@ -470,24 +482,64 @@ priv fn start(mut h: Host) {
 priv fn wish_turn(mut h: Host, now_us: u64) {
     if h.guest.state != .Here { return }
     let first = h.guest.start_by_us != 0
-    let .Some(w) = h.guest.wish_next else {
-        if first && now_us >= h.guest.start_by_us { start(mut h) }
-        return
+    if first {
+        if h.guest.wish_next is .None && now_us < h.guest.start_by_us { return }
+    } else {
+        if h.guest.wish_next is .None && h.guest.screen_next is .None { return }
+        if now_us < h.guest.wish_due_us { return }
     }
-    if !first && now_us < h.guest.wish_due_us { return }
-    let old = h.guest.wish
-    h.guest.wish = w
-    h.guest.wish_next = .None
     h.guest.wish_due_us = now_us + WISH_GAP_US
-    let changed = rate_most(mut h.rate, most_bits(h))
-    if first || w.codec != old.codec || w.rate != old.rate || w.lines != old.lines {
+    let again = first
+    if std.mem.replace(mut h.guest.screen_next, .None) is .Some(number) && other_screen(h, number) {
+        h.guest.screen = number
+        h.guest.asks = if h.guest.asks == std.u32.MAX { 1 } else { h.guest.asks + 1 }
+        again = true
+    }
+    let changed = false
+    let wish = std.mem.replace(mut h.guest.wish_next, .None)
+    if wish is .Some(w) {
+        let old = h.guest.wish
+        h.guest.wish = w
+        changed = rate_most(mut h.rate, most_bits(h))
+        if w.codec != old.codec || w.rate != old.rate || w.lines != old.lines { again = true }
+    }
+    if again {
         h.lowest = std.num.min(h.lowest, h.rate.now)
         h.pace.bits_per_second = h.rate.now * PACE_PERCENT / 100
         start(mut h)
         return
     }
     if changed { set_rate(mut h, h.rate.now) }
-    say_use(mut h)
+    if wish.is_some() { say_use(mut h) }
+}
+
+/// Whether the source has to do something for this screen. It has to as well when the viewer chose that one already but the picture shows another,
+/// because Windows asks something there.
+priv fn other_screen(h: Host, number: u16) -> bool {
+    if !h.screens.has(number) { return false }
+    let elsewhere = match h.guest.stream { .Some(c) => c.on != 0 && c.on != number, .None => false }
+    h.guest.screen != number || elsewhere
+}
+
+/// The screens that the source can show. They go to the viewer when they are new. What it held is let go of, because places on the desktop aren't
+/// what they were. False when the wire doesn't take the list.
+pub fn Host.screens(mut h: Host, list: bloodmoon.wire.ScreenList) -> bool {
+    if !list.is_right() { return false }
+    if list == h.screens { return true }
+    let first = h.screens.screens.is_empty()
+    h.screens = list.clone()
+    if h.guest.state == .Nobody { return true }
+    // The source goes to the main one by itself, and stays there when the other one comes back.
+    if !list.has(h.guest.screen) { h.guest.screen = 0 }
+    if h.guest.version >= 4 { out_push(mut h.guest.control, .Screens(list.clone())) }
+    if !first && h.guest.state == .Here { let_go(mut h) }
+    true
+}
+
+/// The screen that a place of the viewer is on, or `.None` when it is gone. One that doesn't say means the picture that it was sent.
+priv fn screen_of(h: Host, on: u16) -> Option<u16> {
+    if on == 0 { return .Some(h.guest.on) }
+    if h.screens.has(on) { .Some(on) } else { .None }
 }
 
 /// Tells the viewer what is really used, as soon as that is known.
@@ -564,8 +616,10 @@ priv fn from_guest(mut h: Host, p: bloodmoon.wire.Packet, now_us: u64) {
             if h.guest.motion == .Some(m) { return }
             h.guest.motion = .Some(m)
             h.guest.scrolled = (m.scroll_x, m.scroll_y)
+            let .Some(on) = screen_of(h, m.on) else { return }
             h.events.push_back(.Motion(bloodmoon.wire.Motion {
                 at: m.at,
+                on,
                 scroll_x: m.scroll_x - h.guest.scroll_base.0,
                 scroll_y: m.scroll_y - h.guest.scroll_base.1,
             }))
@@ -600,11 +654,12 @@ priv fn input(mut h: Host, b: bloodmoon.wire.InputBatch, number: u64) {
                 h.guest.caps = .Some(on)
                 h.events.push_back(.Input(.CapsLock(on)))
             }
-            .Button { .. } => {
+            .Button { button, down, at, on } => {
                 // A `Motion` from before the click may still be on its way.
                 h.guest.moved = std.num.max(h.guest.moved, number)
                 h.guest.motion = .None
-                h.events.push_back(.Input(b.items[i].clone()))
+                // When a screen goes, everything is let go of. So nothing is held that a release could be missing for.
+                if screen_of(h, on) is .Some(there) { h.events.push_back(.Input(.Button { button, down, at, on: there })) }
             }
             _ => h.events.push_back(.Input(b.items[i].clone()))
         }
@@ -621,7 +676,9 @@ priv fn guest_control(mut h: Host, b: bloodmoon.wire.ControlBatch, now_us: u64) 
             }
             .Bye(_) => { dismiss(mut h, .Closed, now_us); return }
             .Wish(w) => h.guest.wish_next = .Some(w)
-            .Stream(_) | .Status(_) | .Use(_) => ()
+            // Whether there is such a screen is looked up when it is carried out.
+            .Show(number) => h.guest.screen_next = .Some(number)
+            .Stream(_) | .Status(_) | .Use(_) | .Screens(_) => ()
         }
     }
     wish_turn(mut h, now_us)
@@ -631,6 +688,9 @@ priv fn guest_control(mut h: Host, b: bloodmoon.wire.ControlBatch, now_us: u64) 
 pub fn Host.stream(mut h: Host, config: bloodmoon.wire.StreamConfig) -> bool {
     if h.guest.state != .Here || h.guest.starting { return true }
     if !can_send(.Host, h.guest.version, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Stream(config)] })) { return false }
+    // A key or button that went down on one screen isn't held on another.
+    if h.guest.on != 0 && h.guest.on != config.on { let_go(mut h) }
+    h.guest.on = config.on
     out_push(mut h.guest.control, .Stream(config))
     h.guest.stream = .Some(config)
     say_use(mut h)
@@ -808,7 +868,7 @@ pub fn Host.wake_at(h: Host) -> u64 {
     at = std.num.min(at, out_wake(g.control))
     at = std.num.min(at, newest_wake(g.pointer))
     at = std.num.min(at, g.timing.due_us)
-    if g.start_by_us != 0 { at = std.num.min(at, if g.wish_next is .Some(_) { 0 } else { g.start_by_us }) } else if g.wish_next is .Some(_) { at = std.num.min(at, g.wish_due_us) }
+    if g.start_by_us != 0 { at = std.num.min(at, if g.wish_next is .Some(_) { 0 } else { g.start_by_us }) } else if g.wish_next.is_some() || g.screen_next.is_some() { at = std.num.min(at, g.wish_due_us) }
     if !g.followed { at = std.num.min(at, g.video_us + PROBE_US) }
     if pout_waits(h.picture) || sout_next(h.shapes) is .Some(_) { at = std.num.min(at, pace_wake(h.pace)) }
     at

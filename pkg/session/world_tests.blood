@@ -37,6 +37,9 @@ priv struct Seat {
     behind_us: u64 = 0,
     decoded: Vec<u32>,
     streams: Vec<u16>,
+    /// The screen of each stream.
+    views: Vec<u16>,
+    places: Vec<bloodmoon.wire.PointerPlace>,
     /// From the screen to the window, for each frame.
     delays: Vec<u64>,
     /// When the last frame came, and the longest time without one.
@@ -70,8 +73,14 @@ priv struct World {
     /// Every packet the host sent: when, and how long.
     sent: Vec<(u64, u64)>,
     /// Every viewer says that it knows this version at most, so the host treats it so, and the viewer meets a host that talks like an old one.
-    /// 1 is the release 0.1.0, 2 is 0.2.0, and 0 changes nothing.
+    /// 1 is the release 0.1.0, 2 is 0.2.0, 3 is 0.3.0, and 0 changes nothing.
     old: u8 = 0,
+    /// The host's screens. Empty as with a source that says nothing about them.
+    layout: bloodmoon.wire.ScreenList,
+    pick: bloodmoon.seams.ScreenPick,
+    /// Where Windows asks something.
+    question: Option<u16> = .None,
+    wanted: Option<bloodmoon.seams.Wanted> = .None,
     steps: u64,
 }
 
@@ -109,6 +118,8 @@ priv fn world(seed: u64) -> World {
         asked: 0,
         held: bloodmoon.keys.Held.new(),
         applied: [],
+        layout: bloodmoon.wire.ScreenList.empty(),
+        pick: bloodmoon.seams.ScreenPick.new(),
         motions: [],
         log: [],
         sent: [],
@@ -127,6 +138,8 @@ priv fn sit(mut w: World, device: str, shape: bloodmoon.sim.LinkShape, seed: u64
         down: bloodmoon.sim.Link.new(shape, seed * 13 + n + 1),
         decoded: [],
         streams: [],
+        views: [],
+        places: [],
         delays: [],
         uses: [],
         log: [],
@@ -173,6 +186,20 @@ priv fn give_frame(mut w: World) {
     }, at)
 }
 
+/// What a source does at each start, and by itself when it has to show another screen.
+priv fn capture(mut w: World, wanted: bloodmoon.seams.Wanted) {
+    w.screen.on = true
+    w.screen.config += 1
+    w.screen.base = 0
+    w.screen.due_us = w.now
+    if !w.layout.screens.is_empty() { assert w.host.screens(w.layout) }
+    let on = w.pick.choose(w.layout, wanted, w.question)
+    let screen = match w.layout.find(on) { .Some(s) => s.size, .None => big() }
+    assert w.host.stream(bloodmoon.wire.StreamConfig { size: screen.fit(wanted.lines, wanted.largest), screen, on, ..stream_of(w.screen.config) })
+    // A screen at rest still gives its first picture.
+    if w.screen.rests { give_frame(mut w) }
+}
+
 priv fn host_event(mut w: World, e: HostEvent) {
     match e {
         .Ask { caller } => {
@@ -186,14 +213,9 @@ priv fn host_event(mut w: World, e: HostEvent) {
         .Start(wanted) => {
             if w.seats.all({ s => s.viewer.settings.picture == bloodmoon.wire.PictureWish {} }) { assert wanted.bits_per_second == 40_000_000 }
             w.screen.bits = wanted.bits_per_second.to_u64()
-            w.screen.on = true
             w.screen.held = false
-            w.screen.config += 1
-            w.screen.base = 0
-            w.screen.due_us = w.now
-            assert w.host.stream(bloodmoon.wire.StreamConfig { size: big().fit(wanted.lines, wanted.largest), ..stream_of(w.screen.config) })
-            // A screen at rest still gives its first picture.
-            if w.screen.rests { give_frame(mut w) }
+            w.wanted = .Some(wanted)
+            capture(mut w, wanted)
         }
         .Stop => w.screen.on = false
         .BuildOn(n) => {
@@ -205,7 +227,8 @@ priv fn host_event(mut w: World, e: HostEvent) {
         .Hold(on) => w.screen.held = on
         .Bitrate(bits) => w.screen.bits = bits.to_u64()
         .Input(event) => {
-            assert w.held.note(event)
+            // After a change of screens the host has let go already.
+            assert w.held.note(event) || !w.layout.screens.is_empty()
             w.applied.push(event.clone())
         }
         .Motion(m) => {
@@ -224,7 +247,8 @@ priv fn host_event(mut w: World, e: HostEvent) {
 
 priv fn viewer_event(mut s: Seat, e: ViewerEvent, now: u64) {
     match e {
-        .Stream(c) => s.streams.push(c.config)
+        .Stream(c) => { s.streams.push(c.config); s.views.push(c.on) }
+        .Pointer(p) => { s.places.push(p); s.log.push(e.clone()) }
         .Picture(use) => s.uses.push(use)
         .Frame(f) => {
             let known = f.base == 0 || s.decoded.contains(f.base)

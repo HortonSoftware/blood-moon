@@ -9,6 +9,8 @@ pub struct PointerPlace {
     /// The hot spot, in pixels of the host's screen (`StreamConfig.screen`), however small the picture is. It can lie outside.
     pub x: i32,
     pub y: i32,
+    /// The screen that `x` and `y` are on, as in `StreamConfig.on`.
+    pub on: u16 = 0,
 }
 
 priv const FAR: i32 = 65_536
@@ -16,16 +18,17 @@ priv const FAR: i32 = 65_536
 priv fn PointerPlace.check(m: PointerPlace) fails { WireError } {
     need(m.x >= -FAR && m.x <= FAR && m.y >= -FAR && m.y <= FAR, .Size)?
 }
-priv fn take_pointer_place(mut r: std.bytes.Reader) -> PointerPlace fails { WireError } {
-    let m = PointerPlace { shape: take_u32(mut r)?, x: take_i32(mut r)?, y: take_i32(mut r)? }
+priv fn take_pointer_place(mut r: std.bytes.Reader, version: u8) -> PointerPlace fails { WireError } {
+    let m = PointerPlace { shape: take_u32(mut r)?, x: take_i32(mut r)?, y: take_i32(mut r)?, on: take_on(mut r, version)? }
     m.check()?
     m
 }
-priv fn put_pointer_place(m: PointerPlace, mut out: Vec<u8>) fails { WireError } {
+priv fn put_pointer_place(m: PointerPlace, mut out: Vec<u8>, version: u8) fails { WireError } {
     m.check()?
     out.push_u32_le(m.shape)
     out.push_u32_le(m.x.to_u32())
     out.push_u32_le(m.y.to_u32())
+    put_on(mut out, m.on, version)
 }
 
 /// How to draw a pointer image over the picture.

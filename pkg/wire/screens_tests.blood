@@ -1,0 +1,82 @@
+/// The screens on the wire: version 4 only, and older versions exactly as they were.
+namespace bloodmoon.wire
+
+/// The body of a packet with this message in `version`.
+priv fn body(from: Side, version: u8, move message: Message) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write(mut out, from, Packet { version, session: S, number: 3, message })?
+    assert out[2] == version
+    out[HEADER_LEN..].to_vec()
+}
+priv fn one(from: Side, version: u8, move c: Control) -> Vec<u8> fails { WireError } { body(from, version, .Control(ControlBatch { first: 1, items: [c] }))? }
+
+test "the bytes of screens and of the wish for one are fixed" {
+    let want: Vec<u8> = [
+        1, 0, 0, 0, 1, 7, 1, 2,
+        0x34, 0x12, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 112, 8, 0, 0, 1,
+        9, 0, 2, 0, 0xC8, 0xFB, 0xFF, 0xFF, 0x38, 0xFF, 0xFF, 0xFF, 0x38, 4, 0, 0, 0x80, 7, 0, 0, 0,
+    ]
+    assert one(.Host, 4, .Screens(screens()))? == want
+    assert screens().item_len() == want.len() - 5
+    let show: Vec<u8> = [1, 0, 0, 0, 1, 8, 9, 0]
+    assert one(.Viewer, 4, .Show(9))? == show
+}
+
+test "versions 1 to 3 hear and say nothing about screens, byte for byte as before" {
+    for version in 1..4u8 {
+        assert (try one(.Host, version, .Screens(screens()))) is .Err(_) && (try one(.Viewer, version, .Show(9))) is .Err(_)
+        // What names a screen in version 4 is the same without it.
+        assert one(.Host, version, .Stream(StreamConfig { on: 9, ..config() }))? == one(.Host, version, .Stream(config()))?
+        let place: Vec<u8> = [4, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 0xD0, 7, 0, 0]
+        assert body(.Host, version, .Pointer(PointerPlace { shape: 4, x: -3, y: 2000, on: 9 }))? == place
+        assert body(.Viewer, version, .Motion(Motion { at: Spot { x: 1, y: 2 }, scroll_x: -1, scroll_y: 3, on: 9 }))?.len() == 20
+        let click = body(.Viewer, version, .Input(InputBatch { first: 1, items: [.Button { button: .Left, down: true, at: Spot { x: 1, y: 2 }, on: 9 }] }))?
+        let plain = body(.Viewer, version, .Input(InputBatch { first: 1, items: [.Button { button: .Left, down: true, at: Spot { x: 1, y: 2 } }] }))?
+        assert click == plain
+        assert click.len() + 2 == body(.Viewer, 4, .Input(InputBatch { first: 1, items: [.Button { button: .Left, down: true, at: Spot { x: 1, y: 2 }, on: 9 }] }))?.len()
+        // The bytes of version 4 mean nothing in an older one.
+        for (from, c) in [(Side.Host, Control.Screens(screens())), (.Viewer, .Show(9))] {
+            let packet = bytes(from, S, .Control(ControlBatch { first: 1, items: [c.clone()] }))?
+            packet[2] = version
+            assert refusal(packet, from) == value(.Tag)
+        }
+    }
+}
+
+test "a list that makes no sense is refused, by the writer and by the reader" {
+    let good = screens().screens[1]
+    let many: Vec<ScreenInfo> = []
+    for i in 0..17u16 { many.push(ScreenInfo { number: i + 1, ..good }) }
+    let bad: Vec<ScreenList> = [
+        ScreenList.empty(),
+        ScreenList { screens: many.clone() },
+        ScreenList { screens: [ScreenInfo { number: 0, ..good }] },
+        ScreenList { screens: [good, good] },
+        ScreenList { screens: [ScreenInfo { is_main: true, ..good }, ScreenInfo { is_main: true, number: 3, ..good }] },
+        ScreenList { screens: [ScreenInfo { left: -65_537, ..good }] },
+        ScreenList { screens: [ScreenInfo { top: 65_537, ..good }] },
+        ScreenList { screens: [ScreenInfo { size: bloodmoon.picture.Size { width: 0, height: 9 }, ..good }] },
+    ]
+    for l in bad {
+        assert !l.is_right()
+        assert (try one(.Host, 4, .Screens(l.clone()))) is .Err(_)
+    }
+    let most = ScreenList { screens: many[..16].to_vec() }
+    assert most.is_right() && one(.Host, 4, .Screens(most.clone()))?.len() == 5 + most.item_len()
+    // By hand, past our own writer: the count, a number of 0, the same number twice, a flag, and a place far away.
+    let packet = bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Screens(screens())] }))?
+    let at = HEADER_LEN + 8
+    for change in [(at - 1, 0u8), (at - 1, 17), (at - 1, 3), (at + 21, 0), (at + 20, 2), (at + 28, 0x7F)] {
+        let b = packet.clone()
+        b[change.0] = change.1
+        assert refusal(b, .Host) is .Some(_)
+    }
+    let twice = packet.clone()
+    twice[at + 21] = 0x34
+    twice[at + 22] = 0x12
+    assert refusal(twice, .Host) == value(.Screen)
+    assert (try one(.Viewer, 4, .Show(0))) is .Err(_)
+    let show = bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Show(9)] }))?
+    show[HEADER_LEN + 6] = 0
+    assert refusal(show, .Viewer) == value(.Screen)
+}

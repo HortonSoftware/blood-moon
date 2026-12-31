@@ -177,7 +177,7 @@ priv fn told_in(version: u8) -> Vec<bloodmoon.wire.HostStatus> fails { bloodmoon
 }
 
 test "a viewer from before the lock screen is never told that it is there, because it would cover the picture" {
-    assert told_in(3)? == [.LockScreen, .Showing, .LockScreen, .Starting, .LockScreen, .Locked]
+    for version in [3u8, 4] { assert told_in(version)? == [.LockScreen, .Showing, .LockScreen, .Starting, .LockScreen, .Locked] }
     for version in 1..3u8 { assert told_in(version)? == [.Starting, .Showing, .Locked] }
 }
 

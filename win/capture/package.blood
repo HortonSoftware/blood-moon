@@ -10,6 +10,7 @@ Package {
             "LoadLibraryExA", "OpenInputDesktop", "QueryPerformanceCounter", "QueryPerformanceFrequency",
             "ReleaseSRWLockExclusive", "SetEvent", "SetThreadPriority", "SetWaitableTimer", "WaitForMultipleObjects", "WaitForSingleObject", "memcpy",
             "GetUserObjectInformationW", "SetThreadDesktop", "WTSQuerySessionInformationW", "WTSFreeMemory", "WTSQueryUserToken", "GetTokenInformation", "EqualSid",
+            "SetThreadDpiAwarenessContext", "EnumDisplayDevicesW", "GetForegroundWindow", "MonitorFromWindow", "GetMonitorInfoW",
         ]
         windows: Link { libs: ["user32", "wtsapi32", "advapi32"] }
     }

@@ -54,7 +54,7 @@ pub struct Guard { pub session: u32, unused: u32 = 0, pub person: u64 }
 
 /// One thread's view. That thread must own no window, or Windows refuses to move it.
 @derive(Copy)
-pub struct Eyes { guard: Guard, on: bool, desktop: u64 = 0, page: Page = .None, whose: Option<Whose> = .None, flag: i32 = -1, since_us: u64 = 0 }
+pub struct Eyes { guard: Guard, on: bool, desktop: u64 = 0, page: Page = .None, whose: Option<Whose> = .None, flag: i32 = -1, since_us: u64 = 0, sight: Sight = .Nothing }
 
 /// `guard` is the address of a `Guard`, or 0 for a program that is started by the person and sees what they see.
 pub fn Eyes.open(guard: u64) -> Eyes needs { std.Unsafe } {
@@ -92,6 +92,10 @@ priv fn page_of(desktop: u64) -> Page needs { Win, Look, std.Unsafe } {
 
 /// What may be shown and pressed now. In doubt nothing.
 pub fn Eyes.look(mut e: Eyes) -> Sight needs { Win, Look, std.Unsafe } {
+    e.sight = e.judge_now()
+    e.sight
+}
+priv fn Eyes.judge_now(mut e: Eyes) -> Sight needs { Win, Look, std.Unsafe } {
     if !e.on { return .Own }
     let at: u64 = 0
     let n: u32 = 0
@@ -111,6 +115,9 @@ pub fn Eyes.look(mut e: Eyes) -> Sight needs { Win, Look, std.Unsafe } {
     if flag != e.flag { e.flag = flag; e.since_us = now }
     judge(e.whose ?? .SomebodyElse, flag, e.page, std.u64.saturating_sub(now, e.since_us))
 }
+
+/// Whether Windows itself asks something now: the sign-in and the lock screen, and an administrator's question.
+pub fn Eyes.is_question(e: Eyes) -> bool { e.on && (e.page == .Winlogon || (e.sight == .LockScreen)) }
 
 priv fn whose(g: Guard) -> Option<Whose> needs { Win, Look, std.Unsafe } {
     let token: u64 = 0

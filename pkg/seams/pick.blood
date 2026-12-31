@@ -1,0 +1,29 @@
+/// Which screen a source shows: the one that the person chose, except while Windows asks something on another one.
+namespace bloodmoon.seams
+
+/// Remembers from one look to the next whether the person chose since the question came.
+@derive(Copy, Eq, Show) @repr(C)
+pub struct ScreenPick {
+    /// 1 while there is one.
+    priv asking: u32 = 0,
+    /// `Wanted.asks` when the question came.
+    priv asks: u32 = 0,
+}
+pub fn ScreenPick.new() -> ScreenPick { ScreenPick {} }
+
+/// The number of the screen to show, or 0 when there is none. `question` is the screen that has the lock screen, the sign-in or an administrator
+/// question on it now: `.None` when there is no such thing, and 0 when nobody knows where it is, which counts as the main screen.
+/// Whoever asks for a screen while the question is there gets that one until the question is over, so that nobody is kept from the others.
+pub fn ScreenPick.choose(mut p: ScreenPick, list: bloodmoon.wire.ScreenList, wanted: Wanted, question: Option<u16>) -> u16 {
+    let main = match list.main() { .Some(s) => s.number, .None => if list.screens.is_empty() { 0 } else { list.screens[0].number } }
+    let chosen = if list.has(wanted.screen) { wanted.screen } else { main }
+    let .Some(there) = question else {
+        p.asking = 0
+        return chosen
+    }
+    if p.asking == 0 {
+        p.asking = 1
+        p.asks = wanted.asks
+    }
+    if wanted.asks != p.asks { chosen } else if list.has(there) { there } else { main }
+}

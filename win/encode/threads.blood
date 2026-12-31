@@ -41,6 +41,7 @@ priv struct Round {
     height: u32,
     screen_width: u32,
     screen_height: u32,
+    on: u32,
     /// What the stream announces, and how many the screen shows.
     rate: u32,
     screen_rate: u32,
@@ -61,6 +62,7 @@ priv fn capture_thread(r: Room, at: u64) needs { Native, std.Unsafe } {
     let images = Images { known: [], next: r.with<u32>() { mut d => d.shape_last } + 1, current: 0, hot_x: 0, hot_y: 0, x: 0, y: 0, visible: false }
     let guard = r.with<u64>() { mut d => d.guard }
     let eyes = bloodmoon.win.capture.Eyes.open(guard)
+    let chooser = Chooser { all: [], looked_us: 0, checked_us: 0, asked_on: 0, moves: false }
     let failures: u32 = 0
     let lost_us = bloodmoon.win.capture.now_us()
     loop {
@@ -73,8 +75,15 @@ priv fn capture_thread(r: Room, at: u64) needs { Native, std.Unsafe } {
             continue
         }
         let before = r.with<u32>() { mut d => d.next_frame }
-        let fault = try { round(r, at, mut images, mut eyes)?; Option<bloodmoon.win.capture.Fault>.None } catch { f => .Some(f) }
+        chooser.moves = false
+        let fault = try { round(r, at, mut images, mut eyes, mut chooser)?; Option<bloodmoon.win.capture.Fault>.None } catch { f => .Some(f) }
         let .Some(f) = fault else { break }
+        // Nothing is wrong: it goes on with another screen, or with the same one in another size.
+        if chooser.moves {
+            let stopped = r.with<bool>() { mut d => d.stop != 0 }
+            if stopped { break }
+            continue
+        }
         let no_screen = f.is_no_screen()
         let status: bloodmoon.wire.HostStatus = if guard == 0 && no_screen && bloodmoon.win.capture.is_locked() { .Locked } else { .Starting }
         let made = r.with<u32>() { mut d => d.next_frame } != before
@@ -117,9 +126,14 @@ priv fn see(r: Room, mut eyes: bloodmoon.win.capture.Eyes) -> bool needs { Nativ
 }
 
 /// One round. It returns when told to stop, and fails when the screen or the encoder is gone.
-priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capture.Eyes) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
+priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capture.Eyes, mut chooser: Chooser) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     let content = r.with<Content>() { mut d => Content.from_desk(d) }
-    let desktop = if content is .Alone { .. } { bloodmoon.win.capture.Desktop.without_screen()? } else { bloodmoon.win.capture.Desktop.open()? }
+    let shown: Option<bloodmoon.win.capture.ScreenAt> = .None
+    if !(content is .Alone { .. }) {
+        shown = chooser.look(r, eyes)
+        if shown is .None { fail bloodmoon.win.capture.Fault { step: .Output, code: 0 } }
+    }
+    let desktop = match shown { .Some(s) => bloodmoon.win.capture.Desktop.open(s)?, .None => bloodmoon.win.capture.Desktop.without_screen()? }
     defer desktop.close()
     let (lines, largest, most_rate) = r.with<(u32, bloodmoon.picture.Size, u32)>() { mut d =>
         (d.lines, bloodmoon.picture.Size { width: d.max_width, height: d.max_height }, d.most_rate)
@@ -129,7 +143,7 @@ priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capt
     defer bloodmoon.win.capture.give_back(plan)
     let round = Round {
         room: at, device: desktop.encoder_device, width: desktop.picture.width, height: desktop.picture.height,
-        screen_width: desktop.size.width, screen_height: desktop.size.height, rate: desktop.rate.to_u32(), screen_rate: 0, slots: [bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT],
+        screen_width: desktop.size.width, screen_height: desktop.size.height, on: number_of(shown).to_u32(), rate: desktop.rate.to_u32(), screen_rate: 0, slots: [bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT],
     }
     r.with<()>() { mut d =>
         d.over = 0
@@ -137,6 +151,11 @@ priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capt
         d.used = [0, 0, 0, 0]
         d.wish(0)
         d.counts.opened += 1
+    }
+    let is_other = r.with<bool>() { mut d => d.show_on(number_of(shown)) }
+    if is_other {
+        images.visible = false
+        let _ = bloodmoon.win.capture.Win.set_event(r.ready)
     }
     if content is .Test { rate, .. } | .Alone { rate, .. } && rate != 0 { round.rate = rate.to_u32() }
     round.screen_rate = round.rate
@@ -157,7 +176,7 @@ priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capt
     let encoder = start_thread(Entries.encode(), plan)
     if encoder == 0 { fail bloodmoon.win.capture.Fault { step: .Thread, code: 0 } }
     defer end_encoder(r, encoder)
-    if content is .Test { rate, .. } | .Alone { rate, .. } { paint(r, desktop, painter, round, rate)? } else { watch(r, desktop, painter, round, mut images, mut eyes)? }
+    if content is .Test { rate, .. } | .Alone { rate, .. } { paint(r, desktop, painter, round, rate)? } else { watch(r, desktop, painter, round, mut images, mut eyes, mut chooser, shown)? }
     let (step, code) = r.with<(bloodmoon.win.capture.Step, i64)>() { mut d => (d.step, d.code) }
     let stopped = r.with<bool>() { mut d => d.stop != 0 }
     if !stopped { fail bloodmoon.win.capture.Fault { step, code } }
@@ -174,7 +193,8 @@ priv fn end_encoder(r: Room, thread: u64) needs { bloodmoon.win.capture.Win, std
 }
 
 /// Follows the screen until the round is over.
-priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<bloodmoon.win.capture.Painter>, round: Round, mut images: Images, mut eyes: bloodmoon.win.capture.Eyes)
+priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<bloodmoon.win.capture.Painter>, round: Round, mut images: Images, mut eyes: bloodmoon.win.capture.Eyes, mut chooser: Chooser,
+    shown: Option<bloodmoon.win.capture.ScreenAt>)
     needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     let any = true
     let brush = painter
@@ -189,6 +209,7 @@ priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<b
         let seen = desktop.next(into, 100, any)?
         // Asked after the picture was taken, so that nothing goes out that came up just before.
         if eyes.follow() || !see(r, mut eyes) { fail bloodmoon.win.capture.SCREEN_LOST }
+        if chooser.has_changed(r, eyes, shown) { fail bloodmoon.win.capture.SCREEN_LOST }
         if seen.picture is .Some(shown_us) {
             any = false
             if brush is .Some(p) {
@@ -346,7 +367,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
         d.state = 1
         d.tell_again()
         let _ = d.push(Out {
-            is_frame: 0, config: d.config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, rate: round.rate, frame: 0, base: 0,
+            is_frame: 0, config: d.config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, on: round.on, rate: round.rate, frame: 0, base: 0,
             shown_us: 0, data: 0, len: 0,
             step: FrameTimes { shown_us: 0, captured_us: 0, taken_us: 0, submitted_us: 0, encoded_us: 0, qp: 0, repeated: 0 },
         })
@@ -420,7 +441,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
         // At first it waits longer, so that it never gets in the way while the screen keeps moving.
         again_us = taken_us + (if repeated { gap_us } else { gap_us * 5 / 2 })
         let out = Out {
-            is_frame: 1, config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, rate: round.rate, frame,
+            is_frame: 1, config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, on: round.on, rate: round.rate, frame,
             base: if coded.complete { 0u32 } else { base }, shown_us: kept_shown_us, data: coded.data, len: coded.len,
             step: FrameTimes {
                 shown_us, captured_us, taken_us, submitted_us: coded.submitted_us, encoded_us: coded.encoded_us, qp: coded.qp,

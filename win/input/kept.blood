@@ -89,7 +89,7 @@ pub layer KeptInjector(at: u64): Injector needs { Injector, std.Unsafe } {
         taken
     }
     fn desk() -> Area { Injector.desk() }
-    fn screen() -> Area { Injector.screen() }
+    fn screen(on: u16) -> Option<Area> { Injector.screen(on) }
     fn is_swapped() -> bool { Injector.is_swapped() }
     fn caps_is_on() -> bool { Injector.caps_is_on() }
 }

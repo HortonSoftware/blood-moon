@@ -11,16 +11,21 @@ priv fn frame(n: u32, base: u32) -> bloodmoon.wire.Frame { bloodmoon.wire.Frame 
 priv fn shape(n: u32) -> bloodmoon.wire.PointerImage {
     bloodmoon.wire.PointerImage { shape: n, blend: .Invert, width: 2, height: 1, hot_x: 1, hot_y: 0, data: [1, 2, 3, 4, 5, 6, 7, 8] }
 }
+priv fn two() -> bloodmoon.wire.ScreenList {
+    let main = bloodmoon.wire.ScreenInfo { number: 8, label: 1, left: 0, top: 0, size: config(1).size, is_main: true }
+    bloodmoon.wire.ScreenList { screens: [main, bloodmoon.wire.ScreenInfo { number: 9, label: 2, left: -1024, is_main: false, ..main }], left_out: 1 }
+}
 priv fn all_to_screen() -> Vec<ToScreen> {
     [
-        .Start(ANY), .Start(bloodmoon.seams.Wanted { codec: .None, rate: 0, lines: 0, ..ANY }), .BuildOn(0), .BuildOn(77), .Bitrate(3_000_000), .Hold(true), .Hold(false), .Stop, .ReleaseAll,
+        .Start(bloodmoon.seams.Wanted { screen: 40_000, asks: 3_000_000_000, ..ANY }), .Start(ANY), .Start(bloodmoon.seams.Wanted { codec: .None, rate: 0, lines: 0, ..ANY }), .BuildOn(0), .BuildOn(77), .Bitrate(3_000_000), .Hold(true), .Hold(false), .Stop, .ReleaseAll,
         .Input(.Key { usage: 4, down: true }), .Input(.Text("a word")), .Input(.Button { button: .Left, down: false, at: bloodmoon.wire.Spot { x: 1, y: 65_535 } }), .Input(.ReleaseAll),
+        .Input(.Button { button: .Left, down: true, at: bloodmoon.wire.Spot { x: 1, y: 2 }, on: 9 }), .Motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 9, y: 8 }, scroll_x: 0, scroll_y: 0, on: 9 }),
         .Motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 9, y: 8 }, scroll_x: -120, scroll_y: 240 }),
     ]
 }
 priv fn all_to_net() -> Vec<ToNet> {
     [
-        .Started, .Event(.Stream(config(1))), .Event(.Status(.LockScreen)), .Event(.Status(.Showing)), .Event(.Frame(frame(7, 6))), .Event(.Frame(frame(1, 0))), .Event(.Shape(shape(3))),
+        .Started, .Event(.Screens(two())), .Event(.Stream(bloodmoon.wire.StreamConfig { on: 9, ..config(1) })), .Event(.Pointer(bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0, on: 9 })), .Event(.Stream(config(1))), .Event(.Status(.LockScreen)), .Event(.Status(.Showing)), .Event(.Frame(frame(7, 6))), .Event(.Frame(frame(1, 0))), .Event(.Shape(shape(3))),
         .Event(.Pointer(bloodmoon.wire.PointerPlace { shape: 3, x: -4, y: 700 })), .Failed(.NoCodec), .Failed(.NoEncoder), .Failed(.NoScreen), .Failed(.System { code: -2005270523 }),
     ]
 }
@@ -156,4 +161,19 @@ test "numbers that would run over are refused" {
     let _ = f.heard(.Frame(frame(std.u32.MAX, 1)))?
     let _ = f.arrived()
     assert (try f.heard(.Frame(frame(1, 0)))) is .Err(_)
+}
+
+test "a new Screen starts on the chosen screen, and on the main one when that is gone" {
+    let f = Far.new()
+    let _ = f.arrived()
+    let _ = f.tell(.Start(bloodmoon.seams.Wanted { screen: 9, asks: 4, ..ANY }))
+    f.started()
+    assert f.heard(.Screens(two()))? == .Some(.Screens(two()))
+    let _ = f.left()
+    assert f.arrived() == [ToScreen.Start(bloodmoon.seams.Wanted { screen: 9, asks: 4, ..ANY })]
+    f.started()
+    let one = bloodmoon.wire.ScreenList { screens: [two().screens[0]] }
+    assert f.heard(.Screens(one.clone()))? == .Some(.Screens(one.clone()))
+    let _ = f.left()
+    assert f.arrived() == [ToScreen.Start(bloodmoon.seams.Wanted { asks: 4, ..ANY })]
 }

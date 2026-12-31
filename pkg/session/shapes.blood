@@ -54,6 +54,8 @@ priv struct ShapesIn {
     number: u64 = 0,
     /// The image drawn last. It stands in for one that isn't here yet.
     drawn: u32 = 0,
+    /// The screen whose picture is shown, or 0 when the host doesn't say.
+    on: u16 = 0,
 }
 
 priv fn sin_new() -> ShapesIn { ShapesIn { open: [], known: [], place: .None } }
@@ -64,11 +66,25 @@ priv fn sin_open(mut s: ShapesIn, shape: u32, ask_us: u64) {
     s.open.push(ShapeOpen { image: move blank, known: false, have: [], left: 0, ask_us })
 }
 
-/// The place to draw the pointer at, with an image that the sink has.
+/// The place to draw the pointer at, with an image that the sink has. `.None` while it is on another screen than the one that is shown: a place
+/// can come before the first picture of its screen.
 priv fn sin_draw(mut s: ShapesIn) -> Option<bloodmoon.wire.PointerPlace> {
     let .Some(place) = s.place else { return .None }
+    if place.on != 0 && s.on != 0 && place.on != s.on { return .None }
     if place.shape == 0 || s.known.contains(place.shape) { s.drawn = place.shape }
-    .Some(bloodmoon.wire.PointerPlace { shape: s.drawn, x: place.x, y: place.y })
+    .Some(bloodmoon.wire.PointerPlace { shape: s.drawn, ..place })
+}
+
+/// From now on the picture shows the screen `on`. Gives what to do about the pointer: draw it there, or hide it.
+priv fn sin_show(mut s: ShapesIn, on: u16) -> Option<bloodmoon.wire.PointerPlace> {
+    if on == s.on { return .None }
+    let first = s.on == 0
+    s.on = on
+    let at = sin_draw(mut s)
+    if at.is_some() { return if first { .None } else { at } }
+    if first && s.place is .None { return .None }
+    s.drawn = 0
+    .Some(bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0, on })
 }
 
 /// The pointer moved. Gives the place to draw it at, or `.None` for a place that is old or nothing new.
