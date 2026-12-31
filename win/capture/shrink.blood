@@ -1,0 +1,101 @@
+/// The screen as a smaller picture, made on the card. One triangle and one shader.
+namespace bloodmoon.win.capture
+
+/// Direct3D compiles this for each pair of sizes. Every pixel is the mean of the part of the screen that it stands for. A sample
+/// between four pixels is their mean already, so half the size needs one sample.
+/// Without a sampler of ours Direct3D has one that smooths and stops at the edges, which is what this needs.
+priv const SHRINK: str = r#"
+Texture2D<float4> screen : register(t0);
+SamplerState smooth : register(s0);
+float4 corner(uint n : SV_VertexID) : SV_Position { return float4(float((n << 1) & 2) * 2 - 1, 1 - float(n & 2) * 2, 0, 1); }
+float4 pixel(float4 at : SV_Position) : SV_Target {
+    float3 sum = 0;
+    [unroll] for (int y = 0; y < TAPS; y++) [unroll] for (int x = 0; x < TAPS; x++)
+        sum += screen.SampleLevel(smooth, (at.xy - 0.5 + (float2(x, y) + 0.5) / TAPS) / SIZE, 0).rgb;
+    return float4(sum / (TAPS * TAPS), 1);
+}
+"#
+
+/// What it needs on the card. `stage` is the whole screen, before it is made smaller. All zero when nothing is made smaller.
+@derive(Copy)
+priv struct Shrink { stage: u64, view: u64, corner: u64, pixel: u64 }
+priv const NO_SHRINK: Shrink = Shrink { stage: 0, view: 0, corner: 0, pixel: 0 }
+
+/// How many samples side by side one pixel takes.
+priv fn taps(from: bloodmoon.picture.Size, to: bloodmoon.picture.Size) -> u32 {
+    let wide = (from.width + to.width * 2 - 1) / (to.width * 2)
+    let high = (from.height + to.height * 2 - 1) / (to.height * 2)
+    std.num.clamp(std.num.max(wide, high), 1, 8)
+}
+
+priv fn shrink_text(from: bloodmoon.picture.Size, to: bloodmoon.picture.Size) -> str {
+    "#define TAPS ${taps(from, to)}\n#define SIZE float2(${to.width}, ${to.height})\n${SHRINK}"
+}
+
+/// From now on the slots of this screen hold pictures of `size`. Call it once, before `Desktop.slot`.
+pub fn Desktop.make_smaller(mut d: Desktop, size: bloodmoon.picture.Size) needs { Win, Call, std.Unsafe } fails { Fault } {
+    if size == d.size { return }
+    let s = NO_SHRINK
+    errdefer close_shrink(s)
+    s.stage = make_texture(d.device, d.size, 0, 0, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE)?
+    s.view = make_view(d.device, s.stage, DEVICE_SHADER_VIEW)?
+    let text = shrink_text(d.size, size)
+    s.corner = make_shader(d.device, text, "corner", "vs_4_0", DEVICE_VERTEX_SHADER)?
+    s.pixel = make_shader(d.device, text, "pixel", "ps_4_0", DEVICE_PIXEL_SHADER)?
+    d.shrink = s
+    d.picture = size
+}
+priv fn close_shrink(s: Shrink) needs { Call, std.Unsafe } { for one in [s.view, s.stage, s.corner, s.pixel] { release(one) } }
+
+/// The whole of `texture`, for reading or for drawing into.
+priv fn make_view(device: u64, texture: u64, slot: u64) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+    let at = block(8)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    need(Call.c4(method(device, slot), device, texture, 0, at), .Texture)?
+    get64(at)
+}
+
+priv fn make_shader(device: u64, text: str, name: str, target: str, slot: u64) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+    let compile = address(c"d3dcompiler_47.dll", c"D3DCompile")?
+    let source = std.bytes.of_str(text)
+    // The two names, the address of the result, and the text.
+    let at = block(48 + source.len())
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    let _ = Win.copy_in(at, std.bytes.of_str(name), name.len())
+    let _ = Win.copy_in(at + 16, std.bytes.of_str(target), target.len())
+    let _ = Win.copy_in(at + 48, source, source.len())
+    let out = at + 32
+    need(Call.c11(compile, at + 48, source.len(), 0, 0, 0, at, at + 16, 0, 0, out, 0), .Shader)?
+    let blob = get64(out)
+    defer release(blob)
+    need(Call.c5(method(device, slot), device, Call.whole(method(blob, BLOB_POINTER), blob), Call.whole(method(blob, BLOB_SIZE), blob), 0, out), .Shader)?
+    get64(out)
+}
+
+/// Where the whole screen goes, before `finish`: right into the slot when nothing is made smaller.
+pub fn Desktop.canvas(d: Desktop, slot: Slot) -> u64 { if d.shrink.stage == 0 { slot.screen } else { d.shrink.stage } }
+
+/// Makes the slot's picture out of what lies on the canvas.
+pub fn Desktop.finish(d: Desktop, slot: Slot) needs { Call, std.Unsafe } {
+    if d.shrink.stage == 0 { return }
+    let c = d.context
+    let at = d.scratch
+    put64(at, slot.target)
+    let _ = Call.c4(method(c, CONTEXT_TARGETS), c, 1, at, 0)
+    // A viewport: left, top, width, height, nearest, farthest.
+    let numbers: [f32; 6] = [0.0, 0.0, d.picture.width.to_f32(), d.picture.height.to_f32(), 0.0, 1.0]
+    for i in 0..6u64 { put32(at + i * 4, std.f32.to_bits(numbers[i])) }
+    let _ = Call.c3(method(c, CONTEXT_VIEWPORTS), c, 1, at)
+    let _ = Call.c2(method(c, CONTEXT_TOPOLOGY), c, TRIANGLES.to_u64())
+    let _ = Call.c4(method(c, CONTEXT_VERTEX_SHADER), c, d.shrink.corner, 0, 0)
+    let _ = Call.c4(method(c, CONTEXT_PIXEL_SHADER), c, d.shrink.pixel, 0, 0)
+    put64(at, d.shrink.view)
+    let _ = Call.c4(method(c, CONTEXT_PIXEL_VIEWS), c, 0, 1, at)
+    let _ = Call.c3(method(c, CONTEXT_DRAW), c, 3, 0)
+    // The next picture is copied into the stage, and the encoder reads the slot, so neither stays set.
+    put64(at, 0)
+    let _ = Call.c4(method(c, CONTEXT_PIXEL_VIEWS), c, 0, 1, at)
+    let _ = Call.c4(method(c, CONTEXT_TARGETS), c, 1, at, 0)
+}

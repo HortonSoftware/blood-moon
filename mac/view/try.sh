@@ -12,6 +12,7 @@
 # The program on the PC starts for this and ends 5 seconds after the viewer, and its task is removed.
 # KEPT=NAME runs the programs kept by mac/view/measure.sh keep NAME, to compare two versions, and builds nothing.
 # LOSE=30 throws away all packets that come in 30 ms of each second, to try out repairs.
+# WISHES=high+medium+low changes the picture's settings during the run, each for an equal part of it. See mac/view/view.blood.
 # FIREWALL=1 adds a rule on the PC for the run. The PC is the one in local.env. Run scripts/build-share.sh in this checkout first.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -38,7 +39,7 @@ for _ in $(seq 100); do grep -qE '^ready|report|FAILED' "$log" && break; kill -0
 # Without our own host the viewer would reach another checkout's, and take its viewer's place.
 if ! grep -q '^ready' "$log"; then wait $host || true; echo "no host of ours, so no viewer was started:"; cat "$log"; exit 1; fi
 echo "viewer:"
-"$view" "$how" "$address" "$seconds" "$codec" ${LOSE:-} || echo "the viewer ended with $?"
+"$view" "$how" "$address" "$seconds" "$codec" "${LOSE:-0}" ${WISHES:-} || echo "the viewer ended with $?"
 wait $host || true
 echo "host:"
 cat "$log"

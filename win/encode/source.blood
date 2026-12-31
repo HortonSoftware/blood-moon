@@ -114,6 +114,9 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
         d.max_width = wanted.largest.width
         d.max_height = wanted.largest.height
         d.bits_per_second = usable_rate(wanted.bits_per_second)
+        d.codec = if wanted.codec is .Some(c) { codec_number(c) + 1 } else { 0u32 }
+        d.most_rate = wanted.rate.to_u32()
+        d.lines = wanted.lines.to_u32()
         d.content = kind
         d.test_rate = rate
         d.stop = 0
@@ -169,7 +172,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
                 config: o.config.to_u16(),
                 codec: codec_from(o.codec),
                 size: bloodmoon.picture.Size { width: o.width, height: o.height },
-                screen: bloodmoon.picture.Size { width: o.width, height: o.height },
+                screen: bloodmoon.picture.Size { width: o.screen_width, height: o.screen_height },
                 rate: o.rate.to_u16(),
                 color: STREAM_COLOR,
             }))

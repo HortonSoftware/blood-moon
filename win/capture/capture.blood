@@ -13,11 +13,16 @@ pub struct Desktop {
     priv device: u64,
     priv context: u64,
     pub size: bloodmoon.picture.Size,
+    /// The size of the pictures in the slots: `size`, unless `make_smaller` was called.
+    pub picture: bloodmoon.picture.Size,
     /// Pictures a second that the screen shows.
     pub rate: u16,
     priv duplication: u64,
     /// `DXGI_OUTDUPL_FRAME_INFO`, then room for two addresses and an identifier.
     priv info: u64,
+    priv shrink: Shrink,
+    /// Room for what one call of Direct3D reads.
+    priv scratch: u64,
 }
 
 /// The screen can't be captured now: it is locked, or Windows is changing it.
@@ -43,7 +48,10 @@ pub fn Desktop.without_screen() -> Desktop needs { Win, Call, std.Unsafe } fails
     errdefer release(context)
     let (encoder_device, unused) = open_device(adapter)?
     release(unused)
-    Desktop { encoder_device, device, context, size: bloodmoon.picture.Size { width: 3840, height: 2160 }, rate: 60, duplication: 0, info: 0 }
+    let scratch = block(64)
+    if scratch == 0 { fail Fault { step: .Memory, code: 0 } }
+    let size = bloodmoon.picture.Size { width: 3840, height: 2160 }
+    Desktop { encoder_device, device, context, size, picture: size, rate: 60, duplication: 0, info: 0, shrink: NO_SHRINK, scratch }
 }
 
 pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault } {
@@ -88,10 +96,11 @@ pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault }
     }
     let per = std.num.max(get32(scratch + DUPL_DESC_RATE_DEN), 1)
     let rate = std.num.clamp((get32(scratch + DUPL_DESC_RATE_NUM) + per / 2) / per, 1, 240).to_u16()
-    let info = block(FRAME_INFO_SIZE + 32)
+    // The second part is for `finish`.
+    let info = block(FRAME_INFO_SIZE + 32 + 64)
     if info == 0 { fail Fault { step: .Memory, code: 0 } }
     put_guid(info + FRAME_INFO_SIZE + 16, IID_TEXTURE2D)
-    Desktop { encoder_device, device, context, size, rate, duplication, info }
+    Desktop { encoder_device, device, context, size, picture: size, rate, duplication, info, shrink: NO_SHRINK, scratch: info + FRAME_INFO_SIZE + 32 }
 }
 
 /// A Direct3D device on `adapter`, and its context.
@@ -114,11 +123,12 @@ priv fn open_device(adapter: u64) -> (u64, u64) needs { Win, Call, std.Unsafe } 
 
 /// Gives everything back. Nothing of it may be used after.
 pub fn Desktop.close(d: Desktop) needs { Win, Call, std.Unsafe } {
+    close_shrink(d.shrink)
     release(d.duplication)
     release(d.context)
     release(d.device)
     release(d.encoder_device)
-    give_back(d.info)
+    give_back(if d.info != 0 { d.info } else { d.scratch })
 }
 
 /// One texture on the card as both devices see it, each with its side of the lock that keeps them apart. All zero is none.
@@ -129,13 +139,15 @@ pub struct Slot {
     priv encoder_lock: u64,
     priv screen: u64,
     priv screen_lock: u64,
+    /// The screen's side for drawing into, when the picture is made smaller.
+    priv target: u64,
 }
 
-pub const NO_SLOT: Slot = Slot { encoder: 0, encoder_lock: 0, screen: 0, screen_lock: 0 }
+pub const NO_SLOT: Slot = Slot { encoder: 0, encoder_lock: 0, screen: 0, screen_lock: 0, target: 0 }
 
 /// A slot for pictures of this screen. End it with `Slot.close`.
 pub fn Desktop.slot(d: Desktop) -> Slot needs { Win, Call, std.Unsafe } fails { Fault } {
-    let screen = make_texture(d.device, d.size, 0, MISC_KEYED_MUTEX)?
+    let screen = make_texture(d.device, d.picture, 0, MISC_KEYED_MUTEX, BIND_RENDER_TARGET)?
     errdefer release(screen)
     let resource = query(screen, IID_DXGI_RESOURCE)?
     defer release(resource)
@@ -150,9 +162,11 @@ pub fn Desktop.slot(d: Desktop) -> Slot needs { Win, Call, std.Unsafe } fails { 
     errdefer release(encoder)
     let screen_lock = query(screen, IID_KEYED_MUTEX)?
     errdefer release(screen_lock)
-    Slot { encoder, encoder_lock: query(encoder, IID_KEYED_MUTEX)?, screen, screen_lock }
+    let target = if d.shrink.stage == 0 { 0u64 } else { make_view(d.device, screen, DEVICE_TARGET_VIEW)? }
+    errdefer release(target)
+    Slot { encoder, encoder_lock: query(encoder, IID_KEYED_MUTEX)?, screen, screen_lock, target }
 }
-pub fn Slot.close(s: Slot) needs { Call, std.Unsafe } { for one in [s.encoder_lock, s.encoder, s.screen_lock, s.screen] { release(one) } }
+pub fn Slot.close(s: Slot) needs { Call, std.Unsafe } { for one in [s.target, s.encoder_lock, s.encoder, s.screen_lock, s.screen] { release(one) } }
 
 /// The encoder may read the texture from here on, after the card has finished writing it, until `unlock`.
 pub fn Slot.lock(s: Slot) needs { Call, std.Unsafe } fails { Fault } { lock_side(s.encoder_lock)? }
@@ -173,7 +187,7 @@ priv fn query(object: u64, id: Guid) -> u64 needs { Win, Call, std.Unsafe } fail
 }
 
 /// `data` is 0, or the address of its first pixels, with no gaps between rows.
-priv fn make_texture(device: u64, size: bloodmoon.picture.Size, data: u64, misc: u32) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+priv fn make_texture(device: u64, size: bloodmoon.picture.Size, data: u64, misc: u32, bind: u32) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
     let t = block(TEXTURE_DESC_SIZE + TEXTURE_DATA_SIZE + 16)
     if t == 0 { fail Fault { step: .Memory, code: 0 } }
     defer give_back(t)
@@ -186,7 +200,7 @@ priv fn make_texture(device: u64, size: bloodmoon.picture.Size, data: u64, misc:
     put32(t + TEXTURE_ARRAY, 1)
     put32(t + TEXTURE_FORMAT, FORMAT_BGRA8)
     put32(t + TEXTURE_SAMPLES, 1)
-    put32(t + TEXTURE_BIND, BIND_RENDER_TARGET)
+    put32(t + TEXTURE_BIND, bind)
     put32(t + TEXTURE_MISC, misc)
     put64(first + TEXTURE_DATA_FROM, data)
     put32(first + TEXTURE_DATA_PITCH, size.width * 4)
@@ -230,7 +244,8 @@ pub fn Desktop.next(d: Desktop, into: Slot, wait_ms: u32, any: bool) -> Seen nee
             let desktop = get64(got)
             defer release(desktop)
             lock_side(into.screen_lock)?
-            let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, into.screen, desktop)
+            let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, d.canvas(into), desktop)
+            d.finish(into)
             // This also sends the copy to the card at once.
             unlock_side(into.screen_lock)
             seen.picture = .Some(if present != 0 { counter_us(present) } else { now_us() })

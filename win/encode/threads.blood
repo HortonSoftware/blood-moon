@@ -36,10 +36,14 @@ priv fn join_thread(thread: u64) needs { bloodmoon.win.capture.Win } {
 priv struct Round {
     room: u64,
     device: u64,
+    /// The picture's size.
     width: u32,
     height: u32,
+    screen_width: u32,
+    screen_height: u32,
+    /// What the stream announces, and how many the screen shows.
     rate: u32,
-    unused: u32,
+    screen_rate: u32,
     slots: [bloodmoon.win.capture.Slot; 4],
 }
 
@@ -86,11 +90,15 @@ priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe }
     let content = r.with<Content>() { mut d => Content.from_desk(d) }
     let desktop = if content is .Alone { .. } { bloodmoon.win.capture.Desktop.without_screen()? } else { bloodmoon.win.capture.Desktop.open()? }
     defer desktop.close()
+    let (lines, largest, most_rate) = r.with<(u32, bloodmoon.picture.Size, u32)>() { mut d =>
+        (d.lines, bloodmoon.picture.Size { width: d.max_width, height: d.max_height }, d.most_rate)
+    }
+    desktop.make_smaller(desktop.size.fit(lines.to_u16(), largest))?
     let plan = memory(std.mem.size_of<Round>())?
     defer bloodmoon.win.capture.give_back(plan)
     let round = Round {
-        room: at, device: desktop.encoder_device, width: desktop.size.width, height: desktop.size.height, rate: desktop.rate.to_u32(),
-        unused: 0, slots: [bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT],
+        room: at, device: desktop.encoder_device, width: desktop.picture.width, height: desktop.picture.height,
+        screen_width: desktop.size.width, screen_height: desktop.size.height, rate: desktop.rate.to_u32(), screen_rate: 0, slots: [bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT],
     }
     r.with<()>() { mut d =>
         d.over = 0
@@ -100,6 +108,8 @@ priv fn round(r: Room, at: u64, mut images: Images) needs { Native, std.Unsafe }
         d.counts.opened += 1
     }
     if content is .Test { rate, .. } | .Alone { rate, .. } && rate != 0 { round.rate = rate.to_u32() }
+    round.screen_rate = round.rate
+    if most_rate != 0 { round.rate = std.num.min(round.rate, most_rate) }
     let write = std.ffi.MutPtr.from_raw<Round>(plan)
     write.write(round)
     defer release_all(plan)
@@ -286,11 +296,11 @@ priv fn encode_thread(round: Round) needs { Native, std.Unsafe } {
 
 priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
     let size = bloodmoon.picture.Size { width: round.width, height: round.height }
-    let (codecs, bits, most) = r.with<(u32, u32, (u32, u32))>() { mut d => (d.codecs, d.bits_per_second, (d.max_width, d.max_height)) }
+    let (codecs, bits, first, most) = r.with<(u32, u32, u32, (u32, u32))>() { mut d => (d.codecs, d.bits_per_second, d.codec, (d.max_width, d.max_height)) }
     if size.width > most.0 || size.height > most.1 { fail bloodmoon.win.capture.Fault { step: .TooLarge, code: 0 } }
     let waker = open_waker()
     defer close_waker(waker)
-    let e = open_best(round.device, size, round.rate.to_u16(), codecs, bits)?
+    let e = open_best(round.device, size, round.rate.to_u16(), codec_order(codecs, if first == 0 { .None } else { .Some(codec_from(first - 1)) }), bits)?
     defer e.close()
     let inputs: [Input; 4] = [NO_INPUT, NO_INPUT, NO_INPUT, NO_INPUT]
     defer unregister_all(e, inputs)
@@ -303,7 +313,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
         d.state = 1
         d.tell(.Showing)
         let _ = d.push(Out {
-            is_frame: 0, config: d.config, codec, width: size.width, height: size.height, rate: round.rate, frame: 0, base: 0,
+            is_frame: 0, config: d.config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, rate: round.rate, frame: 0, base: 0,
             shown_us: 0, data: 0, len: 0,
             step: FrameTimes { shown_us: 0, captured_us: 0, taken_us: 0, submitted_us: 0, encoded_us: 0, qp: 0, repeated: 0 },
         })
@@ -324,17 +334,19 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
     let rest_us: u64 = 0
     let gap_us = 1_000_000 / round.rate.to_u64()
     let base: u32 = 0
+    let pace = new_pace(round.rate, round.screen_rate)
     loop {
         let now = bloodmoon.win.capture.now_us()
         let has = kept.is_some()
-        let (job, wanted, good) = r.with<(Job, u32, u32)>() { mut d =>
-            let next = next_job(mut d, has, polish > 0 && now >= again_us)
-            (next, d.bits_per_second, d.good)
+        let (job, wanted, good, early) = r.with<(Job, u32, u32, bool)>() { mut d =>
+            let next = next_job(mut d, has, polish > 0 && now >= again_us, now >= pace.open_us())
+            (next, d.bits_per_second, d.good, d.waiting != 0 && now < pace.open_us())
         }
         if job == .End { break }
         if job == .Rest {
-            // Whatever comes first: work, the next repeat, or the next nudge.
+            // Whatever comes first: work, the time for a picture that is early, the next repeat, or the next nudge.
             let until_us = std.num.min(if polish > 0 && again_us > now { again_us } else { std.u64.MAX }, if now < rest_us { now + NUDGE_US } else { now + 100_000 })
+            if early { until_us = std.num.min(until_us, pace.open_us()) }
             bloodmoon.win.capture.set_timer(timer, until_us - now)
             if bloodmoon.win.capture.Win.wait_any(2, [r.work, timer], 0, 100) != 0 && now < rest_us { nudge(waker) }
             continue
@@ -350,6 +362,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
             .End | .Rest => break
         }
         if !repeated {
+            pace.took(taken_us)
             if kept is .Some(old) { r.with<()>() { mut d => d.used[old] = 0 } }
             let _ = bloodmoon.win.capture.Win.set_event(r.free)
             kept = .Some(texture)
@@ -374,7 +387,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
         // At first it waits longer, so that it never gets in the way while the screen keeps moving.
         again_us = taken_us + (if repeated { gap_us } else { gap_us * 5 / 2 })
         let out = Out {
-            is_frame: 1, config, codec, width: size.width, height: size.height, rate: round.rate, frame,
+            is_frame: 1, config, codec, width: size.width, height: size.height, screen_width: round.screen_width, screen_height: round.screen_height, rate: round.rate, frame,
             base: if coded.complete { 0u32 } else { base }, shown_us: kept_shown_us, data: coded.data, len: coded.len,
             step: FrameTimes {
                 shown_us, captured_us, taken_us, submitted_us: coded.submitted_us, encoded_us: coded.encoded_us, qp: coded.qp,
@@ -407,12 +420,19 @@ priv fn unregister_all(e: Encoder, inputs: [Input; 4]) needs { bloodmoon.win.cap
     for input in inputs { e.unregister(input) }
 }
 
-/// The best codec that both the viewer and this card know: full colour first, H.264 last.
-priv fn open_best(device: u64, size: bloodmoon.picture.Size, rate: u16, codecs: u32, bits: u32) -> Encoder
+/// The codecs that the viewer knows, in the order to try: `first`, then full colour, H.264 last.
+priv fn codec_order(codecs: u32, first: Option<bloodmoon.wire.Codec>) -> Vec<bloodmoon.wire.Codec> {
+    let known: Vec<bloodmoon.wire.Codec> = []
+    if first is .Some(c) { known.push(c) }
+    for c in [bloodmoon.wire.Codec.Hevc444, .Hevc420, .H264] { if first != .Some(c) { known.push(c) } }
+    known.retain({ c => codecs & (1u32 << codec_number(c).to_u8()) != 0 })
+    known
+}
+
+/// The first codec of `order` that this card can make.
+priv fn open_best(device: u64, size: bloodmoon.picture.Size, rate: u16, order: Vec<bloodmoon.wire.Codec>, bits: u32) -> Encoder
     needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
-    let order: [bloodmoon.wire.Codec; 3] = [.Hevc444, .Hevc420, .H264]
     for codec in order {
-        if codecs & (1u32 << codec_number(codec).to_u8()) == 0 { continue }
         let opened = try Encoder.open(device, size, rate, codec, bits)
         match move opened {
             .Ok(e) => return move e

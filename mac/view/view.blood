@@ -1,4 +1,4 @@
-/// view HOW ADDRESS SECONDS CODEC [LOSE]
+/// view HOW ADDRESS SECONDS CODEC [LOSE [WISHES]]
 ///
 /// Shows the screen of the computer at ADDRESS (IPv4) and prints numbers at the end. HOW:
 ///   window     in a window, which takes the focus. It only looks: no key, button or movement is sent. It ends after
@@ -10,6 +10,8 @@
 ///   offscreen  decodes and draws into memory, shows nothing, and sends a few test keys that this program makes up.
 ///   count      takes the frames without decoding them, for `share`'s `pattern`.
 /// CODEC is hevc420, hevc444 or h264. LOSE, for trying out repairs: throws away all that comes in the first so many milliseconds of each second.
+/// WISHES, for `offscreen` and `count`: settings of the picture, one after the other in equal parts of SECONDS, such as
+/// `high+medium+low` or `40/30/1440/hevc420` for megabits, pictures a second, lines and codec. The host is then told every codec.
 namespace bloodmoon.mac.view
 
 /// What the session's thread gets from the window's: only addresses, because Blood lets nothing else into a thread that the
@@ -26,23 +28,50 @@ pub extern service Threads {
 @derive(Copy)
 priv enum Bad { Usage, NoRandom, Sink(bloodmoon.seams.SinkError), Net(bloodmoon.seams.NetError), Thread }
 
-priv struct Order { how: str, host: std.sys.SocketAddr, seconds: u64, codec: bloodmoon.wire.Codec, lose: u64 }
+priv struct Order { how: str, host: std.sys.SocketAddr, seconds: u64, codec: bloodmoon.wire.Codec, lose: u64, wishes: Vec<bloodmoon.wire.PictureWish> }
 
 priv fn order() -> Order needs { std.sys.Env } fails { Bad } {
     let args = std.os.args()
-    if args.len() < 4 || args.len() > 5 { fail .Usage }
+    if args.len() < 4 || args.len() > 6 { fail .Usage }
     let ip = std.sys.Ipv4Addr.parse(args[1]) catch { _ => fail .Usage }
     let seconds = std.num.parse_u64(args[2]) catch { _ => fail .Usage }
-    let codec: bloodmoon.wire.Codec = match args[3] { "hevc420" => .Hevc420, "hevc444" => .Hevc444, "h264" => .H264, _ => fail .Usage }
-    let lose = if args.len() == 5 { std.num.parse_u64(args[4]) catch { _ => fail .Usage } } else { 0 }
-    Order { how: args[0].clone(), host: std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT), seconds: std.num.clamp(seconds, 1, 7200), codec, lose }
+    let .Some(codec) = codec_of(args[3]) else { fail .Usage }
+    let wishes: Vec<bloodmoon.wire.PictureWish> = []
+    if args.len() == 6 { for word in args[5].split("+") { let .Some(w) = wish_of(word) else { fail .Usage }; wishes.push(w) } }
+    let lose = if args.len() >= 5 { std.num.parse_u64(args[4]) catch { _ => fail .Usage } } else { 0 }
+    Order { how: args[0].clone(), host: std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT), seconds: std.num.clamp(seconds, 1, 7200), codec, lose, wishes }
+}
+
+priv fn codec_of(word: str) -> Option<bloodmoon.wire.Codec> { match word { "hevc420" => .Some(.Hevc420), "hevc444" => .Some(.Hevc444), "h264" => .Some(.H264), _ => .None } }
+
+priv fn wish_of(word: str) -> Option<bloodmoon.wire.PictureWish> {
+    let preset: Option<bloodmoon.choice.Preset> = match word { "low" => .Some(.Low), "medium" => .Some(.Medium), "high" => .Some(.High), _ => .None }
+    if preset is .Some(p) { return .Some(bloodmoon.choice.Choice { preset: p }.wish()) }
+    let parts = word.split("/")
+    if parts.len() != 4 { return .None }
+    let numbers: Vec<u64> = []
+    for i in 0..3u64 { numbers.push(std.num.parse_u64(parts[i]) catch { _ => return .None }) }
+    if numbers.any({ n => n > 5000 }) { return .None }
+    let custom = bloodmoon.choice.Custom { megabits: numbers[0].to_u32(), rate: numbers[1].to_u16(), lines: numbers[2].to_u16(), codec: codec_of(parts[3])? }
+    .Some(bloodmoon.choice.Choice { advanced: true, custom }.wish())
 }
 
 /// Prints the news as it comes, and says when it is time to stop.
-layer Printer(end_us: u64): bloodmoon.view.Watcher needs { std.sys.Stdio, bloodmoon.seams.PacketClock } {
+/// It makes the wishes in turn, each for `part_us`.
+layer Printer(end_us: u64, part_us: u64, move wishes: Vec<bloodmoon.wire.PictureWish>): bloodmoon.view.Watcher needs { std.sys.Stdio, bloodmoon.seams.PacketClock } {
+    let said: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     fn should_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us }
-    fn hear(news: bloodmoon.view.News) { std.sys.Stdio.eprintln("  ${news}") }
+    fn hear(news: bloodmoon.view.News) { std.sys.Stdio.eprintln("  ${left(end_us)} ${news}") }
+    fn wish() -> Option<bloodmoon.wire.PictureWish> {
+        let begins = end_us - part_us * wishes.len()
+        let n = std.num.min(std.u64.saturating_sub(bloodmoon.seams.PacketClock.now_us(), begins) / std.num.max(part_us, 1) + 1, wishes.len())
+        if std.sync.Shared.with_mutex<u64, u64>(said, { mut s => std.mem.replace(mut s, n) }) == n { return .None }
+        std.sys.Stdio.eprintln("  ${left(end_us)} wish ${wishes[n - 1]}")
+        .Some(wishes[n - 1])
+    }
 }
+/// Milliseconds until the end, to see how long something took.
+priv fn left(end_us: u64) -> str needs { bloodmoon.seams.PacketClock } { "-${std.u64.saturating_sub(end_us, bloodmoon.seams.PacketClock.now_us()) / 1000} ms" }
 
 /// Tells the window's thread too when the connection comes or goes.
 layer WindowPrinter(news_box: u64): bloodmoon.view.Watcher needs { std.sys.Stdio } {
@@ -109,7 +138,8 @@ priv fn run(o: Order, only_look: bool, nap_us: u64) needs {
     bloodmoon.view.Watcher
 } fails { Bad } {
     let settings = bloodmoon.session.ViewerSettings {
-        codecs: bloodmoon.wire.CodecSet.new().with(o.codec), largest: bloodmoon.picture.Size { width: 7680, height: 4320 }, view_only: only_look,
+        codecs: if o.wishes.is_empty() { bloodmoon.wire.CodecSet.new().with(o.codec) } else { bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444) }
+        largest: bloodmoon.picture.Size { width: 7680, height: 4320 }, view_only: only_look,
     }
     // Without it a busy Mac lets packets wait here for up to half a second. A round is short, because the sink has its own thread.
     if !bloodmoon.mac.threads.promise_time(4000, 1500) { std.sys.Stdio.eprintln("  macOS promised no time to the network's thread") }
@@ -130,7 +160,7 @@ priv fn with_sink(o: Order, only_look: bool) needs {
 
 priv fn explain(e: Bad) -> str {
     match e {
-        .Usage => "usage: view window|control|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264 [LOSE]"
+        .Usage => "usage: view window|control|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264 [LOSE [WISHES]]"
         .NoRandom => "view: no random numbers"
         .Sink(why) => "view: $why"
         .Net(why) => "view: $why"
@@ -151,10 +181,10 @@ pub fn main() -> u8 {
                 "hidden" => window(o, .Hidden)?
                 "offscreen" => provide {
                     bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalThread(.Texture { width: 3456, height: 2168 }), TestActs(now + 3_000_000)
-                    Printer(now + o.seconds * 1_000_000)
+                    Printer(now + o.seconds * 1_000_000, o.seconds * 1_000_000 / std.num.max(o.wishes.len(), 1), o.wishes.clone())
                 } { with_sink(o, false)? }
                 "count" => provide {
-                    bloodmoon.mac.net.MacNet(o.host), bloodmoon.sim.SimSink, TestActs(now + 3_000_000), Printer(now + o.seconds * 1_000_000)
+                    bloodmoon.mac.net.MacNet(o.host), bloodmoon.sim.SimSink, TestActs(now + 3_000_000), Printer(now + o.seconds * 1_000_000, o.seconds * 1_000_000 / std.num.max(o.wishes.len(), 1), o.wishes.clone())
                 } { run(o, false, 1000)? }
                 _ => fail Bad.Usage
             }

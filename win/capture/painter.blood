@@ -30,7 +30,7 @@ pub fn Painter.open(d: Desktop, what: TestPicture) -> Painter needs { Win, Call,
     if at == 0 || area == 0 { fail Fault { step: .Memory, code: 0 } }
     defer give_back(at)
     let _ = Win.copy_in(at, pixels, pixels.len())
-    Painter { what, size: d.size, sheet: make_texture(d.device, d.size, at, 0)?, area, turn: 0 }
+    Painter { what, size: d.size, sheet: make_texture(d.device, d.size, at, 0, BIND_RENDER_TARGET)?, area, turn: 0 }
 }
 
 pub fn Painter.close(p: Painter) needs { Win, Call, std.Unsafe } {
@@ -42,7 +42,7 @@ pub fn Painter.close(p: Painter) needs { Win, Call, std.Unsafe } {
 pub fn Painter.draw(mut p: Painter, d: Desktop, slot: Slot) needs { Call, std.Unsafe } fails { Fault } {
     lock_side(slot.screen_lock)?
     defer unlock_side(slot.screen_lock)
-    let into = slot.screen
+    let into = d.canvas(slot)
     let w = p.size.width
     let h = p.size.height
     p.turn += 1
@@ -69,6 +69,7 @@ pub fn Painter.draw(mut p: Painter, d: Desktop, slot: Slot) needs { Call, std.Un
             }
         }
     }
+    d.finish(slot)
 }
 
 /// Copies `w` by `h` pixels of the sheet.
