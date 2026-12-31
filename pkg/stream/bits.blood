@@ -1,6 +1,6 @@
 /// Reads HEVC (ITU-T H.265) for a hardware decoder: what the headers say, where the slices are and which pictures a frame
 /// builds on. Plain Blood, no system calls. Every value from the stream is checked before use.
-namespace remote.stream
+namespace bloodmoon.stream
 
 /// Why a frame can't be decoded.
 @derive(Copy, Eq, Show)

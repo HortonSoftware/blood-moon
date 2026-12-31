@@ -1,5 +1,5 @@
 /// The host's pointer. It isn't in the picture: the viewer draws it.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// Where the host's pointer is. The packet with the highest number wins.
 @derive(Copy, Eq, Show)

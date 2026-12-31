@@ -1,6 +1,6 @@
 /// One direction of a network with delay, uneven delay, loss, copies and a narrowest place. The same seed gives the same
 /// network.
-namespace remote.sim
+namespace bloodmoon.sim
 
 @derive(Copy, Eq, Show)
 pub struct LinkShape {

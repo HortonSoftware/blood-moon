@@ -1,5 +1,5 @@
 /// The messages between supervisor and worker, and starting again.
-namespace remote.who
+namespace bloodmoon.who
 
 test "questions and answers come back as they were" {
     for text in ["100.64.0.2", "0.0.0.0", "255.255.255.255", "fd7a:115c:a1e0::2", "::"] {
@@ -7,7 +7,7 @@ test "questions and answers come back as they were" {
         assert question(ip).len() == QUESTION_LEN
         assert read_question(question(ip))? == ip
     }
-    let all: Vec<remote.seams.Admission> = [
+    let all: Vec<bloodmoon.seams.Admission> = [
         .Allowed { device: "nLaptopCNTRL" },
         .Allowed { device: "a".repeat(64) },
         .Refused(.ThisComputer), .Refused(.OtherUser), .Refused(.NotPersonal), .Refused(.Blocked), .Refused(.Unknown),
@@ -47,12 +47,12 @@ test "the worker's door asks, and stays shut after a fault" {
     let ip = std.sys.IpAddr.parse("100.64.0.2")?
     provide { std.sys.Stdio.Capture, SupervisorDoor } {
         std.sys.Stdio.Capture.feed(answer(.Allowed { device: "nLaptopCNTRL" }))
-        assert remote.seams.Door.admit(ip) == .Allowed { device: "nLaptopCNTRL" }
+        assert bloodmoon.seams.Door.admit(ip) == .Allowed { device: "nLaptopCNTRL" }
         assert std.sys.Stdio.Capture.stdout_bytes() == question(ip)
         // The supervisor is gone.
-        assert remote.seams.Door.admit(ip) == .Refused(.Unknown)
+        assert bloodmoon.seams.Door.admit(ip) == .Refused(.Unknown)
         std.sys.Stdio.Capture.feed(answer(.Allowed { device: "nLaptopCNTRL" }))
-        assert remote.seams.Door.admit(ip) == .Refused(.Unknown)
+        assert bloodmoon.seams.Door.admit(ip) == .Refused(.Unknown)
     }
 }
 
@@ -65,8 +65,8 @@ test "waits double up to a limit and start over after a healthy run" {
     assert r.wait_ms(0) == 500
 }
 
-priv layer OnlyLaptop: remote.seams.Door {
-    fn admit(caller: std.sys.IpAddr) -> remote.seams.Admission {
+priv layer OnlyLaptop: bloodmoon.seams.Door {
+    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
         if caller.text() == "100.64.0.2" { .Allowed { device: "nLaptopCNTRL" } } else { .Refused(.Unknown) }
     }
 }

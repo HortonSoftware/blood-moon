@@ -6,17 +6,17 @@ Date: December 30, 2026. Mac with an M5 Max, Blood 0.0.28. Everything is Blood.
 clock and network. The key tables and the Command shortcuts work in tests. **Nothing here has used a real socket, encoder,
 decoder, keyboard or a computer that really slept.**
 
-`remote.session` is two state machines, `Viewer` and `Host`. They do no I/O and read no clock: the program hands in packets,
+`bloodmoon.session` is two state machines, `Viewer` and `Host`. They do no I/O and read no clock: the program hands in packets,
 frames, keys and the time, and takes out packets, events and the time to call again. The head of `session.blood` shows how.
 
 ## Commands
 
     . scripts/env.sh
     scripts/check.sh                                                 # check, lint, all tests
-    blood test remote.session remote.keys                            # this track
-    blood test remote.session --release --seeds 3000:700             # the 16 tests with chance in them, about 100 s
-    blood test remote.keys --seeds 0:200
-    blood test remote.session -k measured --show-output              # the table below
+    blood test bloodmoon.session bloodmoon.keys                            # this track
+    blood test bloodmoon.session --release --seeds 3000:700             # the 16 tests with chance in them, about 100 s
+    blood test bloodmoon.keys --seeds 0:200
+    blood test bloodmoon.session -k measured --show-output              # the table below
     scripts/to-windows.sh 'scripts\check.cmd'                        # the same check on the AI PC
 
 ## Numbers
@@ -54,17 +54,17 @@ What the tests hold to, over the seeds they ran with:
 
 ## What the tests cover
 
-`remote.session` has 34 tests, 16 of them with random seeds. Besides the above: takeover, and the first device being told;
+`bloodmoon.session` has 34 tests, 16 of them with random seeds. Besides the above: takeover, and the first device being told;
 a sleeping device that was taken over doesn't throw out the new one when it wakes, also after the host restarted; a new
 address; view only surviving a reconnect; pointer place, pointer images and scroll totals; old copies of a `Hello`; input
 that was stuck in the network for seconds types nothing; damaged and random packets stop nothing; and one test through
 `SimSource` and `SimSink`, the interfaces that the real ones have.
 
-`remote.keys` has 18: every Mac key has its own usage and Windows knows it; the number pad goes to Windows as
+`bloodmoon.keys` has 18: every Mac key has its own usage and Windows knows it; the number pad goes to Windows as
 `VK_NUMPAD0` to `VK_NUMPAD9` or as End, Down and so on, by meaning and never by place, so Num Lock on the host plays no
 part; Command with C, V, X, A, Z, F or S is Ctrl; no order of random typing leaves a key held.
 
-- The last run of 700 seeds (3000 to 3699) passed 16 of 16. `remote.keys` passed with seeds 0 to 199.
+- The last run of 700 seeds (3000 to 3699) passed 16 of 16. `bloodmoon.keys` passed with seeds 0 to 199.
 - **Broken on purpose.** 19 faults were put in one at a time, such as no `ReleaseAll` on silence, no pacing, or accepting
   any address. At first three went unnoticed. Two tests were added and one was sharpened, and now all 19 are caught.
 - **Key codes.** A script compared the Mac table with Apple's `Events.h`: 116 of 120 codes are mapped, and Fn and the three

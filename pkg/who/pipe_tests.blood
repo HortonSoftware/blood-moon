@@ -1,5 +1,5 @@
 /// The real pipe client on Windows, against no pipe at all and against a pretend Tailscale. The real one is not asked.
-namespace remote.who
+namespace bloodmoon.who
 
 /// The other end of a pipe.
 priv shareable extern service WinServer {
@@ -29,7 +29,7 @@ priv fn serve_once(pipe: u64, reply: [u8], step: u64, pause_ms: u32, hold_ms: u3
 /// Asks a pretend service, and tells how long that took.
 priv fn against(name: str, reply: [u8], step: u64, pause_ms: u32, hold_ms: u32) -> (Result<Vec<u8>, NoAnswer>, u64)
     needs { Win, WinServer, std.tasks.Tasks } {
-    let full = "\\\\.\\pipe\\remote-who-test-${std.os.current_pid()}-${name}"
+    let full = "\\\\.\\pipe\\bloodmoon-who-test-${std.os.current_pid()}-${name}"
     let pipe = provide { std.mem.Arena } {
         let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(full)
         // Both ways, first of its name, bytes, this computer only.
@@ -50,11 +50,11 @@ priv fn against(name: str, reply: [u8], step: u64, pause_ms: u32, hold_ms: u32) 
 test "no pipe means no answer, at once" {
     provide { Win } {
         let began = Win.ticks()
-        assert (try ask_pipe("\\\\.\\pipe\\remote-who-test-nobody", "/x")) == .Err(.Missing)
+        assert (try ask_pipe("\\\\.\\pipe\\bloodmoon-who-test-nobody", "/x")) == .Err(.Missing)
         assert Win.ticks() - began < 200
     }
-    provide { Win, PipeApi("\\\\.\\pipe\\remote-who-test-nobody"), TailscaleDoor([]) } {
-        assert remote.seams.Door.admit(std.sys.IpAddr.parse("100.64.0.2")?) == .Refused(.Unknown)
+    provide { Win, PipeApi("\\\\.\\pipe\\bloodmoon-who-test-nobody"), TailscaleDoor([]) } {
+        assert bloodmoon.seams.Door.admit(std.sys.IpAddr.parse("100.64.0.2")?) == .Refused(.Unknown)
     }
 }
 

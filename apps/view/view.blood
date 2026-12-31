@@ -1,6 +1,6 @@
 /// The viewer's parts put together: the loop between the network, the session, the window and the hands. One thread runs all
 /// of it.
-namespace remote.view
+namespace bloodmoon.view
 
 /// The program around the loop.
 pub service Watcher {
@@ -14,11 +14,11 @@ pub service Watcher {
 pub enum News {
     Connected { resumed: bool },
     Lost,
-    Refused(remote.wire.RefusedWhy),
-    Ended(remote.wire.ByeWhy),
-    Stream(remote.wire.StreamConfig),
-    Status(remote.wire.HostStatus),
-    SinkFailed(remote.seams.SinkError),
+    Refused(bloodmoon.wire.RefusedWhy),
+    Ended(bloodmoon.wire.ByeWhy),
+    Stream(bloodmoon.wire.StreamConfig),
+    Status(bloodmoon.wire.HostStatus),
+    SinkFailed(bloodmoon.seams.SinkError),
 }
 
 /// Where one frame's time went. All in microseconds.
@@ -35,24 +35,24 @@ pub struct Record {
     pub skipped: u64,
     pub broken: u64,
     /// By the host's clock alone.
-    pub encode: remote.meter.Samples,
+    pub encode: bloodmoon.meter.Samples,
     /// From encoded there to whole here, by comparing the clocks: see `Viewer.local_time`.
-    pub way: remote.meter.Samples,
+    pub way: bloodmoon.meter.Samples,
     /// By our own clock alone: decoding, then drawing.
-    pub decode: remote.meter.Samples,
-    pub draw: remote.meter.Samples,
+    pub decode: bloodmoon.meter.Samples,
+    pub draw: bloodmoon.meter.Samples,
     /// From shown there to drawn here, by comparing the clocks.
-    pub total: remote.meter.Samples,
+    pub total: bloodmoon.meter.Samples,
     /// Between two pictures that were drawn.
-    pub between: remote.meter.Samples,
+    pub between: bloodmoon.meter.Samples,
     /// Round trips, asked about four times a second.
-    pub round_trip: remote.meter.Samples,
+    pub round_trip: bloodmoon.meter.Samples,
     /// How wrong the comparison of the clocks can be at most, either way.
-    pub doubt: remote.meter.Samples,
-    pub sizes: remote.meter.Samples,
+    pub doubt: bloodmoon.meter.Samples,
+    pub sizes: bloodmoon.meter.Samples,
     /// How long one round of the loop took. Longer than `nap_us` means that decoding took long or that this computer didn't let
     /// the thread run: packets then wait here, not in the network.
-    pub rounds: remote.meter.Samples,
+    pub rounds: bloodmoon.meter.Samples,
     /// Pictures drawn in each whole second since the first.
     pub seconds: Vec<u32>,
     /// Acts of the person that went to the host, and those that didn't because there was no session or it only looks.
@@ -60,13 +60,13 @@ pub struct Record {
     pub acts_dropped: u64,
     /// From the first `Hello` to the first picture.
     pub start_us: u64,
-    pub numbers: remote.session.ViewerNumbers,
+    pub numbers: bloodmoon.session.ViewerNumbers,
     priv trips: std.VecDeque<Trip>,
     priv first_us: u64,
     priv last_us: u64,
 }
 
-priv fn record_new(numbers: remote.session.ViewerNumbers) -> Record {
+priv fn record_new(numbers: bloodmoon.session.ViewerNumbers) -> Record {
     Record {
         frames: 0, complete: 0, bytes: 0, shown: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
         between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
@@ -74,28 +74,28 @@ priv fn record_new(numbers: remote.session.ViewerNumbers) -> Record {
     }
 }
 
-priv fn none() -> remote.meter.Samples { remote.meter.Samples.new() }
+priv fn none() -> bloodmoon.meter.Samples { bloodmoon.meter.Samples.new() }
 
 priv const AT_ONCE: u64 = 64
 
 /// Watches `host` until it is over. `nap_us` is the longest wait: it is how late a key or a finished drawing may be noticed.
-pub fn watch(settings: remote.session.ViewerSettings, host: std.sys.SocketAddr, seed: u64, nap_us: u64) -> Record
+pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAddr, seed: u64, nap_us: u64) -> Record
     needs {
-        remote.seams.PacketClock, remote.seams.PacketNet, remote.seams.ViewerSink, remote.seams.ViewerInput, Watcher
-    } fails { remote.seams.NetError } {
-    let began = remote.seams.PacketClock.now_us()
-    let v = remote.session.Viewer.new(settings, seed, began)
+        bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput, Watcher
+    } fails { bloodmoon.seams.NetError } {
+    let began = bloodmoon.seams.PacketClock.now_us()
+    let v = bloodmoon.session.Viewer.new(settings, seed, began)
     let r = record_new(v.numbers())
     let packet: Vec<u8> = []
     let rtt: u64 = 0
     let ping_us = began
     let round_us: u64 = 0
     while v.stage() != .Ended {
-        let now = remote.seams.PacketClock.now_us()
+        let now = bloodmoon.seams.PacketClock.now_us()
         if round_us != 0 { r.rounds.gap(now, round_us) }
         round_us = now
         if Watcher.should_stop() { v.close(now) }
-        while remote.seams.ViewerInput.poll() is .Some(act) {
+        while bloodmoon.seams.ViewerInput.poll() is .Some(act) {
             let taken = match move act {
                 .Event(e) => v.input(e, now)
                 .Motion(m) => v.motion(m, now)
@@ -111,31 +111,31 @@ pub fn watch(settings: remote.session.ViewerSettings, host: std.sys.SocketAddr, 
                 .Refused(why) => Watcher.hear(.Refused(why))
                 .Ended(why) => Watcher.hear(.Ended(why))
                 .Status(s) => {
-                    remote.seams.ViewerSink.status(s)
+                    bloodmoon.seams.ViewerSink.status(s)
                     Watcher.hear(.Status(s))
                 }
                 .Stream(c) => {
                     Watcher.hear(.Stream(c))
-                    let opened: Result<(), remote.seams.SinkError> = try remote.seams.ViewerSink.open(c)
+                    let opened: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.open(c)
                     if opened is .Err(e) { Watcher.hear(.SinkFailed(e)) }
                 }
                 .Frame(f) => frame(mut v, mut r, move f)
-                .Pointer(place) => remote.seams.ViewerSink.pointer(place)
-                .Shape(image) => remote.seams.ViewerSink.shape(move image)
+                .Pointer(place) => bloodmoon.seams.ViewerSink.pointer(place)
+                .Shape(image) => bloodmoon.seams.ViewerSink.shape(move image)
             }
         }
 
         loop {
-            let at = remote.seams.PacketClock.now_us()
+            let at = bloodmoon.seams.PacketClock.now_us()
             if !v.next_packet(at, mut packet) { break }
-            let sent: Result<(), remote.seams.NetError> = try remote.seams.PacketNet.send(host, packet)
+            let sent: Result<(), bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.send(host, packet)
             // One that doesn't go out counts as lost. The session tries again by itself.
             if sent is .Err(.Closed) { fail .Closed }
         }
 
-        let after = remote.seams.PacketClock.now_us()
+        let after = bloodmoon.seams.PacketClock.now_us()
         if after >= ping_us {
-            ping_us = after + remote.session.PING_US
+            ping_us = after + bloodmoon.session.PING_US
             let measured = v.numbers().rtt_us
             if measured != 0 && measured != rtt { r.round_trip.add(measured) }
             rtt = measured
@@ -143,9 +143,9 @@ pub fn watch(settings: remote.session.ViewerSettings, host: std.sys.SocketAddr, 
         }
         let wait = std.u64.saturating_sub(std.num.min(v.wake_at(), after + nap_us), after)
         for i in 0..AT_ONCE {
-            let got: Result<Option<std.sys.SocketAddr>, remote.seams.NetError> = try remote.seams.PacketNet.receive(mut packet, if i == 0 { wait } else { 0 })
+            let got: Result<Option<std.sys.SocketAddr>, bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.receive(mut packet, if i == 0 { wait } else { 0 })
             match got {
-                .Ok(.Some(_)) => v.receive(packet, remote.seams.PacketClock.now_us())
+                .Ok(.Some(_)) => v.receive(packet, bloodmoon.seams.PacketClock.now_us())
                 .Ok(.None) | .Err(.NotNow) | .Err(.AddressGone) => break
                 .Err(.Closed) => fail .Closed
             }
@@ -156,7 +156,7 @@ pub fn watch(settings: remote.session.ViewerSettings, host: std.sys.SocketAddr, 
 }
 
 /// A frame is whole. It goes to the sink, which decodes it before this returns.
-priv fn frame(mut v: remote.session.Viewer, mut r: Record, move f: remote.wire.Frame) needs { remote.seams.PacketClock, remote.seams.ViewerSink, Watcher } {
+priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, move f: bloodmoon.wire.Frame) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink, Watcher } {
     r.frames += 1
     r.bytes += f.data.len()
     if f.base == 0 { r.complete += 1 }
@@ -164,16 +164,16 @@ priv fn frame(mut v: remote.session.Viewer, mut r: Record, move f: remote.wire.F
     r.encode.gap(f.encoded_us, f.shown_us)
     if r.trips.len() >= 64 { let _ = r.trips.pop_front() }
     let number = f.frame
-    r.trips.push_back(Trip { frame: number, shown_us: f.shown_us, encoded_us: f.encoded_us, whole_us: remote.seams.PacketClock.now_us() })
-    let done: Result<(), remote.seams.SinkError> = try remote.seams.ViewerSink.show(move f)
+    r.trips.push_back(Trip { frame: number, shown_us: f.shown_us, encoded_us: f.encoded_us, whole_us: bloodmoon.seams.PacketClock.now_us() })
+    let done: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.show(move f)
     if done is .Err(e) {
         Watcher.hear(.SinkFailed(e))
         v.broken(number, 0)
     }
 }
 
-priv fn from_sink(mut v: remote.session.Viewer, mut r: Record, began: u64) needs { remote.seams.PacketClock, remote.seams.ViewerSink } {
-    while remote.seams.ViewerSink.poll() is .Some(e) {
+priv fn from_sink(mut v: bloodmoon.session.Viewer, mut r: Record, began: u64) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink } {
+    while bloodmoon.seams.ViewerSink.poll() is .Some(e) {
         match e {
             .Shown { frame: number, decoded_us, shown_us } => {
                 r.shown += 1
@@ -192,12 +192,12 @@ priv fn from_sink(mut v: remote.session.Viewer, mut r: Record, began: u64) needs
                 r.broken += 1
                 v.broken(number, last_good)
             }
-            .Closed => v.close(remote.seams.PacketClock.now_us())
+            .Closed => v.close(bloodmoon.seams.PacketClock.now_us())
         }
     }
 }
 
-priv fn note(v: remote.session.Viewer, mut r: Record, number: u32, decoded_us: u64, shown_us: u64) {
+priv fn note(v: bloodmoon.session.Viewer, mut r: Record, number: u32, decoded_us: u64, shown_us: u64) {
     let trip: Option<Trip> = .None
     while r.trips.pop_front() is .Some(t) {
         if t.frame == number { trip = .Some(t) }
@@ -219,8 +219,8 @@ pub fn Record.text(r: Record) -> str {
     let sum: u64 = 0
     for x in whole { sum += x.to_u64() }
     let count = std.num.max(whole.len(), 1)
-    out.push("drawn a second: ${remote.meter.hundredths(sum * 100 / count)} on average over ${whole.len()} whole seconds; each: ${std.text.join([std.text.show(x) for x in whole], " ")}\n")
-    out.push("first picture ${remote.meter.ms(r.start_us)} ms after the first hello\n")
+    out.push("drawn a second: ${bloodmoon.meter.hundredths(sum * 100 / count)} on average over ${whole.len()} whole seconds; each: ${std.text.join([std.text.show(x) for x in whole], " ")}\n")
+    out.push("first picture ${bloodmoon.meter.ms(r.start_us)} ms after the first hello\n")
     out.push(r.encode.line("host: shown -> encoded (host's clock)"))
     out.push(r.way.line("encoded -> whole here (clocks compared)"))
     out.push(r.decode.line("whole -> decoded (our clock)"))
@@ -232,6 +232,6 @@ pub fn Record.text(r: Record) -> str {
     out.push(r.rounds.line("one round of the viewer's loop"))
     out.push(r.sizes.plain("bytes in a frame"))
     out.push("packets from the host ${n.sent}, came ${n.came}, lost ${n.sent - n.came}; asked for missing parts ${n.asked} times, frames given up ${n.given_up}, packets refused ${n.bad_packets} ${n.last_bad}\n")
-    out.push("megabytes of picture ${remote.meter.hundredths(r.bytes / 10_000)}; acts sent ${r.acts}, not sent ${r.acts_dropped}\n")
+    out.push("megabytes of picture ${bloodmoon.meter.hundredths(r.bytes / 10_000)}; acts sent ${r.acts}, not sent ${r.acts_dropped}\n")
     out
 }

@@ -1,13 +1,13 @@
 # Runs prove-who once as this account but with administrator rights switched off, and tries to stand in for Tailscale's
-# pipe. Start it over SSH: that session has no screen, so nothing can show a window.
+# pipe. It lies beside prove-who.exe. Start it over SSH: that session has no screen, so nothing can show a window.
 $ErrorActionPreference = 'Stop'
-$out = 'C:\Users\Stephen\projects\blood-remote\out'
+$out = $PSScriptRoot
 $log = "$out\limited.txt"
 $job = "$out\limited-job.ps1"
 @"
 `$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 "administrator rights: `$admin"
-foreach (`$p in 'remote-who-test-plain', 'ProtectedPrefix\Administrators\remote-who-test') {
+foreach (`$p in 'bloodmoon-who-test-plain', 'ProtectedPrefix\Administrators\bloodmoon-who-test') {
     try { ([IO.Pipes.NamedPipeServerStream]::new(`$p)).Dispose(); "making a pipe named `${p}: works" }
     catch { "making a pipe named `${p}: refused" }
 }

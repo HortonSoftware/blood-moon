@@ -1,14 +1,14 @@
 /// The host's screen as compressed frames: `HostSource` on Windows.
-namespace remote.win.encode
+namespace bloodmoon.win.encode
 
 /// What to encode. Everything but `Desktop` is for measuring.
 @derive(Copy, Eq, Show)
 pub enum Content {
     Desktop,
     /// Test pictures at a fixed number a second, or as many as can be encoded with 0. The screen isn't read.
-    Test { picture: remote.win.capture.TestPicture, rate: u16 },
+    Test { picture: bloodmoon.win.capture.TestPicture, rate: u16 },
     /// Whenever the screen changes, a test picture instead of what it shows.
-    Over { picture: remote.win.capture.TestPicture },
+    Over { picture: bloodmoon.win.capture.TestPicture },
 }
 
 pub fn Content.numbers(c: Content) -> (u32, u32) {
@@ -18,15 +18,15 @@ pub fn Content.numbers(c: Content) -> (u32, u32) {
         .Over { picture } => (11 + picture_number(picture), 0)
     }
 }
-priv fn picture_number(p: remote.win.capture.TestPicture) -> u32 { match p { .Shuffle => 0, .Scroll => 1, .Card => 2 } }
-priv fn picture_from(n: u32) -> remote.win.capture.TestPicture { match n { 0 => .Shuffle, 1 => .Scroll, _ => .Card } }
+priv fn picture_number(p: bloodmoon.win.capture.TestPicture) -> u32 { match p { .Shuffle => 0, .Scroll => 1, .Card => 2 } }
+priv fn picture_from(n: u32) -> bloodmoon.win.capture.TestPicture { match n { 0 => .Shuffle, 1 => .Scroll, _ => .Card } }
 pub fn Content.from_desk(d: Desk) -> Content {
     if d.content == 0 { return .Desktop }
     if d.content > 10 { .Over { picture: picture_from(d.content - 11) } } else { .Test { picture: picture_from(d.content - 1), rate: d.test_rate.to_u16() } }
 }
 
-priv fn codec_number(c: remote.wire.Codec) -> u32 { match c { .H264 => 0, .Hevc420 => 1, .Hevc444 => 2 } }
-priv fn codec_from(n: u32) -> remote.wire.Codec { match n { 0 => .H264, 1 => .Hevc420, _ => .Hevc444 } }
+priv fn codec_number(c: bloodmoon.wire.Codec) -> u32 { match c { .H264 => 0, .Hevc420 => 1, .Hevc444 => 2 } }
+priv fn codec_from(n: u32) -> bloodmoon.wire.Codec { match n { 0 => .H264, 1 => .Hevc420, _ => .Hevc444 } }
 
 /// Numbers from inside, for measuring.
 pub service SourceMeter {
@@ -34,7 +34,7 @@ pub service SourceMeter {
     fn times() -> FrameTimes;
     fn counts() -> Counts;
     /// The last failure, also one that it got over.
-    fn fault() -> remote.win.capture.Fault;
+    fn fault() -> bloodmoon.win.capture.Fault;
 }
 
 /// For a loop that waits for more than the source.
@@ -49,26 +49,26 @@ priv struct Caller { thread: u64, times: FrameTimes }
 
 /// Captures the first screen and encodes it with NVENC, on two threads made by Windows. When the screen goes away, it says
 /// so and comes back by itself. Only one may run in a process.
-pub layer WinSource(content: Content): remote.seams.HostSource, SourceMeter, SourceBell needs { Native, std.Unsafe } {
+pub layer WinSource(content: Content): bloodmoon.seams.HostSource, SourceMeter, SourceBell needs { Native, std.Unsafe } {
     let room: u64 = open_room()
     defer close_room(room)
     let caller: std.sync.Shared<std.sync.Mutex<Caller>> = std.sync.Shared.new_mutex<Caller>(Caller { thread: 0, times: no_times() })
     defer end(room, caller)
-    fn start(wanted: remote.seams.Wanted) fails { remote.seams.SourceError } { begin(room, caller, wanted, content)? }
-    fn next(wait_us: u64) -> Option<remote.seams.SourceEvent> fails { remote.seams.SourceError } { next_event(room, caller, wait_us)? }
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { begin(room, caller, wanted, content)? }
+    fn next(wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } { next_event(room, caller, wait_us)? }
     fn build_on(last_good: u32) {
         let r = read_room(room)
         // The newest frame itself is what the next one builds on anyway.
         r.with<()>() { mut d => if last_good != d.next_frame { d.renew = 1 } }
-        let _ = remote.win.capture.Win.set_event(r.work)
+        let _ = bloodmoon.win.capture.Win.set_event(r.work)
     }
     fn set_bitrate(bits_per_second: u32) { read_room(room).with<()>() { mut d => d.bits_per_second = usable_rate(bits_per_second) } }
     fn stop() { end(room, caller) }
     fn bell() -> u64 { read_room(room).ready }
     fn times() -> FrameTimes { std.sync.Shared.with_mutex<Caller, FrameTimes>(caller, { mut c => c.times }) }
     fn counts() -> Counts { read_room(room).with<Counts>() { mut d => d.counts } }
-    fn fault() -> remote.win.capture.Fault {
-        read_room(room).with<remote.win.capture.Fault>() { mut d => remote.win.capture.Fault { step: d.step, code: d.code } }
+    fn fault() -> bloodmoon.win.capture.Fault {
+        read_room(room).with<bloodmoon.win.capture.Fault>() { mut d => bloodmoon.win.capture.Fault { step: d.step, code: d.code } }
     }
 }
 
@@ -80,24 +80,24 @@ priv fn no_times() -> FrameTimes {
 priv fn usable_rate(bits_per_second: u32) -> u32 { std.num.clamp(bits_per_second, 500_000, 800_000_000) }
 
 /// Stops the threads. Frames that nobody took are thrown away.
-priv fn end(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>) needs { remote.win.capture.Win, std.Unsafe } {
+priv fn end(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>) needs { bloodmoon.win.capture.Win, std.Unsafe } {
     let thread = std.sync.Shared.with_mutex<Caller, u64>(caller, { mut c => std.mem.replace(mut c.thread, 0) })
     if thread == 0 { return }
     let r = read_room(at)
     r.with<()>() { mut d => d.stop = 1 }
-    let _ = remote.win.capture.Win.set_event(r.free)
-    let _ = remote.win.capture.Win.set_event(r.work)
+    let _ = bloodmoon.win.capture.Win.set_event(r.free)
+    let _ = bloodmoon.win.capture.Win.set_event(r.work)
     join_thread(thread)
     r.empty()
 }
 
-priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: remote.seams.Wanted, content: Content)
-    needs { Native, std.Unsafe } fails { remote.seams.SourceError } {
+priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: bloodmoon.seams.Wanted, content: Content)
+    needs { Native, std.Unsafe } fails { bloodmoon.seams.SourceError } {
     if at == 0 { fail .System { code: 0 } }
     end(at, caller)
     let r = read_room(at)
     let codecs: u32 = 0
-    for c in [remote.wire.Codec.H264, .Hevc420, .Hevc444] { if wanted.codecs.contains(c) { codecs = codecs | (1u32 << codec_number(c).to_u8()) } }
+    for c in [bloodmoon.wire.Codec.H264, .Hevc420, .Hevc444] { if wanted.codecs.contains(c) { codecs = codecs | (1u32 << codec_number(c).to_u8()) } }
     if codecs == 0 { fail .NoCodec }
     let (kind, rate) = content.numbers()
     r.with<()>() { mut d =>
@@ -119,18 +119,18 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
     std.sync.Shared.with_mutex<Caller, ()>(caller, { mut c => c.thread = thread })
     // It is ready when the encoder has opened, or says what is wrong.
     loop {
-        let (state, step, code) = r.with<(u32, remote.win.capture.Step, i64)>() { mut d => (d.state, d.step, d.code) }
+        let (state, step, code) = r.with<(u32, bloodmoon.win.capture.Step, i64)>() { mut d => (d.state, d.step, d.code) }
         if state == 1 { break }
         if state == 2 {
             end(at, caller)
-            fail source_error(remote.win.capture.Fault { step: step, code })
+            fail source_error(bloodmoon.win.capture.Fault { step: step, code })
         }
-        let _ = remote.win.capture.Win.wait(r.ready, 100)
+        let _ = bloodmoon.win.capture.Win.wait(r.ready, 100)
     }
 }
 
 /// What a failure means to the caller.
-priv fn source_error(f: remote.win.capture.Fault) -> remote.seams.SourceError {
+priv fn source_error(f: bloodmoon.win.capture.Fault) -> bloodmoon.seams.SourceError {
     if f.is_no_screen() { return .NoScreen }
     match f.step {
         .Library | .NotNvidia | .NvencVersion | .NvencSession => .NoEncoder
@@ -140,35 +140,35 @@ priv fn source_error(f: remote.win.capture.Fault) -> remote.seams.SourceError {
 }
 
 /// The next thing for the caller, waiting for it for at most `wait_us`.
-priv fn next_event(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wait_us: u64) -> Option<remote.seams.SourceEvent>
-    needs { remote.win.capture.Win, std.Unsafe } fails { remote.seams.SourceError } {
+priv fn next_event(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wait_us: u64) -> Option<bloodmoon.seams.SourceEvent>
+    needs { bloodmoon.win.capture.Win, std.Unsafe } fails { bloodmoon.seams.SourceError } {
     let r = read_room(at)
     if take_event(r, caller)? is .Some(e) { return .Some(move e) }
     if wait_us == 0 { return .None }
-    let _ = remote.win.capture.Win.wait(r.ready, std.num.min((wait_us + 999) / 1000, 60_000).to_u32())
+    let _ = bloodmoon.win.capture.Win.wait(r.ready, std.num.min((wait_us + 999) / 1000, 60_000).to_u32())
     take_event(r, caller)?
 }
 
 /// Frames and streams go first and in order. Pointer images go before the places that name them.
-priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> Option<remote.seams.SourceEvent>
-    needs { remote.win.capture.Win, std.Unsafe } fails { remote.seams.SourceError } {
+priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> Option<bloodmoon.seams.SourceEvent>
+    needs { bloodmoon.win.capture.Win, std.Unsafe } fails { bloodmoon.seams.SourceError } {
     let out = r.with<Option<Out>>() { mut d => d.pop() }
     if out is .Some(o) {
         if o.is_frame == 0 {
-            return .Some(.Stream(remote.wire.StreamConfig {
+            return .Some(.Stream(bloodmoon.wire.StreamConfig {
                 config: o.config.to_u16(),
                 codec: codec_from(o.codec),
-                size: remote.picture.Size { width: o.width, height: o.height },
+                size: bloodmoon.picture.Size { width: o.width, height: o.height },
                 rate: o.rate.to_u16(),
                 color: STREAM_COLOR,
             }))
         }
         // The encoder may be waiting for this place.
-        let _ = remote.win.capture.Win.set_event(r.work)
+        let _ = bloodmoon.win.capture.Win.set_event(r.work)
         let data = take_block(o.data, o.len)
         let times = o.step
         std.sync.Shared.with_mutex<Caller, ()>(caller, { mut c => c.times = times })
-        return .Some(.Frame(remote.wire.Frame {
+        return .Some(.Frame(bloodmoon.wire.Frame {
             config: o.config.to_u16(), frame: o.frame, base: o.base, shown_us: o.shown_us, encoded_us: o.step.encoded_us, data,
         }))
     }
@@ -178,30 +178,30 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
     if shape != 0 {
         let width = about.shape_width.to_u16()
         let height = about.shape_height.to_u16()
-        return .Some(.Shape(remote.wire.PointerImage {
+        return .Some(.Shape(bloodmoon.wire.PointerImage {
             shape: about.shape_number,
             blend: if about.shape_blend == 1 { .Invert } else { .Alpha },
             width, height,
             hot_x: about.shape_hot_x.to_u16(),
             hot_y: about.shape_hot_y.to_u16(),
-            data: take_block(shape, remote.wire.shape_len(width, height)),
+            data: take_block(shape, bloodmoon.wire.shape_len(width, height)),
         }))
     }
-    let place = r.with<(u32, remote.wire.PointerPlace)>() { mut d =>
-        (std.mem.replace(mut d.place_new, 0), remote.wire.PointerPlace { shape: d.place_shape, x: d.place_x, y: d.place_y })
+    let place = r.with<(u32, bloodmoon.wire.PointerPlace)>() { mut d =>
+        (std.mem.replace(mut d.place_new, 0), bloodmoon.wire.PointerPlace { shape: d.place_shape, x: d.place_x, y: d.place_y })
     }
     if place.0 != 0 { return .Some(.Pointer(place.1)) }
-    let failed = r.with<Option<remote.win.capture.Fault>>() { mut d =>
-        if d.state == 2 { .Some(remote.win.capture.Fault { step: d.step, code: d.code }) } else { .None }
+    let failed = r.with<Option<bloodmoon.win.capture.Fault>>() { mut d =>
+        if d.state == 2 { .Some(bloodmoon.win.capture.Fault { step: d.step, code: d.code }) } else { .None }
     }
     if failed is .Some(f) { fail source_error(f) }
     .None
 }
 
 /// Copies a block into Blood's memory and frees it.
-priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { remote.win.capture.Win } {
+priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { bloodmoon.win.capture.Win } {
     let data: Vec<u8> = Vec.filled(len, 0u8)
-    let _ = remote.win.capture.Win.copy_out(mut data, at, len)
-    remote.win.capture.give_back(at)
+    let _ = bloodmoon.win.capture.Win.copy_out(mut data, at, len)
+    bloodmoon.win.capture.give_back(at)
     move data
 }

@@ -1,10 +1,10 @@
 /// The thread that asks Tailscale who is calling. A question can take two seconds, and the picture must not stand still for
 /// a stranger that long.
-namespace remote.win.share
+namespace bloodmoon.win.share
 
 @target(os: "windows")
 pub shareable extern service Entry {
-    @c_symbol("remote_win_door_thread") fn door() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("bloodmoon_win_door_thread") fn door() -> std.ffi.CFn<fn(u64) -> u32>;
     fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod";
 }
 
@@ -12,46 +12,46 @@ pub shareable extern service Entry {
 @derive(Copy) @repr(C)
 priv struct Desk { questions: u64, answers: u64, asked: u64, bell: u64, stop: u64, thread: u64 }
 
-priv struct Said { caller: std.sys.IpAddr, admission: remote.seams.Admission }
+priv struct Said { caller: std.sys.IpAddr, admission: bloodmoon.seams.Admission }
 
 /// `bell` is rung for each answer.
-priv fn open_desk(bell: u64) -> u64 needs { remote.win.capture.Win, std.Unsafe, Entry } {
-    let at = remote.win.capture.block(std.mem.size_of<Desk>())
+priv fn open_desk(bell: u64) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe, Entry } {
+    let at = bloodmoon.win.capture.block(std.mem.size_of<Desk>())
     if at == 0 { return 0 }
     let questions: Vec<std.sys.IpAddr> = []
     let answers: Vec<Said> = []
     let desk = Desk {
         questions: std.hot.box_new_shared<Vec<std.sys.IpAddr>>(move questions), answers: std.hot.box_new_shared<Vec<Said>>(move answers),
-        asked: remote.win.capture.Win.create_event(0, 0, 0, 0), bell, stop: remote.win.capture.Win.create_event(0, 1, 0, 0), thread: 0,
+        asked: bloodmoon.win.capture.Win.create_event(0, 0, 0, 0), bell, stop: bloodmoon.win.capture.Win.create_event(0, 1, 0, 0), thread: 0,
     }
     let place = std.ffi.MutPtr.from_raw<Desk>(at)
     place.write(desk)
     let id: u32 = 0
-    desk.thread = remote.win.capture.Win.create_thread(0, 0, Entry.door(), at, 0, mut id)
+    desk.thread = bloodmoon.win.capture.Win.create_thread(0, 0, Entry.door(), at, 0, mut id)
     place.write(desk)
     at
 }
 
-priv fn close_desk(at: u64) needs { remote.win.capture.Win, std.Unsafe } {
+priv fn close_desk(at: u64) needs { bloodmoon.win.capture.Win, std.Unsafe } {
     if at == 0 { return }
     let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
-    let _ = remote.win.capture.Win.set_event(d.stop)
-    if d.thread != 0 { let _ = remote.win.capture.Win.wait(d.thread, std.u32.MAX) }
-    for h in [d.thread, d.asked, d.stop] { if h != 0 { let _ = remote.win.capture.Win.close(h) } }
-    remote.win.capture.give_back(at)
+    let _ = bloodmoon.win.capture.Win.set_event(d.stop)
+    if d.thread != 0 { let _ = bloodmoon.win.capture.Win.wait(d.thread, std.u32.MAX) }
+    for h in [d.thread, d.asked, d.stop] { if h != 0 { let _ = bloodmoon.win.capture.Win.close(h) } }
+    bloodmoon.win.capture.give_back(at)
 }
 
 /// Asks `Door` on a thread of its own. An address that still waits isn't put in again: one answer serves all its ports.
-pub layer DoorThread(bell: u64): remote.seams.Doorman needs { remote.win.capture.Win, std.Unsafe, Entry } {
+pub layer DoorThread(bell: u64): bloodmoon.seams.Doorman needs { bloodmoon.win.capture.Win, std.Unsafe, Entry } {
     let at: u64 = open_desk(bell)
     defer close_desk(at)
     fn ask(caller: std.sys.IpAddr) {
         if at == 0 { return }
         let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
         put_question(d.questions, caller)
-        let _ = remote.win.capture.Win.set_event(d.asked)
+        let _ = bloodmoon.win.capture.Win.set_event(d.asked)
     }
-    fn poll() -> Option<(std.sys.IpAddr, remote.seams.Admission)> {
+    fn poll() -> Option<(std.sys.IpAddr, bloodmoon.seams.Admission)> {
         if at == 0 { return .None }
         let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
         let .Some(s) = take_answer(d.answers) else { return .None }
@@ -67,7 +67,7 @@ priv fn put_question(q: u64, caller: std.sys.IpAddr) {
 priv fn take_question(q: u64) -> Option<std.sys.IpAddr> {
     loop { if std.hot.try_with_box_mut<Vec<std.sys.IpAddr>, Option<std.sys.IpAddr>>(q, { mut v => if v.is_empty() { Option<std.sys.IpAddr>.None } else { v.try_remove(0) } }) is .Some(a) { return a } }
 }
-priv fn put_answer(q: u64, caller: std.sys.IpAddr, admission: remote.seams.Admission) {
+priv fn put_answer(q: u64, caller: std.sys.IpAddr, admission: bloodmoon.seams.Admission) {
     while std.hot.try_with_box_mut<Vec<Said>, ()>(q, { mut v => v.push(Said { caller, admission: admission.clone() }) }) is .None {}
 }
 priv fn take_answer(q: u64) -> Option<Said> {
@@ -75,22 +75,22 @@ priv fn take_answer(q: u64) -> Option<Said> {
 }
 
 @target(os: "windows")
-@c_fn("remote_win_door_thread")
+@c_fn("bloodmoon_win_door_thread")
 priv fn door_entry(at: u64) -> u32 {
     provide { std.Unsafe } {
         provide {
-            remote.win.capture.Win, remote.who.Win, remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()), remote.who.TailscaleDoor([])
+            bloodmoon.win.capture.Win, bloodmoon.who.Win, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.TailscaleDoor([])
         } { door_thread(std.ffi.MutPtr.from_raw<Desk>(at).read()) }
     }
     0
 }
 
-priv fn door_thread(d: Desk) needs { remote.win.capture.Win, remote.seams.Door } {
+priv fn door_thread(d: Desk) needs { bloodmoon.win.capture.Win, bloodmoon.seams.Door } {
     // 0: a question. 1: stop. Anything else is an error of the wait itself.
-    while remote.win.capture.Win.wait_any(2, [d.asked, d.stop], 0, std.u32.MAX) == 0 {
+    while bloodmoon.win.capture.Win.wait_any(2, [d.asked, d.stop], 0, std.u32.MAX) == 0 {
         while take_question(d.questions) is .Some(caller) {
-            put_answer(d.answers, caller, remote.seams.Door.admit(caller))
-            let _ = remote.win.capture.Win.set_event(d.bell)
+            put_answer(d.answers, caller, bloodmoon.seams.Door.admit(caller))
+            let _ = bloodmoon.win.capture.Win.set_event(d.bell)
         }
     }
 }

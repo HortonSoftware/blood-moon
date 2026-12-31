@@ -1,6 +1,6 @@
 /// Reads HEVC headers, groups slices into pictures and keeps track of which pictures a frame builds on.
 Package {
-    name: "remote.stream"
+    name: "bloodmoon.stream"
     caps: []
-    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.picture" }]
+    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.picture" }]
 }

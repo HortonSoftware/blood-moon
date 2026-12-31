@@ -1,5 +1,5 @@
 /// The keys of a Mac by their virtual key codes, which name places on the keyboard and not letters.
-namespace remote.keys
+namespace bloodmoon.keys
 
 /// What sits at a place on the keyboard.
 @derive(Copy, Eq, Show)
@@ -7,7 +7,7 @@ pub enum Place {
     /// A usage of USB HID page 7.
     Key(u8),
     /// A Mac has no Num Lock, so its number pad always means digits.
-    Pad(remote.wire.PadKey),
+    Pad(bloodmoon.wire.PadKey),
     CapsLock,
     /// Nothing that we send: Fn, the volume keys, and Clear, which would switch the host's Num Lock.
     Nothing,

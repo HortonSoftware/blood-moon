@@ -1,6 +1,6 @@
 /// The key tables, the number pad, Caps Lock, and what is held down.
 Package {
-    name: "remote.keys"
+    name: "bloodmoon.keys"
     caps: []
-    deps: [Dep { name: "remote.wire" }]
+    deps: [Dep { name: "bloodmoon.wire" }]
 }

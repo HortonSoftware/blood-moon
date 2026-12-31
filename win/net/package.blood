@@ -1,7 +1,7 @@
 /// Windows: one UDP socket, as `PacketNet`.
 Package {
-    name: "remote.win.net"
-    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.win.capture", allow_ffi: true }]
+    name: "bloodmoon.win.net"
+    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.win.capture", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
             "WSAStartup", "WSASocketW", "WSAIoctl", "WSAEventSelect", "WSAGetLastError", "bind", "closesocket", "recvfrom", "sendto",

@@ -1,5 +1,5 @@
 /// The app: its window, its list of computers and its settings.
 Package {
-    name: "remote.app"
-    deps: [Dep { name: "remote.product" }]
+    name: "bloodmoon.app"
+    deps: [Dep { name: "bloodmoon.product" }]
 }

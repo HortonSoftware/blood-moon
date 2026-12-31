@@ -1,4 +1,4 @@
-namespace remote.meter
+namespace bloodmoon.meter
 
 test "a spread is right for few and for many samples" {
     let s = Samples.new()

@@ -1,11 +1,11 @@
-/// One stream's decoder: it tells the card what `remote.stream` read, and hands out the pictures.
-namespace remote.win.decode
+/// One stream's decoder: it tells the card what `bloodmoon.stream` read, and hands out the pictures.
+namespace bloodmoon.win.decode
 
 /// Why a frame gave no picture.
 @derive(Eq, Show)
 pub enum DecodeError {
     /// This frame is no good, or builds on one that isn't here. The next complete picture helps.
-    Broken(remote.stream.StreamError),
+    Broken(bloodmoon.stream.StreamError),
     /// The video isn't what the host announced in its `StreamConfig`: a fault in the host.
     NotAsAnnounced,
     /// This card has no decoder for it.
@@ -15,9 +15,9 @@ pub enum DecodeError {
 
 /// The decoder and its pictures on the card.
 priv struct Engine {
-    sps: remote.stream.Sps,
+    sps: bloodmoon.stream.Sps,
     slots: u32,
-    coded: remote.picture.Size,
+    coded: bloodmoon.picture.Size,
     decoder: u64,
     texture: u64,
     views: Vec<u64>,
@@ -25,21 +25,21 @@ priv struct Engine {
 
 /// All its calls come from the thread that uses the card.
 pub struct Decoder {
-    priv stream: remote.wire.StreamConfig,
-    priv hevc: remote.stream.Hevc,
+    priv stream: bloodmoon.wire.StreamConfig,
+    priv hevc: bloodmoon.stream.Hevc,
     priv engine: Option<Engine>,
     priv number: u32,
 }
 
 /// A decoder for `stream`. The card's own part opens with the first frame, which says what it needs.
-pub fn Decoder.new(card: Card, stream: remote.wire.StreamConfig) -> Decoder needs { std.Unsafe, Win, Com } fails { DecodeError } {
+pub fn Decoder.new(card: Card, stream: bloodmoon.wire.StreamConfig) -> Decoder needs { std.Unsafe, Win, Com } fails { DecodeError } {
     let (profile, format) = match stream.codec {
         .Hevc420 => (PROFILE_HEVC_MAIN, DXGI_FORMAT_NV12)
         .Hevc444 => (PROFILE_HEVC_MAIN_444, DXGI_FORMAT_AYUV)
         _ => fail .NoDecoder
     }
     if !card.decodes(profile, format) { fail .NoDecoder }
-    Decoder { stream, hevc: remote.stream.Hevc.new(), engine: .None, number: 0 }
+    Decoder { stream, hevc: bloodmoon.stream.Hevc.new(), engine: .None, number: 0 }
 }
 
 /// Gives the card's part back. Pictures already handed out stay good until they are given back too.
@@ -54,7 +54,7 @@ priv fn close_engine(e: Engine) needs { std.Unsafe, Com } {
 
 /// Decodes a whole frame. It returns when the card has the work, not when the card is done: whatever uses the picture on
 /// this device afterwards waits for it on the card. `ready_us` in the picture is `now_us`.
-pub fn Decoder.decode(mut d: Decoder, card: Card, frame: remote.wire.Frame, now_us: u64) -> remote.picture.Picture
+pub fn Decoder.decode(mut d: Decoder, card: Card, frame: bloodmoon.wire.Frame, now_us: u64) -> bloodmoon.picture.Picture
     needs { std.Unsafe, Win, Com } fails { DecodeError } {
     let plan = try { d.hevc.plan(frame.data)? } catch { e => fail .Broken(e) }
     try { run(mut d, card, frame, plan, now_us)? } catch { e => {
@@ -64,7 +64,7 @@ pub fn Decoder.decode(mut d: Decoder, card: Card, frame: remote.wire.Frame, now_
 }
 
 /// Takes back what `Picture.into_handle` gave, once the picture isn't shown any more. Its place can then be used again.
-pub fn Decoder.give_back(mut d: Decoder, handle: remote.picture.Handle) needs { std.Unsafe, Com } {
+pub fn Decoder.give_back(mut d: Decoder, handle: bloodmoon.picture.Handle) needs { std.Unsafe, Com } {
     if handle is .D3d11 { texture, slice } {
         let ours = if d.engine is .Some(e) { e.texture == texture } else { false }
         if ours { d.hevc.let_go(slice) }
@@ -72,7 +72,7 @@ pub fn Decoder.give_back(mut d: Decoder, handle: remote.picture.Handle) needs { 
     }
 }
 
-priv fn run(mut d: Decoder, card: Card, frame: remote.wire.Frame, plan: remote.stream.Plan, now_us: u64) -> remote.picture.Picture
+priv fn run(mut d: Decoder, card: Card, frame: bloodmoon.wire.Frame, plan: bloodmoon.stream.Plan, now_us: u64) -> bloodmoon.picture.Picture
     needs { std.Unsafe, Win, Com } fails { DecodeError } {
     if !as_announced(d.stream, plan.sps) { fail .NotAsAnnounced }
     let same = if d.engine is .Some(e) { e.slots == plan.slots && e.sps == plan.sps } else { false }
@@ -85,16 +85,16 @@ priv fn run(mut d: Decoder, card: Card, frame: remote.wire.Frame, plan: remote.s
     d.number = if d.number == std.u32.MAX { 1u32 } else { d.number + 1 }
     let .Some(e) = d.engine else { fail .NoDecoder }
     try { submit(card, e, d.number, frame.data, plan)? } catch { w => fail .System(w) }
-    let about = remote.picture.About {
+    let about = bloodmoon.picture.About {
         size: d.stream.size,
         coded: e.coded,
         layout: if plan.sps.chroma == 3 { .Ayuv } else { .Nv12 },
         color: d.stream.color,
     }
-    let stamps = remote.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: now_us }
+    let stamps = bloodmoon.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: now_us }
     let texture = e.texture
     add_ref(texture)
-    let p = try { remote.picture.Picture.new(.D3d11 { texture, slice: plan.slot }, about, stamps)? } catch { _ => {
+    let p = try { bloodmoon.picture.Picture.new(.D3d11 { texture, slice: plan.slot }, about, stamps)? } catch { _ => {
         release(texture)
         fail .NotAsAnnounced
     } }
@@ -103,7 +103,7 @@ priv fn run(mut d: Decoder, card: Card, frame: remote.wire.Frame, plan: remote.s
 }
 
 /// Size, layout and colour must be what the host said. A stream that states no colour passes: the host's word counts.
-priv fn as_announced(want: remote.wire.StreamConfig, sps: remote.stream.Sps) -> bool {
+priv fn as_announced(want: bloodmoon.wire.StreamConfig, sps: bloodmoon.stream.Sps) -> bool {
     let chroma: u32 = if want.codec == .Hevc444 { 3 } else { 1 }
     if sps.chroma != chroma || sps.luma_bits != 8 || sps.chroma_bits != 8 { return false }
     if sps.shown != want.size || sps.left != 0 || sps.top != 0 { return false }
@@ -125,12 +125,12 @@ priv fn as_announced(want: remote.wire.StreamConfig, sps: remote.stream.Sps) -> 
 priv const ROUND: u32 = 128
 priv fn round_up(n: u32) -> u32 { (n + ROUND - 1) / ROUND * ROUND }
 
-priv fn open_engine(card: Card, stream: remote.wire.StreamConfig, plan: remote.stream.Plan) -> Engine
+priv fn open_engine(card: Card, stream: bloodmoon.wire.StreamConfig, plan: bloodmoon.stream.Plan) -> Engine
     needs { std.Unsafe, Win, Com } fails { DecodeError } {
     let sharp = stream.codec == .Hevc444
     let e = Engine {
         sps: plan.sps.clone(), slots: plan.slots, decoder: 0, texture: 0, views: [],
-        coded: remote.picture.Size { width: round_up(plan.sps.width), height: round_up(plan.sps.height) },
+        coded: bloodmoon.picture.Size { width: round_up(plan.sps.width), height: round_up(plan.sps.height) },
     }
     let profile = if sharp { PROFILE_HEVC_MAIN_444 } else { PROFILE_HEVC_MAIN }
     let format = if sharp { DXGI_FORMAT_AYUV } else { DXGI_FORMAT_NV12 }
@@ -202,7 +202,7 @@ priv fn unlend(card: Card, e: Engine, kind: u32) needs { std.Unsafe, Com } fails
 /// How long to wait for the card to take a frame, in tries of a millisecond.
 priv const PATIENCE: u32 = 100
 
-priv fn submit(card: Card, e: Engine, number: u32, data: [u8], plan: remote.stream.Plan) needs { std.Unsafe, Win, Com } fails { WinError } {
+priv fn submit(card: Card, e: Engine, number: u32, data: [u8], plan: bloodmoon.stream.Plan) needs { std.Unsafe, Win, Com } fails { WinError } {
     let vc = card.video_context
     let view = e.views[plan.slot.to_u64()]
     let tries: u32 = 0
@@ -222,7 +222,7 @@ priv fn submit(card: Card, e: Engine, number: u32, data: [u8], plan: remote.stre
     good(Com.c2(method(vc, M_END_FRAME), vc, e.decoder), "DecoderEndFrame")?
 }
 
-priv fn hand_over(card: Card, e: Engine, number: u32, data: [u8], plan: remote.stream.Plan) needs { std.Unsafe, Win, Com } fails { WinError } {
+priv fn hand_over(card: Card, e: Engine, number: u32, data: [u8], plan: bloodmoon.stream.Plan) needs { std.Unsafe, Win, Com } fails { WinError } {
     let vc = card.video_context
     let sharp = plan.sps.chroma == 3
     let pic_size = if sharp { SIZE_PIC_EXT } else { SIZE_PIC }
@@ -274,7 +274,7 @@ priv fn hand_over(card: Card, e: Engine, number: u32, data: [u8], plan: remote.s
 priv fn bit(on: bool, at: u32) -> u32 { if on { 1u32 << at } else { 0 } }
 
 /// Writes a `DXVA_PicParams_HEVC` at `p`, where zeros are.
-priv fn put_picture(p: u64, number: u32, plan: remote.stream.Plan) needs { std.Unsafe } {
+priv fn put_picture(p: u64, number: u32, plan: bloodmoon.stream.Plan) needs { std.Unsafe } {
     let s = plan.sps
     let q = plan.pps
     put16(p + P_PIC_WIDTH, (s.width >> s.log2_min_cb).to_u16())
@@ -343,7 +343,7 @@ priv fn put_picture(p: u64, number: u32, plan: remote.stream.Plan) needs { std.U
 
 /// Adds what 4:4:4 needs, a `DXVA_PicParams_HEVC_RangeExt`. The stream has "high precision" before "adaptive Rice", the
 /// structure has them the other way round.
-priv fn put_range(p: u64, plan: remote.stream.Plan) needs { std.Unsafe } {
+priv fn put_range(p: u64, plan: bloodmoon.stream.Plan) needs { std.Unsafe } {
     let f = plan.sps.range_flags
     let q = plan.pps
     let flags = (f & 0x13f) + ((f & 0x40) << 1) + ((f & 0x80) >> 1) + bit(q.cross_component, 9) + bit(q.chroma_steps is .Some(_), 10)

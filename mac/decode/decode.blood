@@ -1,6 +1,6 @@
 /// Mac: frames into pictures with VideoToolbox, in hardware or not at all. A picture stays in the memory that the decoder
 /// wrote it to; only the compressed bytes are copied, once.
-namespace remote.mac.decode
+namespace bloodmoon.mac.decode
 
 /// Why a frame gave no picture. After `Refused` only a complete picture helps: VideoToolbox then refuses every frame that
 /// builds on another, even on one it had decoded well. After the others it goes on as before.
@@ -23,7 +23,7 @@ priv const REMEMBERED: u64 = 16
 
 /// One stream's decoder. All calls come from one thread; `close` ends it.
 pub linear struct Decoder {
-    priv stream: remote.wire.StreamConfig,
+    priv stream: bloodmoon.wire.StreamConfig,
     /// The session and the description of its stream, or 0 before the first complete picture.
     priv session: u64,
     priv format: u64,
@@ -37,13 +37,13 @@ pub linear struct Decoder {
 
 /// Whether this Mac decodes `codec` in hardware. For 4:4:4 this answers for HEVC in general, because Apple has no
 /// question for it alone.
-pub fn can_decode(codec: remote.wire.Codec) -> bool needs { Media } {
+pub fn can_decode(codec: bloodmoon.wire.Codec) -> bool needs { Media } {
     let code: u32 = match codec { .H264 => 0x61766331, .Hevc420 | .Hevc444 => 0x68766331 } // 'avc1', 'hvc1'
     Media.hardware_decodes(code) != 0
 }
 
 /// A decoder for `stream`. VideoToolbox itself starts at the first complete picture, which brings the parameter sets.
-pub fn Decoder.open(stream: remote.wire.StreamConfig) -> Decoder needs { Media } fails { remote.seams.SinkError } {
+pub fn Decoder.open(stream: bloodmoon.wire.StreamConfig) -> Decoder needs { Media } fails { bloodmoon.seams.SinkError } {
     if !can_decode(stream.codec) { fail .NoDecoder }
     Decoder { stream, session: 0, format: 0, landing: Media.new_landing(1, 16), sets: [], good: [], newest: 0 }
 }
@@ -79,8 +79,8 @@ pub fn Decoder.last_good(d: Decoder) -> u32 { if d.good.is_empty() { 0 } else { 
 
 /// Decodes one frame and waits for the picture. A frame whose base is missing isn't tried, because VideoToolbox would
 /// refuse everything after it as well.
-pub fn Decoder.decode(mut d: Decoder, frame: remote.wire.Frame) -> remote.picture.Picture
-    needs { std.Unsafe, Media, remote.seams.PacketClock } fails { NoPicture } {
+pub fn Decoder.decode(mut d: Decoder, frame: bloodmoon.wire.Frame) -> bloodmoon.picture.Picture
+    needs { std.Unsafe, Media, bloodmoon.seams.PacketClock } fails { NoPicture } {
     if frame.config != d.stream.config { fail .OtherStream }
     if frame.frame <= d.newest { fail .Late }
     if frame.base != 0 && !d.good.contains(frame.base) { fail .BaseMissing }
@@ -94,8 +94,8 @@ pub fn Decoder.decode(mut d: Decoder, frame: remote.wire.Frame) -> remote.pictur
     if frame.base == 0 { d.good.clear() }
     let buffer = d.submit(frame.data, units.slices)?
     let about = d.about(buffer) catch { e => { Media.release(Ref { raw: buffer }); fail e } }
-    let stamps = remote.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: remote.seams.PacketClock.now_us() }
-    let picture = remote.picture.Picture.new(.CoreVideo { buffer }, about, stamps) catch {
+    let stamps = bloodmoon.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: bloodmoon.seams.PacketClock.now_us() }
+    let picture = bloodmoon.picture.Picture.new(.CoreVideo { buffer }, about, stamps) catch {
         _ => { Media.release(Ref { raw: buffer }); fail .Malformed }
     }
     d.newest = frame.frame
@@ -151,7 +151,7 @@ priv const FULL_444: i32 = 0x34343466    // '444f'
 
 /// Hardware only, and pictures that Metal can read where they are. Both ranges are allowed, so VideoToolbox gives the
 /// samples as they were sent and never converts them; `StreamConfig.color` says what they mean.
-priv fn new_session(format: Ref, landing: std.ffi.MutPtr<Landing>, codec: remote.wire.Codec) -> u64
+priv fn new_session(format: Ref, landing: std.ffi.MutPtr<Landing>, codec: bloodmoon.wire.Codec) -> u64
     needs { std.Unsafe, Media } fails { NoPicture } {
     let yes = Media.yes().read().raw
     let need = dictionary([Media.key_need_hardware().read().raw], [yes])
@@ -216,22 +216,22 @@ priv fn Decoder.submit(mut d: Decoder, b: [u8], slices: Vec<Nal>) -> u64 needs {
 }
 
 /// Describes a decoded picture. What it looks like comes from `StreamConfig`, and its layout from the decoder.
-priv fn Decoder.about(d: Decoder, buffer: u64) -> remote.picture.About needs { Media } fails { NoPicture } {
+priv fn Decoder.about(d: Decoder, buffer: u64) -> bloodmoon.picture.About needs { Media } fails { NoPicture } {
     let r = Ref { raw: buffer }
     let format = Media.pixel_format(r).to_i32()
-    let layout: remote.picture.Layout = if format == LIMITED_420 || format == FULL_420 { .Nv12 }
+    let layout: bloodmoon.picture.Layout = if format == LIMITED_420 || format == FULL_420 { .Nv12 }
         else if format == LIMITED_444 || format == FULL_444 { .Nv24 }
         else { fail .Refused { code: format.to_i64() } }
     if Media.surface(r) is .None { fail .Refused { code: 0 } }
-    remote.picture.About {
+    bloodmoon.picture.About {
         size: d.stream.size,
-        coded: remote.picture.Size { width: Media.width(r).to_u32(), height: Media.height(r).to_u32() },
+        coded: bloodmoon.picture.Size { width: Media.width(r).to_u32(), height: Media.height(r).to_u32() },
         layout,
         color: d.stream.color,
     }
 }
 
 /// Gives a picture back to the decoder.
-pub fn release(move p: remote.picture.Picture) needs { Media } {
+pub fn release(move p: bloodmoon.picture.Picture) needs { Media } {
     if p.into_handle() is .CoreVideo { buffer } { Media.release(Ref { raw: buffer }) }
 }

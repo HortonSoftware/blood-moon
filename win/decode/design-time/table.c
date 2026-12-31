@@ -17,7 +17,7 @@ static void id(const char*n,const GUID*g){const unsigned long long*p=(const void
 int main(void){
  puts("/// Made by design-time/table.c from Windows SDK headers. Don't edit it: run design-time\\table.cmd again.");
  puts("/// Method numbers of COM objects (`M_`), places of fields in bytes (`P_`), sizes, numbers and IDs.");
- puts("namespace remote.win.decode\n");
+ puts("namespace bloodmoon.win.decode\n");
  SLOT("M_QUERY",IUnknown,QueryInterface);SLOT("M_ADD_REF",IUnknown,AddRef);SLOT("M_RELEASE",IUnknown,Release);
  SLOT("M_FACTORY_ADAPTERS",IDXGIFactory1,EnumAdapters1);SLOT("M_FACTORY_WINDOW_CHAIN",IDXGIFactory2,CreateSwapChainForHwnd);
  SLOT("M_FACTORY_ASSOCIATE",IDXGIFactory2,MakeWindowAssociation);SLOT("M_FACTORY_FEATURE",IDXGIFactory5,CheckFeatureSupport);

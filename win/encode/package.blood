@@ -1,9 +1,9 @@
 /// Windows: pictures into HEVC or H.264 with NVENC, and the whole `HostSource`.
 Package {
-    name: "remote.win.encode"
+    name: "bloodmoon.win.encode"
     deps: [
-        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" },
-        Dep { name: "remote.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true },
     ]
-    ffi: Ffi { symbols: ["@indirect", "remote_win_capture_thread", "remote_win_encode_thread"] }
+    ffi: Ffi { symbols: ["@indirect", "bloodmoon_win_capture_thread", "bloodmoon_win_encode_thread"] }
 }

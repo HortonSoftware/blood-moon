@@ -1,6 +1,6 @@
 /// Windows: the desktop as pictures on the graphics card, and the pointer.
 /// Desktop Duplication gives a picture when the screen changes. It is copied on the card, and never comes to main memory.
-namespace remote.win.capture
+namespace bloodmoon.win.capture
 
 /// The first screen of the first graphics card. One thread at a time.
 ///
@@ -12,7 +12,7 @@ pub struct Desktop {
     pub encoder_device: u64,
     priv device: u64,
     priv context: u64,
-    pub size: remote.picture.Size,
+    pub size: bloodmoon.picture.Size,
     /// Pictures a second that the screen shows.
     pub rate: u16,
     priv duplication: u64,
@@ -60,7 +60,7 @@ pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault }
     errdefer release(duplication)
     // It returns nothing, so there is no number to look at.
     let _ = Call.c2(method(duplication, DUPL_GET_DESC), duplication, scratch)
-    let size = remote.picture.Size { width: get32(scratch + DUPL_DESC_WIDTH), height: get32(scratch + DUPL_DESC_HEIGHT) }
+    let size = bloodmoon.picture.Size { width: get32(scratch + DUPL_DESC_WIDTH), height: get32(scratch + DUPL_DESC_HEIGHT) }
     // 0 and 1 both mean "not turned".
     if get32(scratch + DUPL_DESC_FORMAT) != FORMAT_BGRA8 || get32(scratch + DUPL_DESC_ROTATION) > 1 || !size.is_usable() {
         fail Fault { step: .DesktopFormat, code: get32(scratch + DUPL_DESC_FORMAT).to_i64() }
@@ -152,7 +152,7 @@ priv fn query(object: u64, id: Guid) -> u64 needs { Win, Call, std.Unsafe } fail
 }
 
 /// `data` is 0, or the address of its first pixels, with no gaps between rows.
-priv fn make_texture(device: u64, size: remote.picture.Size, data: u64, misc: u32) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+priv fn make_texture(device: u64, size: bloodmoon.picture.Size, data: u64, misc: u32) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
     let t = block(TEXTURE_DESC_SIZE + TEXTURE_DATA_SIZE + 16)
     if t == 0 { fail Fault { step: .Memory, code: 0 } }
     defer give_back(t)
@@ -187,7 +187,7 @@ pub struct Seen {
 
 /// `hot_x` and `hot_y` are in pixels of the screen, also when the image was shrunk. Its number is always 1: whoever keeps
 /// the images gives them their own.
-pub struct ShapeSeen { pub image: remote.wire.PointerImage, pub hot_x: i32, pub hot_y: i32 }
+pub struct ShapeSeen { pub image: bloodmoon.wire.PointerImage, pub hot_x: i32, pub hot_y: i32 }
 
 @derive(Copy)
 pub struct PointerSeen { pub x: i32, pub y: i32, pub visible: bool }

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 . scripts/env.sh
 mkdir -p out
-blood build remote.mac.proof.main -o out/proof
+blood build bloodmoon.mac.proof.main -o out/proof
 if [ $# -eq 0 ]; then
   if [ -f out/clips/nv_2160.clip ]; then set -- out/clips/nv_2160.clip; else set -- mac/decode/clips/plain.clip; fi
 fi

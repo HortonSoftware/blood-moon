@@ -3,12 +3,12 @@
 ///
 /// Command is Ctrl together with C, V, X, A, Z, F or S, and the Windows key otherwise. The host doesn't hear of it before
 /// the next key makes clear which, so Command-Tab to another Mac app never opens the Start menu there.
-namespace remote.keys
+namespace bloodmoon.keys
 
 /// What to do about a key.
 @derive(Eq, Show)
 pub enum KeyAct {
-    Send(remote.wire.InputEvent),
+    Send(bloodmoon.wire.InputEvent),
     /// Command-Q: leave the session.
     Leave,
     /// Control-Command-F, as everywhere on a Mac.

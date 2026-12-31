@@ -1,10 +1,10 @@
 /// Every kind of message goes out and comes back the same, and every damaged one is refused without a trap.
-namespace remote.wire
+namespace bloodmoon.wire
 
 priv const S: u64 = 0x1122334455667788
 
-priv fn color() -> remote.picture.Color { remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } }
-priv fn size() -> remote.picture.Size { remote.picture.Size { width: 3840, height: 2160 } }
+priv fn color() -> bloodmoon.picture.Color { bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } }
+priv fn size() -> bloodmoon.picture.Size { bloodmoon.picture.Size { width: 3840, height: 2160 } }
 
 priv fn hello() -> Hello {
     Hello {

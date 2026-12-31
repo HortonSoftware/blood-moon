@@ -86,21 +86,21 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 
 | Service | Made by | Used by | In a test |
 |---|---|---|---|
-| `PacketClock` | each platform | everything with time | `remote.sim.ManualClock` |
-| `PacketNet` | each platform | `host`, `view` | `remote.sim.MemoryNet` |
-| `HostSource` | `win.encode` with `win.capture` | `host` | `remote.sim.SimSource` |
+| `PacketClock` | each platform | everything with time | `bloodmoon.sim.ManualClock` |
+| `PacketNet` | each platform | `host`, `view` | `bloodmoon.sim.MemoryNet` |
+| `HostSource` | `win.encode` with `win.capture` | `host` | `bloodmoon.sim.SimSource` |
 | `HostInput` | `win.input` | `host` | write one that notes the calls |
-| `ViewerSink` | `mac.show`, `win.show` | `view` | `remote.sim.SimSink` |
+| `ViewerSink` | `mac.show`, `win.show` | `view` | `bloodmoon.sim.SimSink` |
 | `ViewerInput` | `mac.input`, later Windows | `view` | write one that plays a list |
 | `Door` | `who` | whoever answers a `Doorman` | write one that says yes or no |
-| `Doorman` | the host's program | `host` | `remote.host.DoorHere`, which asks `Door` at once |
+| `Doorman` | the host's program | `host` | `bloodmoon.host.DoorHere`, which asks `Door` at once |
 
 - `PacketClock` and `PacketNet` are `shareable`, so threads may use them. The others belong to one thread.
-- `session` is plain state: hand it the time and the packets. It needs none of these services, and `remote.sim.Link` is the bad
+- `session` is plain state: hand it the time and the packets. It needs none of these services, and `bloodmoon.sim.Link` is the bad
   network for its tests: delay, unevenness, loss, copies and a narrow place, all repeatable from a seed.
 - `HostSource.next` and `PacketNet.receive` may wait. Nothing else may.
 - `Door.admit` can take about two seconds, so the session asks through `Doorman`.
-- A worker under `remote.who.supervise` must write nothing to its standard output: that is the pipe to the supervisor.
+- A worker under `bloodmoon.who.supervise` must write nothing to its standard output: that is the pipe to the supervisor.
 - `SinkEvent.Broken.last_good` says what the decoder can still build on. VideoToolbox refuses everything after damage until a
   complete picture, and then it is 0.
 - Pointer images keep their number for as long as the host runs, also across `HostSource.start`. A sink keeps at least 256, as many
@@ -111,6 +111,6 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 ## Chosen here, not in the design
 
 - `Input` uses USB HID numbers, because a Mac viewer and a phone don't have Windows' scan codes.
-- The port is 24870, in `remote.product`. It was free on the AI PC on December 30, 2026.
+- The port is 24870, in `bloodmoon.product`. It was free on the AI PC on December 30, 2026.
 - `HostInput`, `ViewerInput` and `Door` were added to the four interfaces asked for, so that those tracks have an end to build to.
 - The lock and Ctrl+Alt+Del requests, sound and clipboard have no messages yet. They come with their milestones.

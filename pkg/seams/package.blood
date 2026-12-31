@@ -1,6 +1,6 @@
 /// The small interfaces between the parts, so that each part can be built and tested without the others.
 Package {
-    name: "remote.seams"
+    name: "bloodmoon.seams"
     caps: []
-    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }]
+    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }]
 }

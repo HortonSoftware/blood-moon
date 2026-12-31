@@ -18,12 +18,12 @@ rights. The expected owner of each device came from the MacBook's own view of Ta
 ## Run it
 
     scripts/check.sh                                                          # on the Mac; pipe tests are skipped
-    scripts/to-windows.sh 'call scripts\env.cmd && blood test remote.who'     # on the AI PC, with the pipe tests
+    scripts/to-windows.sh 'call scripts\env.cmd && blood test bloodmoon.who'     # on the AI PC, with the pipe tests
     apps/prove-who/run.sh                                                     # the table above and the numbers below
 
 `run.sh` takes real addresses from `tailscale status` on the Mac and prints labels and verdicts only. It sends nothing to
 Tailscale except the two read-only questions `status` and `whois`. It opens no window and removes its temporary files;
-`out\prove-who.exe` stays on the AI PC.
+`prove-who.exe` stays on the AI PC.
 
 ## Numbers
 

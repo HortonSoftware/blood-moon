@@ -15,7 +15,7 @@ On the AI PC, in this checkout:
     win\trial\all.cmd            builds the trial and runs everything below, about three minutes
     win\trial\clips.cmd clean    removes the clips
 
-The scripts use fixed paths under `C:\Users\Stephen\projects\blood-remote`. `desk.ps1` runs one trial in the signed-in session
+The clips lie in `ROOT\out\windecode`, for a checkout in `ROOT\src\BRANCH`. `desk.ps1` runs one trial in the signed-in session
 through a one-off task, without a visible window, and removes the task. `win\trial` is for development and isn't shipped.
 
 ## What the card offers

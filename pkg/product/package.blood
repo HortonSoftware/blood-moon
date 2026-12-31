@@ -1,5 +1,5 @@
 /// The product's name and everything made from it, in one place.
 Package {
-    name: "remote.product"
+    name: "bloodmoon.product"
     caps: []
 }

@@ -1,5 +1,5 @@
 /// What Windows is told for a key: scan codes for places, and virtual keys for meanings.
-namespace remote.keys
+namespace bloodmoon.keys
 
 pub const NUM_LOCK: u8 = 0x53
 
@@ -66,13 +66,13 @@ pub fn to_windows(usage: u8) -> Option<WindowsKey> {
 
 /// The virtual key that types what an `InputEvent.Pad` means, whatever the host's Num Lock says: `VK_NUMPAD0` to
 /// `VK_NUMPAD9` or `VK_DECIMAL`. Send it with scan code 0.
-pub fn pad_to_windows(key: remote.wire.PadKey) -> u8 {
+pub fn pad_to_windows(key: bloodmoon.wire.PadKey) -> u8 {
     match key { .Digit(d) => 0x60 + d % 10, .Decimal => 0x6E }
 }
 
 /// The digit or point on a number-pad key, or `.None` for every other key. A Windows viewer sends it as a `Pad` while its
 /// own Num Lock is on, and the key itself as a `Key` while it is off.
-pub fn pad_key(usage: u8) -> Option<remote.wire.PadKey> {
+pub fn pad_key(usage: u8) -> Option<bloodmoon.wire.PadKey> {
     match usage {
         0x62 => .Some(.Digit(0))
         0x63 => .Some(.Decimal)

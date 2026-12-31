@@ -1,5 +1,5 @@
 /// Windows: the window with the picture. This file has the arithmetic, which any computer can test.
-namespace remote.win.show
+namespace bloodmoon.win.show
 
 /// A place in a window, in pixels.
 @derive(Copy, Eq, Show)
@@ -11,7 +11,7 @@ pub struct Area {
 }
 
 /// The largest place in `room` with the shape of `picture`, in the middle.
-pub fn fit(picture: remote.picture.Size, room: remote.picture.Size) -> Area {
+pub fn fit(picture: bloodmoon.picture.Size, room: bloodmoon.picture.Size) -> Area {
     if !picture.is_usable() || room.width == 0 || room.height == 0 { return Area { left: 0, top: 0, width: 0, height: 0 } }
     let pw = picture.width.to_u64()
     let ph = picture.height.to_u64()
@@ -33,7 +33,7 @@ pub struct Mix {
 }
 
 /// The lines for red, green and blue, from the definitions in ITU-T H.273.
-pub fn mixes(c: remote.picture.Color) -> [Mix; 3] {
+pub fn mixes(c: bloodmoon.picture.Color) -> [Mix; 3] {
     let (kr, kb): (f64, f64) = if c.matrix == .Bt601 { (0.299, 0.114) } else { (0.2126, 0.0722) }
     let kg = 1.0 - kr - kb
     let full = c.range == .Full

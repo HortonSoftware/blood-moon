@@ -12,11 +12,11 @@ seen a picture in a window, pressed a key in it or measured the time to the disp
 
     . scripts/env.sh
     scripts/check.sh                                   # check, lint, all tests
-    blood test remote.mac.decode remote.mac.show remote.mac.input remote.keys
-    blood test remote.mac.show -k lossy --seeds 0:300
-    blood test remote.keys --seeds 0:300
+    blood test bloodmoon.mac.decode bloodmoon.mac.show bloodmoon.mac.input bloodmoon.keys
+    blood test bloodmoon.mac.show -k lossy --seeds 0:300
+    blood test bloodmoon.keys --seeds 0:300
     mac/decode/clips/make.sh out/clips big             # the big_* clips for measuring (ffmpeg with x265)
-    blood build remote.mac.proof.main -o out/proof
+    blood build bloodmoon.mac.proof.main -o out/proof
     out/proof measure out/clips/big_2160.clip          # no window
     out/proof measure out/clips/big_2160_444.clip hevc444
     out/proof hidden  out/clips/big_2160.clip          # the whole window for 4 seconds, never on the screen
@@ -89,10 +89,10 @@ for a window that isn't seen, so all but one frame of each run count as not show
 
 ## For whoever joins the parts
 
-- A package that depends on `remote.mac.decode`, `remote.mac.show` or `remote.mac.input` needs `allow_ffi: true` there.
+- A package that depends on `bloodmoon.mac.decode`, `bloodmoon.mac.show` or `bloodmoon.mac.input` needs `allow_ffi: true` there.
 - AppKit belongs to the main thread and stops the loop while someone drags the window. Run the session and `MetalSink` on
   another thread, as `mac/proof/proof.blood` does. `Board` and the inbox of `Hands` are the only things they share.
-- `mac/decode/nal.blood` cuts Annex B data into units. `remote.stream` may take that over.
+- `mac/decode/nal.blood` cuts Annex B data into units. `bloodmoon.stream` may take that over.
 
 ## Contract changes wanted (none made here)
 

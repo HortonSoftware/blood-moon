@@ -1,5 +1,5 @@
 /// What can be checked without Windows: the pointer's three forms, the clock's arithmetic and the test card.
-namespace remote.win.capture
+namespace bloodmoon.win.capture
 
 priv fn raw(kind: ShapeKind, width: u32, rows: u32, pitch: u32, data: [u8]) -> RawShape {
     RawShape { kind, width, rows, pitch, hot_x: 1, hot_y: 0, data }
@@ -39,8 +39,8 @@ test "a large pointer is shrunk to what the wire takes, and every image goes thr
     assert p.width == 200 && p.height == 100
     assert p.hot_x == 199 && p.hot_y == 99
     let packet: Vec<u8> = []
-    for i in 0..remote.wire.shape_parts(p.data.len()) {
-        remote.wire.write(mut packet, .Host, remote.wire.Packet { session: 1, number: i + 1, message: .Shape(p.part(i)?) })?
+    for i in 0..bloodmoon.wire.shape_parts(p.data.len()) {
+        bloodmoon.wire.write(mut packet, .Host, bloodmoon.wire.Packet { session: 1, number: i + 1, message: .Shape(p.part(i)?) })?
     }
 }
 

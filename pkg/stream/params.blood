@@ -1,5 +1,5 @@
 /// Sequence and picture parameter sets (H.265 sections 7.3.2.2, 7.3.2.3 and annex E).
-namespace remote.stream
+namespace bloodmoon.stream
 
 /// One picture in a reference set: how far away it is in display order, and whether the frame itself uses it.
 @derive(Copy, Eq, Show)
@@ -43,7 +43,7 @@ pub struct Sps {
     pub width: u32,
     pub height: u32,
     /// The part to show, and where it begins.
-    pub shown: remote.picture.Size,
+    pub shown: bloodmoon.picture.Size,
     pub left: u32,
     pub top: u32,
     pub luma_bits: u32,
@@ -243,8 +243,8 @@ priv fn take_sps(unit: [u8]) -> (u32, Sps) fails { StreamError } {
     let id = ue(mut b, 15)?
     let chroma = ue(mut b, 3)?
     if chroma == 3 && flag(mut b)? { fail .Unsupported(.SeparatePlanes) }
-    let width = ue(mut b, remote.picture.MAX_SIDE)?
-    let height = ue(mut b, remote.picture.MAX_SIDE)?
+    let width = ue(mut b, bloodmoon.picture.MAX_SIDE)?
+    let height = ue(mut b, bloodmoon.picture.MAX_SIDE)?
     need(width > 0 && height > 0)?
     let left: u32 = 0
     let right: u32 = 0
@@ -259,7 +259,7 @@ priv fn take_sps(unit: [u8]) -> (u32, Sps) fails { StreamError } {
         bottom = ue(mut b, height)? * down
     }
     need(left + right < width && top + bottom < height)?
-    let shown = remote.picture.Size { width: width - left - right, height: height - top - bottom }
+    let shown = bloodmoon.picture.Size { width: width - left - right, height: height - top - bottom }
     let luma_bits = ue(mut b, 8)? + 8
     let chroma_bits = ue(mut b, 8)? + 8
     let log2_poc = ue(mut b, 12)? + 4
@@ -419,8 +419,8 @@ priv fn take_pps(unit: [u8]) -> (u32, Pps) fails { StreamError } {
         let widths: Vec<u32> = []
         let heights: Vec<u32> = []
         if !even {
-            for _ in 1..columns { widths.push(ue(mut b, remote.picture.MAX_SIDE)? + 1) }
-            for _ in 1..rows { heights.push(ue(mut b, remote.picture.MAX_SIDE)? + 1) }
+            for _ in 1..columns { widths.push(ue(mut b, bloodmoon.picture.MAX_SIDE)? + 1) }
+            for _ in 1..rows { heights.push(ue(mut b, bloodmoon.picture.MAX_SIDE)? + 1) }
         }
         let filter_across = flag(mut b)?
         tiles = .Some(Tiles { columns, rows, even, widths, heights, filter_across })

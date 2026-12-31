@@ -1,8 +1,8 @@
 @echo off
 rem Development only: makes the synthetic clips for proof G, and ffmpeg's software decode of each to compare with.
-rem About 4 GB in out\windecode. A finished file is not made again. `clips.cmd clean` removes them. A few threads at low priority: other work runs here.
+rem About 4 GB in ROOT\out\windecode, shared by the checkouts in ROOT\src. A finished file is not made again. `clips.cmd clean` removes them. A few threads at low priority: other work runs here.
 setlocal
-set "D=C:\Users\Stephen\projects\blood-remote\out\windecode"
+for %%d in ("%~dp0..\..\..\..\out\windecode") do set "D=%%~fd"
 if "%1"=="clean" (
     del /q "%D%\*.hevc" "%D%\*.raw" "%D%\*.src" "%D%\part.tmp" & exit /b 0
 )

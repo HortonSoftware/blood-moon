@@ -1,3 +1,6 @@
+# This computer's own settings. See local.env.example
+local.env
+
 # Compiler store, caches and build results
 .cache/
 .blood/

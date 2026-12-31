@@ -1,5 +1,5 @@
 /// Tailscale's local service on Windows: HTTP over a named pipe.
-namespace remote.who
+namespace bloodmoon.who
 
 /// Tailscale's own pipe. Windows lets only administrators make a pipe under this prefix, so no ordinary program can
 /// stand in for it while Tailscale is stopped.

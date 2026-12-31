@@ -1,5 +1,5 @@
 /// The decoder against ffmpeg's software decoder, byte for byte, and with frames that are lost, late or damaged.
-namespace remote.mac.decode
+namespace bloodmoon.mac.decode
 
 priv extern service Peek {
     fn lock(p: Ref, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
@@ -12,15 +12,15 @@ priv extern service Peek {
     fn references(p: Ref) -> i64 = "CFGetRetainCount"
 }
 
-priv fn stream(codec: remote.wire.Codec, width: u32, height: u32) -> remote.wire.StreamConfig {
-    remote.wire.StreamConfig {
-        config: 1, codec, size: remote.picture.Size { width, height }, rate: 60,
-        color: remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Bt709 },
+priv fn stream(codec: bloodmoon.wire.Codec, width: u32, height: u32) -> bloodmoon.wire.StreamConfig {
+    bloodmoon.wire.StreamConfig {
+        config: 1, codec, size: bloodmoon.picture.Size { width, height }, rate: 60,
+        color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Bt709 },
     }
 }
 
-priv fn frame(n: u32, base: u32, data: Vec<u8>) -> remote.wire.Frame {
-    remote.wire.Frame { config: 1, frame: n, base, shown_us: n.to_u64() * 100, encoded_us: n.to_u64() * 100, data: data.clone() }
+priv fn frame(n: u32, base: u32, data: Vec<u8>) -> bloodmoon.wire.Frame {
+    bloodmoon.wire.Frame { config: 1, frame: n, base, shown_us: n.to_u64() * 100, encoded_us: n.to_u64() * 100, data: data.clone() }
 }
 
 priv struct Clip { frames: Vec<Vec<u8>>, sums: Vec<u32> }
@@ -37,7 +37,7 @@ priv fn clip(name: str, h264: bool) -> Clip needs { std.sys.Fs } fails { std.sys
 }
 
 /// The Adler-32 of the planes Y, U and V, as ffmpeg's `framecrc` counts it, and gives the picture back.
-priv fn sum(move p: remote.picture.Picture) -> u32 needs { std.Unsafe, Media, Peek } {
+priv fn sum(move p: bloodmoon.picture.Picture) -> u32 needs { std.Unsafe, Media, Peek } {
     let buffer: u64 = match p.handle() { .CoreVideo { buffer } => buffer, _ => 0 }
     let r = Ref { raw: buffer }
     let size = p.about().size
@@ -64,9 +64,9 @@ priv fn sum(move p: remote.picture.Picture) -> u32 needs { std.Unsafe, Media, Pe
 }
 
 /// Decodes a clip in which each frame builds on the one before, and compares every picture.
-priv fn matches(name: str, s: remote.wire.StreamConfig, layout: remote.picture.Layout) -> u64
-    needs { std.sys.Fs, std.Unsafe, Media, Peek, remote.seams.PacketClock }
-    fails { std.sys.IoError, std.Malformed, BadFrame, NoPicture, remote.seams.SinkError } {
+priv fn matches(name: str, s: bloodmoon.wire.StreamConfig, layout: bloodmoon.picture.Layout) -> u64
+    needs { std.sys.Fs, std.Unsafe, Media, Peek, bloodmoon.seams.PacketClock }
+    fails { std.sys.IoError, std.Malformed, BadFrame, NoPicture, bloodmoon.seams.SinkError } {
     let c = clip(name, s.codec == .H264)?
     let d = Decoder.open(s)?
     defer Decoder.close(move d)
@@ -91,7 +91,7 @@ test "HEVC 4:2:0 pictures are the same bytes as a software decode" {
 test "full range, several slices and a size that isn't a multiple of 8 stay as they were sent" {
     provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
         let s = stream(.Hevc420, 638, 358)
-        s.color = remote.picture.Color { matrix: .Bt601, range: .Full, transfer: .Srgb }
+        s.color = bloodmoon.picture.Color { matrix: .Bt601, range: .Full, transfer: .Srgb }
         assert matches("slices", s, .Nv12)? == 12
     }
 }
@@ -121,8 +121,8 @@ test "H.264 pictures are the same bytes as a software decode" {
 }
 
 /// The outcome of one frame: its checksum, or why there is none.
-priv fn outcome(mut d: Decoder, f: remote.wire.Frame) -> Result<u32, NoPicture>
-    needs { std.Unsafe, Media, Peek, remote.seams.PacketClock } {
+priv fn outcome(mut d: Decoder, f: bloodmoon.wire.Frame) -> Result<u32, NoPicture>
+    needs { std.Unsafe, Media, Peek, bloodmoon.seams.PacketClock } {
     try { let p = d.decode(f)?; .Ok(sum(move p)) } catch { e => .Err(e) }
 }
 

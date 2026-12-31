@@ -1,12 +1,12 @@
 /// The interfaces fit together: a simulated screen goes through real packets and a bad network to a simulated window.
-namespace remote.sim
+namespace bloodmoon.sim
 
 priv const S: u64 = 77
 
-priv fn wanted() -> remote.seams.Wanted {
-    remote.seams.Wanted {
-        codecs: remote.wire.CodecSet.new().with(.Hevc420),
-        largest: remote.picture.Size { width: 3840, height: 2160 },
+priv fn wanted() -> bloodmoon.seams.Wanted {
+    bloodmoon.seams.Wanted {
+        codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420),
+        largest: bloodmoon.picture.Size { width: 3840, height: 2160 },
         bits_per_second: 40_000_000,
     }
 }
@@ -50,48 +50,48 @@ test "the memory socket keeps packets apart and cuts oversized ones" {
         NetControl.deliver(them, [1, 2])
         NetControl.deliver(them, Vec.filled<u8>(3000, 5))
         let into: Vec<u8> = [9, 9, 9]
-        assert remote.seams.PacketNet.receive(mut into, 0)? == .Some(them)
+        assert bloodmoon.seams.PacketNet.receive(mut into, 0)? == .Some(them)
         assert into == [1u8, 2u8]
-        assert remote.seams.PacketNet.receive(mut into, 0)? == .Some(them)
+        assert bloodmoon.seams.PacketNet.receive(mut into, 0)? == .Some(them)
         assert into.len() == 1201
-        assert (try remote.wire.parse(into, .Host)) is .Err(_)
-        assert remote.seams.PacketNet.receive(mut into, 0)? is .None
-        remote.seams.PacketNet.send(them, [7])?
+        assert (try bloodmoon.wire.parse(into, .Host)) is .Err(_)
+        assert bloodmoon.seams.PacketNet.receive(mut into, 0)? is .None
+        bloodmoon.seams.PacketNet.send(them, [7])?
         assert NetControl.take_sent() == [Parcel { address: them, packet: [7] }]
         assert NetControl.take_sent().len() == 0
         NetControl.set_error(.Some(.AddressGone))
-        assert (try remote.seams.PacketNet.send(them, [7])) is .Err(.AddressGone)
+        assert (try bloodmoon.seams.PacketNet.send(them, [7])) is .Err(.AddressGone)
     }
 }
 
 /// Sends every frame of `count` steps over `l`, puts them together with no repair at all, and shows the whole ones.
-priv fn run(mut l: Link, count: u64) needs { remote.seams.PacketClock, ClockControl, remote.seams.HostSource, remote.seams.ViewerSink }
-    fails { remote.wire.WireError, remote.seams.SourceError, remote.seams.SinkError } {
+priv fn run(mut l: Link, count: u64) needs { bloodmoon.seams.PacketClock, ClockControl, bloodmoon.seams.HostSource, bloodmoon.seams.ViewerSink }
+    fails { bloodmoon.wire.WireError, bloodmoon.seams.SourceError, bloodmoon.seams.SinkError } {
     let number: u64 = 0
     let packet: Vec<u8> = []
     // The one frame being put together, and how many of its parts are here.
-    let open: Option<remote.wire.Frame> = .None
+    let open: Option<bloodmoon.wire.Frame> = .None
     let have: u64 = 0
-    remote.seams.HostSource.start(wanted())?
+    bloodmoon.seams.HostSource.start(wanted())?
     for _ in 0..count {
-        while remote.seams.HostSource.next(0)? is .Some(event) {
+        while bloodmoon.seams.HostSource.next(0)? is .Some(event) {
             match event {
-                .Stream(c) => remote.seams.ViewerSink.open(c)?
-                .Frame(f) => for i in 0..remote.wire.frame_parts(f.data.len()) {
+                .Stream(c) => bloodmoon.seams.ViewerSink.open(c)?
+                .Frame(f) => for i in 0..bloodmoon.wire.frame_parts(f.data.len()) {
                     number += 1
-                    remote.wire.write(mut packet, .Host, remote.wire.Packet { session: S, number, message: .Video(f.part(i)?) })?
-                    l.send(remote.seams.PacketClock.now_us(), packet)
+                    bloodmoon.wire.write(mut packet, .Host, bloodmoon.wire.Packet { session: S, number, message: .Video(f.part(i)?) })?
+                    l.send(bloodmoon.seams.PacketClock.now_us(), packet)
                 }
                 .Pointer(_) | .Shape(_) | .Status(_) => ()
             }
         }
         ClockControl.advance(1000)
-        while l.receive(remote.seams.PacketClock.now_us()) is .Some(arrived) {
-            let .Video(p) = remote.wire.parse(arrived, .Host)?.message else { continue }
+        while l.receive(bloodmoon.seams.PacketClock.now_us()) is .Some(arrived) {
+            let .Video(p) = bloodmoon.wire.parse(arrived, .Host)?.message else { continue }
             let same = if open is .Some(f) { f.frame == p.frame } else { false }
             if !same {
                 have = 0
-                open = .Some(remote.wire.Frame {
+                open = .Some(bloodmoon.wire.Frame {
                     config: p.config,
                     frame: p.frame,
                     base: p.base,
@@ -101,11 +101,11 @@ priv fn run(mut l: Link, count: u64) needs { remote.seams.PacketClock, ClockCont
                 })
             }
             let .Some(f) = std.mem.take(mut open) else { continue }
-            let at = p.index.to_u64() * remote.wire.PART_LEN
+            let at = p.index.to_u64() * bloodmoon.wire.PART_LEN
             f.data.copy_from_slice(at, p.data, 0, p.data.len())
             have += 1
-            if have == remote.wire.frame_parts(f.data.len()) {
-                remote.seams.ViewerSink.show(move f)?
+            if have == bloodmoon.wire.frame_parts(f.data.len()) {
+                bloodmoon.seams.ViewerSink.show(move f)?
                 open = .None
             } else {
                 open = .Some(move f)
@@ -122,7 +122,7 @@ test "a simulated screen reaches a simulated window through real packets" {
         // One second at 60 a second, less the one still under way.
         assert decoded.len() >= 59
         for i in 0..decoded.len() { assert decoded[i].to_u64() == i + 1 }
-        while remote.seams.ViewerSink.poll() is .Some(e) { assert e is .Shown { .. } }
+        while bloodmoon.seams.ViewerSink.poll() is .Some(e) { assert e is .Shown { .. } }
     }
 }
 
@@ -131,23 +131,23 @@ test "with loss and no repair the sink says what is broken, and the source can b
         let l = Link.new(LinkShape { loss_permille: 20 }, 5)
         run(mut l, 1000)?
         let broken: u64 = 0
-        while remote.seams.ViewerSink.poll() is .Some(e) { if e is .Broken { .. } { broken += 1 } }
+        while bloodmoon.seams.ViewerSink.poll() is .Some(e) { if e is .Broken { .. } { broken += 1 } }
         assert broken > 0
         // Ask for a complete picture, as a viewer with nothing would.
-        remote.seams.HostSource.build_on(0)
+        bloodmoon.seams.HostSource.build_on(0)
         ClockControl.advance(FRAME_US)
-        let .Some(.Frame(f)) = remote.seams.HostSource.next(0)? else { fail remote.seams.SourceError.NoScreen }
+        let .Some(.Frame(f)) = bloodmoon.seams.HostSource.next(0)? else { fail bloodmoon.seams.SourceError.NoScreen }
         assert f.base == 0 && f.data.len() == COMPLETE_LEN
         let n = f.frame
-        remote.seams.ViewerSink.show(move f)?
-        assert remote.seams.ViewerSink.poll() is .Some(.Shown { frame, .. }) && frame == n
+        bloodmoon.seams.ViewerSink.show(move f)?
+        assert bloodmoon.seams.ViewerSink.poll() is .Some(.Shown { frame, .. }) && frame == n
     }
 }
 
 test "a source refuses a viewer that can decode nothing it makes" {
     provide { ManualClock, SimSource } {
-        let none = remote.seams.Wanted { codecs: remote.wire.CodecSet.new(), ..wanted() }
-        assert (try remote.seams.HostSource.start(none)) is .Err(.NoCodec)
-        assert remote.seams.HostSource.next(0)? is .None
+        let none = bloodmoon.seams.Wanted { codecs: bloodmoon.wire.CodecSet.new(), ..wanted() }
+        assert (try bloodmoon.seams.HostSource.start(none)) is .Err(.NoCodec)
+        assert bloodmoon.seams.HostSource.next(0)? is .None
     }
 }

@@ -1,14 +1,14 @@
 /// Mac: a program that plays a recorded clip through the viewer's parts, to measure them and to try the window.
 Package {
-    name: "remote.mac.proof"
-    entry: "remote.mac.proof.main"
+    name: "bloodmoon.mac.proof"
+    entry: "bloodmoon.mac.proof.main"
     deps: [
-        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.product" },
-        Dep { name: "remote.mac.decode", allow_ffi: true }, Dep { name: "remote.mac.show", allow_ffi: true },
-        Dep { name: "remote.mac.input", allow_ffi: true },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.product" },
+        Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.mac.show", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.input", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["remote_mac_play", "pthread_create", "pthread_join", "usleep"]
+        symbols: ["bloodmoon_mac_play", "pthread_create", "pthread_join", "usleep"]
         macos: Link { frameworks: ["AppKit"] }
     }
 }

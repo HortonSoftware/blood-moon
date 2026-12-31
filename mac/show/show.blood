@@ -1,3 +1,3 @@
 /// Mac: the window with the picture, as `ViewerSink`.
 /// Nothing is here yet.
-namespace remote.mac.show
+namespace bloodmoon.mac.show

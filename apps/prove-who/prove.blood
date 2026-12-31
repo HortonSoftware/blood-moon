@@ -5,7 +5,7 @@
 ///     prove-who supervised LABEL=ADDRESS...     a worker with few rights asks through the supervisor, crashes once, and is
 ///                                               started again
 ///     prove-who hold                            a supervisor with a worker that never ends, until somebody stops it
-namespace remote.who.prove
+namespace bloodmoon.who.prove
 
 shareable extern service Rights {
     fn this_process() -> u64 = "GetCurrentProcess"
@@ -22,11 +22,11 @@ fn put(at: u64, bytes: [u8]) needs { Rights } { let _ = Rights.poke(at, bytes, s
 
 /// Takes every privilege away from this process for good and lowers it to Windows' low integrity level, where it can't
 /// open or change what belongs to normal programs. Pipes that are already open keep working.
-fn drop_rights() -> bool needs { Rights, remote.who.Win } {
+fn drop_rights() -> bool needs { Rights, bloodmoon.who.Win } {
     let token: u64 = 0
     // Query, adjust privileges, adjust default (which the level needs).
     if Rights.open_token(Rights.this_process(), 0xa8, mut token) == 0 { return false }
-    let block = remote.who.Win.heap_alloc(remote.who.Win.heap(), 8, std.ffi.CSize.from_u64(4096))
+    let block = bloodmoon.who.Win.heap_alloc(bloodmoon.who.Win.heap(), 8, std.ffi.CSize.from_u64(4096))
     let n: u32 = 0
     // 3: the privileges, as a count and then 12 bytes each, the last 4 of which say what to do. 4: remove.
     if Rights.get(token, 3, block, 4096, mut n) == 0 { return false }
@@ -62,7 +62,7 @@ fn callers(args: [str]) -> Vec<Caller> fails { std.Malformed } {
 }
 
 /// Without the device's ID.
-fn word(a: remote.seams.Admission) -> str {
+fn word(a: bloodmoon.seams.Admission) -> str {
     match a {
         .Allowed { .. } => "allowed"
         .Refused(why) => "refused, ${why}"
@@ -71,13 +71,13 @@ fn word(a: remote.seams.Admission) -> str {
 
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
-fn door(list: Vec<Caller>) needs { remote.seams.Door, std.sys.Stdio, std.sys.Clock } {
-    for c in list { say("${c.label}: ${word(remote.seams.Door.admit(c.address))}") }
+fn door(list: Vec<Caller>) needs { bloodmoon.seams.Door, std.sys.Stdio, std.sys.Clock } {
+    for c in list { say("${c.label}: ${word(bloodmoon.seams.Door.admit(c.address))}") }
     if list.is_empty() { return }
     let us: Vec<u64> = []
     for _ in 0..200u64 {
         let began = std.sys.Clock.now()
-        let _ = remote.seams.Door.admit(list[0].address)
+        let _ = bloodmoon.seams.Door.admit(list[0].address)
         us.push((std.sys.Clock.now() - began) / 1000)
     }
     us.sort()
@@ -85,9 +85,9 @@ fn door(list: Vec<Caller>) needs { remote.seams.Door, std.sys.Stdio, std.sys.Clo
 }
 
 /// Tells what happens and stops after two workers. The first one is meant to crash.
-layer Tell: remote.who.Minder needs { std.sys.Stdio } {
+layer Tell: bloodmoon.who.Minder needs { std.sys.Stdio } {
     let ends: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
-    fn hear(news: remote.who.WorkerNews) {
+    fn hear(news: bloodmoon.who.WorkerNews) {
         match news {
             .Started { pid } => say("supervisor: worker started, pid ${pid}")
             .CouldNotStart => say("supervisor: worker could not start")
@@ -106,17 +106,17 @@ fn worker_command(args: [str]) -> std.sys.Command needs { std.sys.Process } fail
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host, remote.who.Win, Rights } {
+    provide { std.sys.Host, bloodmoon.who.Win, Rights } {
         let args = std.os.args()
         if args.is_empty() { return 2 }
         let mode = args[0].clone()
         let list = callers(if mode == "hold" || mode == "idle" { args[1..1] } else { args[1..] })?
         if mode == "door" {
-            provide { remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()), remote.who.TailscaleDoor([]) } { door(list) }
+            provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.TailscaleDoor([]) } { door(list) }
             return 0
         }
         if mode == "missing" {
-            provide { remote.who.PipeApi("\\\\.\\pipe\\remote-who-nobody"), remote.who.TailscaleDoor([]) } { door(list) }
+            provide { bloodmoon.who.PipeApi("\\\\.\\pipe\\bloodmoon-who-nobody"), bloodmoon.who.TailscaleDoor([]) } { door(list) }
             return 0
         }
         if mode == "supervised" || mode == "hold" {
@@ -124,8 +124,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             let words: Vec<str> = if mode == "hold" { ["idle"] } else { ["work"] }
             if mode == "supervised" { for a in args[1..] { words.push(a.clone()) } }
             let worker = worker_command(words)?
-            provide { remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()), remote.who.TailscaleDoor([]), Tell } {
-                remote.who.supervise(worker, .Inherit)
+            provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.TailscaleDoor([]), Tell } {
+                bloodmoon.who.supervise(worker, .Inherit)
             }
             return 0
         }
@@ -136,11 +136,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         if mode != "work" { return 2 }
         say("worker: rights dropped: ${drop_rights()}")
         // What a worker with few rights gets when it goes to Tailscale by itself.
-        provide { remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone()) } {
-            let alone: Result<Vec<u8>, remote.who.NoAnswer> = try remote.who.LocalApi.get("/localapi/v0/status?peers=false")
+        provide { bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()) } {
+            let alone: Result<Vec<u8>, bloodmoon.who.NoAnswer> = try bloodmoon.who.LocalApi.get("/localapi/v0/status?peers=false")
             if alone is .Err(why) { say("worker: Tailscale directly: ${why}") } else { say("worker: Tailscale directly: ANSWERED") }
         }
-        provide { remote.who.SupervisorDoor } { door(list) }
+        provide { bloodmoon.who.SupervisorDoor } { door(list) }
         // A crash, so that the supervisor has to start it again.
         9
     }

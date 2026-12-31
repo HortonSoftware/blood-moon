@@ -1,11 +1,11 @@
 /// Measures the Windows host source: proof B of the design. A tool for development, never shipped.
 Package {
-    name: "remote.win.hostproof"
-    entry: "remote.win.hostproof.main"
+    name: "bloodmoon.win.hostproof"
+    entry: "bloodmoon.win.hostproof.main"
     deps: [
-        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" },
-        Dep { name: "remote.win.capture", allow_ffi: true },
-        Dep { name: "remote.win.encode", allow_ffi: true },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.win.encode", allow_ffi: true },
     ]
     ffi: Ffi {
         symbols: ["GetCurrentProcess", "GetProcessTimes"]

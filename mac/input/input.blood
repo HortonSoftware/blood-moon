@@ -3,7 +3,7 @@
 ///
 /// The window's thread gives each event to `Hands`, which leaves what it means in an inbox. `WindowInput` empties the
 /// inbox and may do so on another thread.
-namespace remote.mac.input
+namespace bloodmoon.mac.input
 
 @derive(Copy) @repr(transparent)
 pub struct Event { priv raw: u64 }
@@ -67,14 +67,14 @@ priv const MAX_WAITING: u64 = 4096
 
 /// The person's hands on this Mac, while the window has the focus.
 pub struct Hands {
-    priv keyboard: remote.keys.MacKeyboard,
+    priv keyboard: bloodmoon.keys.MacKeyboard,
     priv inbox: u64,
     priv focused: bool,
     /// Buttons that are down on the host.
     priv buttons: Vec<i64>,
     /// The size of the host's picture, and the last place of the pointer on it.
-    priv size: remote.picture.Size,
-    priv at: remote.wire.Spot,
+    priv size: bloodmoon.picture.Size,
+    priv at: bloodmoon.wire.Spot,
     priv scroll_x: f64,
     priv scroll_y: f64,
     /// The Mac's own pointer stays to be seen, because nothing is moved on the host.
@@ -83,10 +83,10 @@ pub struct Hands {
 
 /// New hands with an empty inbox.
 pub fn Hands.new() -> Hands {
-    let empty: std.VecDeque<remote.seams.ViewerAct> = std.VecDeque.new()
+    let empty: std.VecDeque<bloodmoon.seams.ViewerAct> = std.VecDeque.new()
     Hands {
-        keyboard: remote.keys.MacKeyboard.new(), inbox: std.hot.box_new_shared<std.VecDeque<remote.seams.ViewerAct>>(move empty),
-        focused: false, buttons: [], size: remote.picture.Size { width: 1, height: 1 }, at: remote.wire.Spot { x: 0, y: 0 },
+        keyboard: bloodmoon.keys.MacKeyboard.new(), inbox: std.hot.box_new_shared<std.VecDeque<bloodmoon.seams.ViewerAct>>(move empty),
+        focused: false, buttons: [], size: bloodmoon.picture.Size { width: 1, height: 1 }, at: bloodmoon.wire.Spot { x: 0, y: 0 },
         scroll_x: 0.0, scroll_y: 0.0, only_looks: false,
     }
 }
@@ -101,11 +101,11 @@ pub fn Hands.host_released(mut h: Hands) { h.keyboard.host_released() }
 pub fn Hands.inbox(h: Hands) -> u64 { h.inbox }
 
 /// Leaves an act in the inbox. The other thread holds the inbox for a moment at most, so this tries until it is free.
-priv fn put(inbox: u64, act: remote.seams.ViewerAct) {
-    while std.hot.try_with_box_mut<std.VecDeque<remote.seams.ViewerAct>, ()>(inbox, { mut q => add(mut q, act.clone()) }) is .None {}
+priv fn put(inbox: u64, act: bloodmoon.seams.ViewerAct) {
+    while std.hot.try_with_box_mut<std.VecDeque<bloodmoon.seams.ViewerAct>, ()>(inbox, { mut q => add(mut q, act.clone()) }) is .None {}
 }
 
-priv fn add(mut q: std.VecDeque<remote.seams.ViewerAct>, move act: remote.seams.ViewerAct) {
+priv fn add(mut q: std.VecDeque<bloodmoon.seams.ViewerAct>, move act: bloodmoon.seams.ViewerAct) {
     // Only the newest of several moves in a row matters.
     let again = act is .Motion(_) && (match q.back() { .Some(last) => last is .Motion(_), .None => false })
     if again { let _ = q.pop_back() }
@@ -116,7 +116,7 @@ priv fn add(mut q: std.VecDeque<remote.seams.ViewerAct>, move act: remote.seams.
     q.push_back(move act)
 }
 
-priv fn Hands.send(h: Hands, acts: Vec<remote.keys.KeyAct>) -> Wish {
+priv fn Hands.send(h: Hands, acts: Vec<bloodmoon.keys.KeyAct>) -> Wish {
     let wish: Wish = .Nothing
     for a in acts {
         match a {
@@ -130,8 +130,8 @@ priv fn Hands.send(h: Hands, acts: Vec<remote.keys.KeyAct>) -> Wish {
 
 /// The place on the wire for a part of the picture from 0 to 1. Pixels are counted first, so that the host gets back
 /// exactly the pixel under the pointer. Places beside the picture count as its edge.
-pub fn spot(x: f64, y: f64, size: remote.picture.Size) -> remote.wire.Spot {
-    remote.wire.Spot { x: along(x, size.width.to_u64()), y: along(y, size.height.to_u64()) }
+pub fn spot(x: f64, y: f64, size: bloodmoon.picture.Size) -> bloodmoon.wire.Spot {
+    bloodmoon.wire.Spot { x: along(x, size.width.to_u64()), y: along(y, size.height.to_u64()) }
 }
 
 priv fn along(part: f64, pixels: u64) -> u16 {
@@ -141,7 +141,7 @@ priv fn along(part: f64, pixels: u64) -> u16 {
 }
 
 /// The size of the host's picture has changed.
-pub fn Hands.set_size(mut h: Hands, size: remote.picture.Size) { if size.is_usable() { h.size = size } }
+pub fn Hands.set_size(mut h: Hands, size: bloodmoon.picture.Size) { if size.is_usable() { h.size = size } }
 
 /// Tells it whether the window has the focus, with the modifier keys of this moment.
 pub fn Hands.focus(mut h: Hands, focused: bool, flags: u64) {
@@ -153,7 +153,7 @@ pub fn Hands.focus(mut h: Hands, focused: bool, flags: u64) {
 }
 
 /// Takes in one event. `place` is where it happened on the picture: see `Window.place_of`.
-pub fn Hands.take(mut h: Hands, seen: Seen, place: Option<remote.mac.show.Point>) -> Wish {
+pub fn Hands.take(mut h: Hands, seen: Seen, place: Option<bloodmoon.mac.show.Point>) -> Wish {
     if !h.focused { return .Nothing }
     match seen {
         .Key { code, down, flags } => {
@@ -195,20 +195,20 @@ pub fn Hands.take(mut h: Hands, seen: Seen, place: Option<remote.mac.show.Point>
 }
 
 /// True when a place lies on the picture.
-pub fn is_on_picture(place: Option<remote.mac.show.Point>) -> bool {
+pub fn is_on_picture(place: Option<bloodmoon.mac.show.Point>) -> bool {
     match place { .Some(p) => p.x >= 0.0 && p.x < 1.0 && p.y >= 0.0 && p.y < 1.0, .None => false }
 }
 
-priv fn Hands.move_to(mut h: Hands, place: Option<remote.mac.show.Point>) {
+priv fn Hands.move_to(mut h: Hands, place: Option<bloodmoon.mac.show.Point>) {
     if place is .Some(p) { h.at = spot(p.x, p.y, h.size) }
 }
 
 priv fn Hands.tell_motion(h: Hands) {
-    put(h.inbox, .Motion(remote.wire.Motion { at: h.at, scroll_x: h.scroll_x.to_i64(), scroll_y: h.scroll_y.to_i64() }))
+    put(h.inbox, .Motion(bloodmoon.wire.Motion { at: h.at, scroll_x: h.scroll_x.to_i64(), scroll_y: h.scroll_y.to_i64() }))
 }
 
 priv fn Hands.press(mut h: Hands, number: i64, down: bool) {
-    let button: remote.wire.Button = match number { 0 => .Left, 1 => .Right, 2 => .Middle, 3 => .Back, 4 => .Forward, _ => return () }
+    let button: bloodmoon.wire.Button = match number { 0 => .Left, 1 => .Right, 2 => .Middle, 3 => .Back, 4 => .Forward, _ => return () }
     let was = h.buttons.contains(number)
     if down == was { return () }
     if down { h.buttons.push(number) } else { h.buttons.retain({ b => b != number }) }
@@ -223,10 +223,10 @@ pub fn Hands.settle(mut h: Hands, pressed: u64) {
 
 /// One round of the window's thread: takes the events that are there, waiting up to `seconds` for the first, and brings
 /// everything up to date.
-pub fn Hands.round(mut h: Hands, mut w: remote.mac.show.Window, size: remote.picture.Size, seconds: f64)
-    needs { std.Unsafe, Events, remote.mac.show.Kit, remote.mac.show.Metal } {
-    let pool = remote.mac.show.Metal.pool_push()
-    defer remote.mac.show.Metal.pool_pop(pool)
+pub fn Hands.round(mut h: Hands, mut w: bloodmoon.mac.show.Window, size: bloodmoon.picture.Size, seconds: f64)
+    needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+    let pool = bloodmoon.mac.show.Metal.pool_push()
+    defer bloodmoon.mac.show.Metal.pool_pop(pool)
     h.set_size(size)
     let wait = seconds
     while w.next_event(wait) is .Some(event) {
@@ -234,7 +234,7 @@ pub fn Hands.round(mut h: Hands, mut w: remote.mac.show.Window, size: remote.pic
         h.focus(w.has_focus(), Events.flags_now(Events.event_class()))
         let seen = see(event)
         let ours = w.owns(event)
-        let place: Option<remote.mac.show.Point> = if ours { w.place_of(event) } else { .None }
+        let place: Option<bloodmoon.mac.show.Point> = if ours { w.place_of(event) } else { .None }
         let wish: Wish = if ours { h.take(seen, place) } else { .Nothing }
         match wish {
             .Leave => w.close()
@@ -252,13 +252,13 @@ pub fn Hands.round(mut h: Hands, mut w: remote.mac.show.Window, size: remote.pic
 }
 
 /// The acts in an inbox, for the session.
-pub layer WindowInput(inbox: u64): remote.seams.ViewerInput {
-    fn poll() -> Option<remote.seams.ViewerAct> { take_act(inbox) }
+pub layer WindowInput(inbox: u64): bloodmoon.seams.ViewerInput {
+    fn poll() -> Option<bloodmoon.seams.ViewerAct> { take_act(inbox) }
 }
 
 /// The oldest act in an inbox, for code that has no layer.
-pub fn take_act(inbox: u64) -> Option<remote.seams.ViewerAct> {
+pub fn take_act(inbox: u64) -> Option<bloodmoon.seams.ViewerAct> {
     loop {
-        if std.hot.try_with_box_mut<std.VecDeque<remote.seams.ViewerAct>, Option<remote.seams.ViewerAct>>(inbox, { mut q => q.pop_front() }) is .Some(a) { return a }
+        if std.hot.try_with_box_mut<std.VecDeque<bloodmoon.seams.ViewerAct>, Option<bloodmoon.seams.ViewerAct>>(inbox, { mut q => q.pop_front() }) is .Some(a) { return a }
     }
 }

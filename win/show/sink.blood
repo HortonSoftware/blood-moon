@@ -1,11 +1,11 @@
 /// `ViewerSink` for Windows: decoder, drawing and window together.
-namespace remote.win.show
+namespace bloodmoon.win.show
 
 /// The picture on the screen, with the reference that `Picture.into_handle` gave.
 @derive(Copy)
 priv struct Held {
-    handle: remote.picture.Handle,
-    about: remote.picture.About,
+    handle: bloodmoon.picture.Handle,
+    about: bloodmoon.picture.About,
 }
 
 /// A frame that is decoded and not yet on its way to the screen.
@@ -17,7 +17,7 @@ priv struct Waiting {
 
 /// Everything on the card. It goes and comes as a whole when the driver restarts.
 priv struct Works {
-    card: remote.win.decode.Card,
+    card: bloodmoon.win.decode.Card,
     painter: Painter,
     chain: Chain,
     pointers: Vec<Pointer>,
@@ -28,51 +28,51 @@ priv struct Stage {
     visible: bool,
     window: Option<Window> = .None,
     works: Option<Works> = .None,
-    decoder: Option<remote.win.decode.Decoder> = .None,
+    decoder: Option<bloodmoon.win.decode.Decoder> = .None,
     config: u16 = 0,
     held: Option<Held> = .None,
     waiting: Option<Waiting> = .None,
-    place: Option<remote.wire.PointerPlace> = .None,
+    place: Option<bloodmoon.wire.PointerPlace> = .None,
     /// Something changed since the last drawing.
     stale: bool = false,
     told_closed: bool = false,
-    events: std.VecDeque<remote.seams.SinkEvent>,
+    events: std.VecDeque<bloodmoon.seams.SinkEvent>,
 }
 
 /// Pointer images to remember. The host makes few.
 priv const POINTERS: u64 = 256
 
 /// The window, titled `title`. With `visible` false it is made but never shown, for tests.
-pub layer WinSink(title: str, visible: bool): remote.seams.ViewerSink
-    needs { remote.seams.PacketClock, std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
+pub layer WinSink(title: str, visible: bool): bloodmoon.seams.ViewerSink
+    needs { bloodmoon.seams.PacketClock, std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     let state: std.sync.Shared<std.sync.Mutex<Stage>> = new_stage(title, visible)
     defer leave(move state)
-    fn open(stream: remote.wire.StreamConfig) fails { remote.seams.SinkError } {
-        let fault = std.sync.Shared.with_mutex<Stage, Option<remote.seams.SinkError>>(state, { mut s => fault_of_open(mut s, stream) })
+    fn open(stream: bloodmoon.wire.StreamConfig) fails { bloodmoon.seams.SinkError } {
+        let fault = std.sync.Shared.with_mutex<Stage, Option<bloodmoon.seams.SinkError>>(state, { mut s => fault_of_open(mut s, stream) })
         if fault is .Some(f) { fail f }
     }
-    fn show(move frame: remote.wire.Frame) fails { remote.seams.SinkError } {
-        let fault = std.sync.Shared.with_mutex<Stage, Option<remote.seams.SinkError>>(state, { mut s => show_frame(mut s, frame) })
+    fn show(move frame: bloodmoon.wire.Frame) fails { bloodmoon.seams.SinkError } {
+        let fault = std.sync.Shared.with_mutex<Stage, Option<bloodmoon.seams.SinkError>>(state, { mut s => show_frame(mut s, frame) })
         if fault is .Some(f) { fail f }
     }
-    fn pointer(place: remote.wire.PointerPlace) {
+    fn pointer(place: bloodmoon.wire.PointerPlace) {
         std.sync.Shared.with_mutex<Stage, ()>(state, { mut s =>
             s.place = .Some(place)
             s.stale = true
             if s.window is .Some(w) { w.hide_cursor(true) }
         })
     }
-    fn shape(move image: remote.wire.PointerImage) { std.sync.Shared.with_mutex<Stage, ()>(state, { mut s => keep_shape(mut s, image) }) }
-    fn status(now: remote.wire.HostStatus) { std.sync.Shared.with_mutex<Stage, ()>(state, { mut s => tell(s, now) }) }
-    fn poll() -> Option<remote.seams.SinkEvent> {
-        std.sync.Shared.with_mutex<Stage, Option<remote.seams.SinkEvent>>(state, { mut s => next_event(mut s) })
+    fn shape(move image: bloodmoon.wire.PointerImage) { std.sync.Shared.with_mutex<Stage, ()>(state, { mut s => keep_shape(mut s, image) }) }
+    fn status(now: bloodmoon.wire.HostStatus) { std.sync.Shared.with_mutex<Stage, ()>(state, { mut s => tell(s, now) }) }
+    fn poll() -> Option<bloodmoon.seams.SinkEvent> {
+        std.sync.Shared.with_mutex<Stage, Option<bloodmoon.seams.SinkEvent>>(state, { mut s => next_event(mut s) })
     }
 }
 
 priv fn new_stage(title: str, visible: bool) -> std.sync.Shared<std.sync.Mutex<Stage>> {
     std.sync.Shared.new_mutex<Stage>(Stage { title: title.clone(), visible, events: std.VecDeque.new() })
 }
-priv fn leave(move state: std.sync.Shared<std.sync.Mutex<Stage>>) needs { std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn leave(move state: std.sync.Shared<std.sync.Mutex<Stage>>) needs { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     std.sync.Shared.with_mutex<Stage, ()>(state, { mut s =>
         stop_works(mut s)
         if std.mem.replace(mut s.window, .None) is .Some(old) {
@@ -84,7 +84,7 @@ priv fn leave(move state: std.sync.Shared<std.sync.Mutex<Stage>>) needs { std.Un
 }
 
 /// Forgets the stream and its pictures. What the window shows stays there.
-priv fn stop_stream(mut s: Stage) needs { std.Unsafe, remote.win.decode.Com } {
+priv fn stop_stream(mut s: Stage) needs { std.Unsafe, bloodmoon.win.decode.Com } {
     if s.waiting is .Some(w) { s.events.push_back(.Skipped { frame: w.frame }) }
     s.waiting = .None
     let held = s.held
@@ -101,7 +101,7 @@ priv fn stop_stream(mut s: Stage) needs { std.Unsafe, remote.win.decode.Com } {
     }
 }
 /// Gives everything on the card back.
-priv fn stop_works(mut s: Stage) needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn stop_works(mut s: Stage) needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     stop_stream(mut s)
     if std.mem.replace(mut s.works, .None) is .Some(old) {
         let w = old
@@ -113,25 +113,25 @@ priv fn stop_works(mut s: Stage) needs { std.Unsafe, remote.win.decode.Win, remo
 }
 
 priv fn open_works(window: Window) -> Works
-    needs { std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let w = Works { card: remote.win.decode.Card.open()?, painter: Painter.empty(), chain: Chain.empty(), pointers: [] }
-    try { w.painter = Painter.open(w.card)? } catch { remote.win.decode.WinError { what, code } => {
+    needs { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let w = Works { card: bloodmoon.win.decode.Card.open()?, painter: Painter.empty(), chain: Chain.empty(), pointers: [] }
+    try { w.painter = Painter.open(w.card)? } catch { bloodmoon.win.decode.WinError { what, code } => {
         w.card.close()
-        fail remote.win.decode.WinError { what, code }
+        fail bloodmoon.win.decode.WinError { what, code }
     } }
     // A minimised window has no size. The chain gets the real one before the first drawing.
     let room = window.room_for_picture()
-    let size = remote.picture.Size { width: std.num.max(room.width, 1), height: std.num.max(room.height, 1) }
-    try { w.chain = Chain.open(w.card, window, size)? } catch { remote.win.decode.WinError { what, code } => {
+    let size = bloodmoon.picture.Size { width: std.num.max(room.width, 1), height: std.num.max(room.height, 1) }
+    try { w.chain = Chain.open(w.card, window, size)? } catch { bloodmoon.win.decode.WinError { what, code } => {
         w.painter.close()
         w.card.close()
-        fail remote.win.decode.WinError { what, code }
+        fail bloodmoon.win.decode.WinError { what, code }
     } }
     w
 }
 
-priv fn fault_of_open(mut s: Stage, stream: remote.wire.StreamConfig) -> Option<remote.seams.SinkError>
-    needs { std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn fault_of_open(mut s: Stage, stream: bloodmoon.wire.StreamConfig) -> Option<bloodmoon.seams.SinkError>
+    needs { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     stop_stream(mut s)
     s.config = stream.config
     try {
@@ -139,12 +139,12 @@ priv fn fault_of_open(mut s: Stage, stream: remote.wire.StreamConfig) -> Option<
         if s.works is .None {
             if s.window is .Some(w) { s.works = .Some(open_works(w)?) }
         }
-        if s.works is .Some(w) { s.decoder = .Some(remote.win.decode.Decoder.new(w.card, stream)?) }
+        if s.works is .Some(w) { s.decoder = .Some(bloodmoon.win.decode.Decoder.new(w.card, stream)?) }
         .None
     } catch {
-        remote.win.decode.WinError { code, .. } => .Some(.System { code: code.to_i64() })
-        remote.win.decode.DecodeError.System(w) => .Some(.System { code: w.code.to_i64() })
-        remote.win.decode.DecodeError.Broken(_) | remote.win.decode.DecodeError.NotAsAnnounced | remote.win.decode.DecodeError.NoDecoder => .Some(.NoDecoder)
+        bloodmoon.win.decode.WinError { code, .. } => .Some(.System { code: code.to_i64() })
+        bloodmoon.win.decode.DecodeError.System(w) => .Some(.System { code: w.code.to_i64() })
+        bloodmoon.win.decode.DecodeError.Broken(_) | bloodmoon.win.decode.DecodeError.NotAsAnnounced | bloodmoon.win.decode.DecodeError.NoDecoder => .Some(.NoDecoder)
     }
 }
 
@@ -153,24 +153,24 @@ priv fn fault_of_open(mut s: Stage, stream: remote.wire.StreamConfig) -> Option<
 priv enum Decoded {
     Picture(Held),
     Broken,
-    Fault(remote.seams.SinkError),
+    Fault(bloodmoon.seams.SinkError),
 }
 
-priv fn decode(mut d: remote.win.decode.Decoder, card: remote.win.decode.Card, frame: remote.wire.Frame, now_us: u64) -> Decoded
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn decode(mut d: bloodmoon.win.decode.Decoder, card: bloodmoon.win.decode.Card, frame: bloodmoon.wire.Frame, now_us: u64) -> Decoded
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     try {
         let p = d.decode(card, frame, now_us)?
-        let about = remote.picture.Picture.about(p)
-        .Picture(Held { handle: remote.picture.Picture.into_handle(move p), about })
+        let about = bloodmoon.picture.Picture.about(p)
+        .Picture(Held { handle: bloodmoon.picture.Picture.into_handle(move p), about })
     } catch {
-        remote.win.decode.DecodeError.Broken(_) => .Broken
-        remote.win.decode.DecodeError.System(w) => .Fault(.System { code: w.code.to_i64() })
-        remote.win.decode.DecodeError.NotAsAnnounced | remote.win.decode.DecodeError.NoDecoder => .Fault(.NoDecoder)
+        bloodmoon.win.decode.DecodeError.Broken(_) => .Broken
+        bloodmoon.win.decode.DecodeError.System(w) => .Fault(.System { code: w.code.to_i64() })
+        bloodmoon.win.decode.DecodeError.NotAsAnnounced | bloodmoon.win.decode.DecodeError.NoDecoder => .Fault(.NoDecoder)
     }
 }
 
-priv fn show_frame(mut s: Stage, frame: remote.wire.Frame) -> Option<remote.seams.SinkError>
-    needs { remote.seams.PacketClock, std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn show_frame(mut s: Stage, frame: bloodmoon.wire.Frame) -> Option<bloodmoon.seams.SinkError>
+    needs { bloodmoon.seams.PacketClock, std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     if frame.config != s.config {
         s.events.push_back(.Broken { frame: frame.frame, last_good: 0 })
         return .None
@@ -178,7 +178,7 @@ priv fn show_frame(mut s: Stage, frame: remote.wire.Frame) -> Option<remote.seam
     let .Some(old_decoder) = std.mem.replace(mut s.decoder, .None) else { return .Some(.NoDecoder) }
     let d = old_decoder
     let result: Decoded = .Fault(.NoDecoder)
-    if s.works is .Some(w) { result = decode(mut d, w.card, frame, remote.seams.PacketClock.now_us()) }
+    if s.works is .Some(w) { result = decode(mut d, w.card, frame, bloodmoon.seams.PacketClock.now_us()) }
     match result {
         .Picture(fresh) => {
             if s.held is .Some(old) { d.give_back(old.handle) }
@@ -198,7 +198,7 @@ priv fn show_frame(mut s: Stage, frame: remote.wire.Frame) -> Option<remote.seam
         }
     }
     if s.waiting is .Some(old) { s.events.push_back(.Skipped { frame: old.frame }) }
-    s.waiting = .Some(Waiting { frame: frame.frame, decoded_us: remote.seams.PacketClock.now_us() })
+    s.waiting = .Some(Waiting { frame: frame.frame, decoded_us: bloodmoon.seams.PacketClock.now_us() })
     s.stale = true
     let fault = redraw(mut s)
     if fault is .Some(_) { stop_works(mut s) }
@@ -206,10 +206,10 @@ priv fn show_frame(mut s: Stage, frame: remote.wire.Frame) -> Option<remote.seam
 }
 
 /// Draws and presents what is held, if anything changed.
-priv fn redraw(mut s: Stage) -> Option<remote.seams.SinkError>
-    needs { remote.seams.PacketClock, std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
+    needs { bloodmoon.seams.PacketClock, std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     let .Some(held) = s.held else { return .None }
-    let room = if s.window is .Some(w) { w.room_for_picture() } else { remote.picture.Size { width: 0, height: 0 } }
+    let room = if s.window is .Some(w) { w.room_for_picture() } else { bloodmoon.picture.Size { width: 0, height: 0 } }
     let done: Presented = .Hidden
     if room.width > 0 && room.height > 0 {
         let .Some(old) = std.mem.replace(mut s.works, .None) else { return .None }
@@ -218,7 +218,7 @@ priv fn redraw(mut s: Stage) -> Option<remote.seams.SinkError>
             s.works = .Some(w)
             return .None
         }
-        let result: Result<Presented, i32> = try { Result.Ok(draw(mut w, room, held, s.place)?) } catch { remote.win.decode.WinError { code, .. } => .Err(code) }
+        let result: Result<Presented, i32> = try { Result.Ok(draw(mut w, room, held, s.place)?) } catch { bloodmoon.win.decode.WinError { code, .. } => .Err(code) }
         s.works = .Some(w)
         match result {
             .Ok(p) => { done = p }
@@ -230,14 +230,14 @@ priv fn redraw(mut s: Stage) -> Option<remote.seams.SinkError>
     if done == .Busy { return .None }
     if s.waiting is .Some(w) {
         s.events.push_back(if done == .Hidden { .Skipped { frame: w.frame } } else {
-            .Shown { frame: w.frame, decoded_us: w.decoded_us, shown_us: remote.seams.PacketClock.now_us() }
+            .Shown { frame: w.frame, decoded_us: w.decoded_us, shown_us: bloodmoon.seams.PacketClock.now_us() }
         })
     }
     s.waiting = .None
     .None
 }
-priv fn draw(mut w: Works, room: remote.picture.Size, held: Held, place: Option<remote.wire.PointerPlace>) -> Presented
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+priv fn draw(mut w: Works, room: bloodmoon.picture.Size, held: Held, place: Option<bloodmoon.wire.PointerPlace>) -> Presented
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     w.chain.resize(w.card, room)?
     let pointer: Option<Placed> = .None
     if place is .Some(at) {
@@ -249,14 +249,14 @@ priv fn draw(mut w: Works, room: remote.picture.Size, held: Held, place: Option<
     w.chain.present()?
 }
 
-priv fn keep_shape(mut s: Stage, image: remote.wire.PointerImage) needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn keep_shape(mut s: Stage, image: bloodmoon.wire.PointerImage) needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     let .Some(old) = std.mem.replace(mut s.works, .None) else { return }
     let w = old
     let known = false
     for p in w.pointers { known = known || p.shape == image.shape }
     if !known {
         // A pointer that can't be drawn is no reason to stop the picture.
-        let loaded = try { Option.Some(Pointer.load(w.card, image)?) } catch { remote.win.decode.WinError { .. } => .None }
+        let loaded = try { Option.Some(Pointer.load(w.card, image)?) } catch { bloodmoon.win.decode.WinError { .. } => .None }
         if loaded is .Some(p) {
             if w.pointers.len() == POINTERS {
                 w.pointers[0].close()
@@ -270,7 +270,7 @@ priv fn keep_shape(mut s: Stage, image: remote.wire.PointerImage) needs { std.Un
 }
 
 /// Until the app draws its own words over the picture, the title says what the host is doing.
-priv fn tell(s: Stage, now: remote.wire.HostStatus) needs { std.Unsafe, Desk } {
+priv fn tell(s: Stage, now: bloodmoon.wire.HostStatus) needs { std.Unsafe, Desk } {
     let words = match now {
         .Showing => ""
         .Locked => ": Locked"
@@ -280,8 +280,8 @@ priv fn tell(s: Stage, now: remote.wire.HostStatus) needs { std.Unsafe, Desk } {
     if s.window is .Some(w) { w.set_title("${s.title}$words") }
 }
 
-priv fn next_event(mut s: Stage) -> Option<remote.seams.SinkEvent>
-    needs { remote.seams.PacketClock, std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
+priv fn next_event(mut s: Stage) -> Option<bloodmoon.seams.SinkEvent>
+    needs { bloodmoon.seams.PacketClock, std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     if s.window is .Some(w) {
         w.pump()
         if w.asked_to_close() && !s.told_closed {

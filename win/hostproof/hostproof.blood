@@ -1,5 +1,5 @@
 /// Measures the Windows host source: proof B of the design. It shows nothing, and its report holds numbers only.
-namespace remote.win.hostproof
+namespace bloodmoon.win.hostproof
 
 extern service Own {
     fn process() -> u64 = "GetCurrentProcess";
@@ -17,8 +17,8 @@ fn cpu_us() -> u64 needs { Own } {
 }
 
 struct Order {
-    content: remote.win.encode.Content,
-    codec: remote.wire.Codec,
+    content: bloodmoon.win.encode.Content,
+    codec: bloodmoon.wire.Codec,
     seconds: u64,
     bits: u32,
     /// Ask for a complete picture this often, in milliseconds. 0 for never.
@@ -37,8 +37,8 @@ fn order(args: Vec<str>) -> Option<Order> {
     for i in 2..6u64 { numbers.push(whole(args[i])?) }
     // KIND or KIND@RATE: a rate means test pictures at that pace.
     let parts = args[0].split("@")
-    let content: remote.win.encode.Content = if parts[0] == "desktop" { .Desktop } else {
-        let picture: remote.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
+    let content: bloodmoon.win.encode.Content = if parts[0] == "desktop" { .Desktop } else {
+        let picture: bloodmoon.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
         if parts.len() == 2 { .Test { picture, rate: whole(parts[1])?.to_u16() } } else { .Over { picture } }
     }
     .Some(Order {
@@ -70,14 +70,14 @@ fn ms(us: u64) -> str {
 fn gap(later: u64, earlier: u64) -> u64 { if later > earlier { later - earlier } else { 0 } }
 
 /// What is wrong with a part of `f` after its way through the wire, or nothing.
-fn wire_trouble(f: remote.wire.Frame, mut packet: Vec<u8>, mut number: u64) -> str {
-    let count = remote.wire.frame_parts(f.data.len())
+fn wire_trouble(f: bloodmoon.wire.Frame, mut packet: Vec<u8>, mut number: u64) -> str {
+    let count = bloodmoon.wire.frame_parts(f.data.len())
     for i in 0..count {
         number += 1
         let trouble = try {
             let part = f.part(i)?
-            remote.wire.write(mut packet, .Host, remote.wire.Packet { session: 1, number, message: .Video(part) })?
-            let back = remote.wire.parse(packet, .Host)?
+            bloodmoon.wire.write(mut packet, .Host, bloodmoon.wire.Packet { session: 1, number, message: .Video(part) })?
+            let back = bloodmoon.wire.parse(packet, .Host)?
             if back.message is .Video(p) {
                 if p.frame == f.frame && p.base == f.base && p.data == part.data { "" } else { "changed" }
             } else { "another message" }
@@ -87,12 +87,12 @@ fn wire_trouble(f: remote.wire.Frame, mut packet: Vec<u8>, mut number: u64) -> s
     ""
 }
 
-fn measure(o: Order) -> str needs { remote.seams.HostSource, remote.win.encode.SourceMeter, remote.win.capture.Win, Own, std.sys.Fs } fails { remote.seams.SourceError, std.sys.IoError } {
-    let before_us = remote.win.capture.now_us()
-    remote.seams.HostSource.start(remote.seams.Wanted {
-        codecs: remote.wire.CodecSet.new().with(o.codec), largest: remote.picture.Size { width: 8192, height: 8192 }, bits_per_second: o.bits,
+fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.encode.SourceMeter, bloodmoon.win.capture.Win, Own, std.sys.Fs } fails { bloodmoon.seams.SourceError, std.sys.IoError } {
+    let before_us = bloodmoon.win.capture.now_us()
+    bloodmoon.seams.HostSource.start(bloodmoon.seams.Wanted {
+        codecs: bloodmoon.wire.CodecSet.new().with(o.codec), largest: bloodmoon.picture.Size { width: 8192, height: 8192 }, bits_per_second: o.bits,
     })?
-    let begin_us = remote.win.capture.now_us()
+    let begin_us = bloodmoon.win.capture.now_us()
     let end_us = begin_us + o.seconds * 1_000_000
     let half_us = begin_us + o.seconds * 500_000
     let cpu_before = cpu_us()
@@ -134,19 +134,19 @@ fn measure(o: Order) -> str needs { remote.seams.HostSource, remote.win.encode.S
     let last_qp: u32 = 0
     let complete_qp: u32 = 0
     let slowed = false
-    while remote.win.capture.now_us() < end_us {
-        let now = remote.win.capture.now_us()
+    while bloodmoon.win.capture.now_us() < end_us {
+        let now = bloodmoon.win.capture.now_us()
         if o.renew_ms != 0 && now >= renew_us && last > 3 && open_ask == 0 {
             renew_us = now + o.renew_ms * 1000
             asked += 1
             open_ask = last
-            remote.seams.HostSource.build_on(last - 3)
+            bloodmoon.seams.HostSource.build_on(last - 3)
         }
         if o.later_bits != 0 && now >= half_us && !slowed {
             slowed = true
-            remote.seams.HostSource.set_bitrate(o.later_bits)
+            bloodmoon.seams.HostSource.set_bitrate(o.later_bits)
         }
-        let event = remote.seams.HostSource.next(100_000)?
+        let event = bloodmoon.seams.HostSource.next(100_000)?
         match move event {
             .None => ()
             .Some(.Stream(s)) => {
@@ -157,8 +157,8 @@ fn measure(o: Order) -> str needs { remote.seams.HostSource, remote.win.encode.S
             .Some(.Pointer(_)) => places += 1
             .Some(.Status(_)) => statuses += 1
             .Some(.Frame(f)) => {
-                let got_us = remote.win.capture.now_us()
-                let t = remote.win.encode.SourceMeter.times()
+                let got_us = bloodmoon.win.capture.now_us()
+                let t = bloodmoon.win.encode.SourceMeter.times()
                 frames += 1
                 // In order, without a gap, and each on the one before or on nothing.
                 if f.frame != last + 1 || (f.base != 0 && f.base != last) { wrong += 1 }
@@ -198,11 +198,11 @@ fn measure(o: Order) -> str needs { remote.seams.HostSource, remote.win.encode.S
             }
         }
     }
-    let wall = remote.win.capture.now_us() - begin_us
+    let wall = bloodmoon.win.capture.now_us() - begin_us
     let used = cpu_us() - cpu_before
-    let counts = remote.win.encode.SourceMeter.counts()
-    let fault = remote.win.encode.SourceMeter.fault()
-    remote.seams.HostSource.stop()
+    let counts = bloodmoon.win.encode.SourceMeter.counts()
+    let fault = bloodmoon.win.encode.SourceMeter.fault()
+    bloodmoon.seams.HostSource.stop()
     if o.video.len() > 0 { std.sys.Fs.write(o.video, film)? }
     per_second.sort()
     let out = "${facts}\nopened in ${ms(begin_us - before_us)} ms, times opened ${counts.opened}, last fault ${fault}\n"
@@ -244,10 +244,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.Unsafe } {
         let args = std.os.args()
         let .Some(o) = order(args) else { return 2 }
-        let text = provide { remote.win.capture.Win, remote.win.capture.Call, remote.win.encode.Entries, Own, remote.win.encode.WinSource(o.content) } {
+        let text = provide { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.encode.Entries, Own, bloodmoon.win.encode.WinSource(o.content) } {
             try { measure(o)? } catch {
                 std.sys.IoError { .. } => "FAILED: could not write the video\n"
-                e => "FAILED: ${e} ${remote.win.encode.SourceMeter.fault()}\n"
+                e => "FAILED: ${e} ${bloodmoon.win.encode.SourceMeter.fault()}\n"
             }
         }
         let bad = text.starts_with("FAILED")

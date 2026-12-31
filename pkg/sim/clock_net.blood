@@ -1,12 +1,12 @@
 /// `PacketClock` and `PacketNet` under the control of a test.
-namespace remote.sim
+namespace bloodmoon.sim
 
 /// Moves the simulated clock. It starts at 0 and stands still otherwise.
 pub shareable service ClockControl {
     fn advance(us: u64);
 }
 
-pub layer ManualClock: remote.seams.PacketClock, ClockControl {
+pub layer ManualClock: bloodmoon.seams.PacketClock, ClockControl {
     let now: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     fn now_us() -> u64 { std.sync.Shared.with_mutex<u64, u64>(now, { mut n => n }) }
     fn advance(us: u64) { std.sync.Shared.with_mutex<u64, ()>(now, { mut n => n += us }) }
@@ -26,29 +26,29 @@ pub shareable service NetControl {
     /// Everything it has sent since the last call.
     fn take_sent() -> Vec<Parcel>;
     /// From now on every call fails with `error`, or works again.
-    fn set_error(error: Option<remote.seams.NetError>);
+    fn set_error(error: Option<bloodmoon.seams.NetError>);
 }
 
-priv struct NetState { arrived: std.VecDeque<Parcel>, sent: Vec<Parcel>, error: Option<remote.seams.NetError> }
+priv struct NetState { arrived: std.VecDeque<Parcel>, sent: Vec<Parcel>, error: Option<bloodmoon.seams.NetError> }
 
 /// A socket in memory. `receive` never waits.
-pub layer MemoryNet: remote.seams.PacketNet, NetControl {
+pub layer MemoryNet: bloodmoon.seams.PacketNet, NetControl {
     let state: std.sync.Shared<std.sync.Mutex<NetState>> =
         std.sync.Shared.new_mutex<NetState>(NetState { arrived: std.VecDeque.new(), sent: [], error: .None })
-    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { remote.seams.NetError } {
-        let error = std.sync.Shared.with_mutex<NetState, Option<remote.seams.NetError>>(state, { mut s =>
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } {
+        let error = std.sync.Shared.with_mutex<NetState, Option<bloodmoon.seams.NetError>>(state, { mut s =>
             if s.error is .None { s.sent.push(Parcel { address: to, packet: packet.to_vec() }) }
             s.error
         })
         if error is .Some(e) { fail e }
     }
-    fn receive(mut into: Vec<u8>, _wait_us: u64) -> Option<std.sys.SocketAddr> fails { remote.seams.NetError } {
+    fn receive(mut into: Vec<u8>, _wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
         into.clear()
-        let error = std.sync.Shared.with_mutex<NetState, Option<remote.seams.NetError>>(state, { mut s => s.error })
+        let error = std.sync.Shared.with_mutex<NetState, Option<bloodmoon.seams.NetError>>(state, { mut s => s.error })
         if error is .Some(e) { fail e }
         let got = std.sync.Shared.with_mutex<NetState, Option<Parcel>>(state, { mut s => s.arrived.pop_front() })
         let .Some(p) = move got else { return .None }
-        let most = remote.wire.MAX_PACKET + 1
+        let most = bloodmoon.wire.MAX_PACKET + 1
         into.push_bytes(if p.packet.len() > most { p.packet[..most] } else { p.packet[..] })
         .Some(p.address)
     }
@@ -60,7 +60,7 @@ pub layer MemoryNet: remote.seams.PacketNet, NetControl {
     fn take_sent() -> Vec<Parcel> {
         std.sync.Shared.with_mutex<NetState, Vec<Parcel>>(state, { mut s => std.mem.take(mut s.sent) })
     }
-    fn set_error(error: Option<remote.seams.NetError>) {
+    fn set_error(error: Option<bloodmoon.seams.NetError>) {
         std.sync.Shared.with_mutex<NetState, ()>(state, { mut s => s.error = error })
     }
 }

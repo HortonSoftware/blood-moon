@@ -1,5 +1,5 @@
 /// Which packets arrived, and when. The host sets the bitrate from it, and each side finds its lost packets with it.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// The most packets one report covers.
 pub const MAX_REPORTED: u64 = 512

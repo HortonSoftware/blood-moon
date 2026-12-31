@@ -1,6 +1,6 @@
 /// `Picture` is how capture hands a picture to the encoder, and how a decoder hands one to the window.
 /// It never leaves its process and never holds pixels.
-namespace remote.picture
+namespace bloodmoon.picture
 
 /// A width and height in pixels.
 @derive(Copy, Eq, Show)

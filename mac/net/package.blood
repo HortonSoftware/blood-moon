@@ -1,6 +1,6 @@
 /// Mac: one UDP socket to one host, as `PacketNet`.
 Package {
-    name: "remote.mac.net"
-    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+    name: "bloodmoon.mac.net"
+    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }]
     ffi: Ffi { symbols: ["socket", "connect", "send", "recv", "setsockopt", "close"] }
 }

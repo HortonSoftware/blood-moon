@@ -1,5 +1,5 @@
 /// The rules between the threads, without threads, Windows or a card.
-namespace remote.win.encode
+namespace bloodmoon.win.encode
 
 priv const NO_OUT: Out = Out {
     is_frame: 0, config: 1, codec: 0, width: 0, height: 0, rate: 0, frame: 0, base: 0, shown_us: 0, data: 0, len: 0,
@@ -99,8 +99,8 @@ test "no picture is larger than its share of the bitrate" {
 }
 
 test "failures get the caller's names" {
-    assert source_error(remote.win.capture.Fault { step: .Duplicate, code: -1 }) == .NoScreen
-    assert source_error(remote.win.capture.Fault { step: .NvencStart, code: 0 }) == .NoCodec
-    assert source_error(remote.win.capture.Fault { step: .NotNvidia, code: 0 }) == .NoEncoder
-    assert source_error(remote.win.capture.Fault { step: .NvencLock, code: 8 }) == .System { code: 8 }
+    assert source_error(bloodmoon.win.capture.Fault { step: .Duplicate, code: -1 }) == .NoScreen
+    assert source_error(bloodmoon.win.capture.Fault { step: .NvencStart, code: 0 }) == .NoCodec
+    assert source_error(bloodmoon.win.capture.Fault { step: .NotNvidia, code: 0 }) == .NoEncoder
+    assert source_error(bloodmoon.win.capture.Fault { step: .NvencLock, code: 8 }) == .System { code: 8 }
 }

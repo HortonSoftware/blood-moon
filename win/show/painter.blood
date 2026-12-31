@@ -1,5 +1,5 @@
 /// Draws a decoded picture, and the host's pointer over it, into any target on the card. One triangle and one shader.
-namespace remote.win.show
+namespace bloodmoon.win.show
 
 /// Direct3D compiles this when the window opens. It obeys the announced colour and guesses nothing.
 /// Colour in 4:2:0 lies on every second pixel of a row and between two rows, as H.264 and HEVC have it by default.
@@ -65,7 +65,7 @@ priv struct Views {
 pub struct Pointer {
     priv view: u64,
     pub shape: u32,
-    pub blend: remote.wire.Blend,
+    pub blend: bloodmoon.wire.Blend,
     pub width: u16,
     pub height: u16,
     pub hot_x: u16,
@@ -89,101 +89,101 @@ pub struct Painter {
     priv views: Vec<Views>,
 }
 
-priv fn make(card: remote.win.decode.Card, slot: u64, desc: u64, what: str) -> u64
-    needs { std.Unsafe, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    remote.win.decode.put64(card.out, 0)
-    remote.win.decode.good(remote.win.decode.Com.c3(remote.win.decode.method(card.device, slot), card.device, desc, card.out), what)?
-    remote.win.decode.get64(card.out)
+priv fn make(card: bloodmoon.win.decode.Card, slot: u64, desc: u64, what: str) -> u64
+    needs { std.Unsafe, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    bloodmoon.win.decode.put64(card.out, 0)
+    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(card.device, slot), card.device, desc, card.out), what)?
+    bloodmoon.win.decode.get64(card.out)
 }
 
 /// Compiles one function of the shader and makes the card's object from it.
-priv fn shader(card: remote.win.decode.Card, compile: u64, name: str, target: str, slot: u64) -> u64
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+priv fn shader(card: bloodmoon.win.decode.Card, compile: u64, name: str, target: str, slot: u64) -> u64
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     let length = std.bytes.of_str(SHADER).len()
-    let room = remote.win.decode.memory(length + 64)?
-    remote.win.decode.put_bytes(room, std.bytes.of_str(name))
-    remote.win.decode.put_bytes(room + 32, std.bytes.of_str(target))
-    remote.win.decode.put_bytes(room + 64, std.bytes.of_str(SHADER))
-    remote.win.decode.put64(card.out, 0)
-    let code = remote.win.decode.Com.c11(compile, room + 64, length, 0, 0, 0, room, room + 32, 0, 0, card.out, 0)
-    remote.win.decode.give_back(room)
-    remote.win.decode.good(code, "D3DCompile of $name")?
-    let blob = remote.win.decode.get64(card.out)
-    let at = remote.win.decode.Com.whole(remote.win.decode.method(blob, remote.win.decode.M_BLOB_POINTER), blob)
-    let size = remote.win.decode.Com.whole(remote.win.decode.method(blob, remote.win.decode.M_BLOB_SIZE), blob)
-    remote.win.decode.put64(card.out, 0)
-    let made = remote.win.decode.Com.c5(remote.win.decode.method(card.device, slot), card.device, at, size, 0, card.out)
-    remote.win.decode.release(blob)
-    remote.win.decode.good(made, "the shader $name")?
-    remote.win.decode.get64(card.out)
+    let room = bloodmoon.win.decode.memory(length + 64)?
+    bloodmoon.win.decode.put_bytes(room, std.bytes.of_str(name))
+    bloodmoon.win.decode.put_bytes(room + 32, std.bytes.of_str(target))
+    bloodmoon.win.decode.put_bytes(room + 64, std.bytes.of_str(SHADER))
+    bloodmoon.win.decode.put64(card.out, 0)
+    let code = bloodmoon.win.decode.Com.c11(compile, room + 64, length, 0, 0, 0, room, room + 32, 0, 0, card.out, 0)
+    bloodmoon.win.decode.give_back(room)
+    bloodmoon.win.decode.good(code, "D3DCompile of $name")?
+    let blob = bloodmoon.win.decode.get64(card.out)
+    let at = bloodmoon.win.decode.Com.whole(bloodmoon.win.decode.method(blob, bloodmoon.win.decode.M_BLOB_POINTER), blob)
+    let size = bloodmoon.win.decode.Com.whole(bloodmoon.win.decode.method(blob, bloodmoon.win.decode.M_BLOB_SIZE), blob)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let made = bloodmoon.win.decode.Com.c5(bloodmoon.win.decode.method(card.device, slot), card.device, at, size, 0, card.out)
+    bloodmoon.win.decode.release(blob)
+    bloodmoon.win.decode.good(made, "the shader $name")?
+    bloodmoon.win.decode.get64(card.out)
 }
 
 /// One that has nothing and can't draw.
 pub fn Painter.empty() -> Painter { Painter { corner: 0, pixel: 0, smooth: 0, look: 0, texture: 0, views: [] } }
 
-pub fn Painter.open(card: remote.win.decode.Card) -> Painter
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+pub fn Painter.open(card: bloodmoon.win.decode.Card) -> Painter
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     let p = Painter.empty()
-    try { fill_painter(card, mut p)? } catch { remote.win.decode.WinError { what, code } => {
+    try { fill_painter(card, mut p)? } catch { bloodmoon.win.decode.WinError { what, code } => {
         p.close()
-        fail remote.win.decode.WinError { what, code }
+        fail bloodmoon.win.decode.WinError { what, code }
     } }
     p
 }
 
-priv fn fill_painter(card: remote.win.decode.Card, mut p: Painter)
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let compile = remote.win.decode.function(c"d3dcompiler_47.dll", c"D3DCompile", "D3DCompile")?
-    p.corner = shader(card, compile, "corner", "vs_4_0", remote.win.decode.M_VERTEX_SHADER)?
-    p.pixel = shader(card, compile, "pixel", "ps_4_0", remote.win.decode.M_PIXEL_SHADER)?
-    let s = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_SAMPLER)
-    remote.win.decode.put32(s + remote.win.decode.P_SAMPLER_FILTER, remote.win.decode.D3D11_FILTER_MIN_MAG_MIP_LINEAR)
-    for at in [remote.win.decode.P_SAMPLER_U, remote.win.decode.P_SAMPLER_V, remote.win.decode.P_SAMPLER_W] {
-        remote.win.decode.put32(s + at, remote.win.decode.D3D11_TEXTURE_ADDRESS_CLAMP)
+priv fn fill_painter(card: bloodmoon.win.decode.Card, mut p: Painter)
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let compile = bloodmoon.win.decode.function(c"d3dcompiler_47.dll", c"D3DCompile", "D3DCompile")?
+    p.corner = shader(card, compile, "corner", "vs_4_0", bloodmoon.win.decode.M_VERTEX_SHADER)?
+    p.pixel = shader(card, compile, "pixel", "ps_4_0", bloodmoon.win.decode.M_PIXEL_SHADER)?
+    let s = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_SAMPLER)
+    bloodmoon.win.decode.put32(s + bloodmoon.win.decode.P_SAMPLER_FILTER, bloodmoon.win.decode.D3D11_FILTER_MIN_MAG_MIP_LINEAR)
+    for at in [bloodmoon.win.decode.P_SAMPLER_U, bloodmoon.win.decode.P_SAMPLER_V, bloodmoon.win.decode.P_SAMPLER_W] {
+        bloodmoon.win.decode.put32(s + at, bloodmoon.win.decode.D3D11_TEXTURE_ADDRESS_CLAMP)
     }
-    remote.win.decode.put32(s + remote.win.decode.P_SAMPLER_COMPARE, remote.win.decode.D3D11_COMPARISON_NEVER)
-    p.smooth = make(card, remote.win.decode.M_SAMPLER, s, "CreateSamplerState")?
-    let b = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_BUF)
-    remote.win.decode.put32(b + remote.win.decode.P_BUF_BYTES, LOOK_SIZE.to_u32())
-    remote.win.decode.put32(b + remote.win.decode.P_BUF_BIND, remote.win.decode.D3D11_BIND_CONSTANT_BUFFER)
-    remote.win.decode.put64(card.out, 0)
-    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_BUFFER), card.device, b, 0, card.out)
-    remote.win.decode.good(made, "CreateBuffer")?
-    p.look = remote.win.decode.get64(card.out)
+    bloodmoon.win.decode.put32(s + bloodmoon.win.decode.P_SAMPLER_COMPARE, bloodmoon.win.decode.D3D11_COMPARISON_NEVER)
+    p.smooth = make(card, bloodmoon.win.decode.M_SAMPLER, s, "CreateSamplerState")?
+    let b = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_BUF)
+    bloodmoon.win.decode.put32(b + bloodmoon.win.decode.P_BUF_BYTES, LOOK_SIZE.to_u32())
+    bloodmoon.win.decode.put32(b + bloodmoon.win.decode.P_BUF_BIND, bloodmoon.win.decode.D3D11_BIND_CONSTANT_BUFFER)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let made = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_BUFFER), card.device, b, 0, card.out)
+    bloodmoon.win.decode.good(made, "CreateBuffer")?
+    p.look = bloodmoon.win.decode.get64(card.out)
 }
 
-priv fn forget_views(mut p: Painter) needs { std.Unsafe, remote.win.decode.Com } {
+priv fn forget_views(mut p: Painter) needs { std.Unsafe, bloodmoon.win.decode.Com } {
     for v in p.views {
-        remote.win.decode.release(v.first)
-        remote.win.decode.release(v.second)
+        bloodmoon.win.decode.release(v.first)
+        bloodmoon.win.decode.release(v.second)
     }
     p.views = []
     p.texture = 0
 }
-pub fn Painter.close(mut p: Painter) needs { std.Unsafe, remote.win.decode.Com } {
+pub fn Painter.close(mut p: Painter) needs { std.Unsafe, bloodmoon.win.decode.Com } {
     forget_views(mut p)
-    for object in [p.corner, p.pixel, p.smooth, p.look] { remote.win.decode.release(object) }
+    for object in [p.corner, p.pixel, p.smooth, p.look] { bloodmoon.win.decode.release(object) }
     p = Painter.empty()
 }
 
 /// A view of one slice, read in `format`.
-priv fn view_of(card: remote.win.decode.Card, texture: u64, slice: u32, format: u32) -> u64
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let v = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_SRV)
-    remote.win.decode.put32(v + remote.win.decode.P_SRV_FORMAT, format)
-    remote.win.decode.put32(v + remote.win.decode.P_SRV_KIND, remote.win.decode.D3D11_SRV_DIMENSION_TEXTURE2DARRAY)
-    remote.win.decode.put32(v + remote.win.decode.P_SRV_MIPS, 1)
-    remote.win.decode.put32(v + remote.win.decode.P_SRV_SLICE, slice)
-    remote.win.decode.put32(v + remote.win.decode.P_SRV_SLICES, 1)
-    remote.win.decode.put64(card.out, 0)
-    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_SHADER_VIEW), card.device, texture, v, card.out)
-    remote.win.decode.good(made, "CreateShaderResourceView")?
-    remote.win.decode.get64(card.out)
+priv fn view_of(card: bloodmoon.win.decode.Card, texture: u64, slice: u32, format: u32) -> u64
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let v = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_SRV)
+    bloodmoon.win.decode.put32(v + bloodmoon.win.decode.P_SRV_FORMAT, format)
+    bloodmoon.win.decode.put32(v + bloodmoon.win.decode.P_SRV_KIND, bloodmoon.win.decode.D3D11_SRV_DIMENSION_TEXTURE2DARRAY)
+    bloodmoon.win.decode.put32(v + bloodmoon.win.decode.P_SRV_MIPS, 1)
+    bloodmoon.win.decode.put32(v + bloodmoon.win.decode.P_SRV_SLICE, slice)
+    bloodmoon.win.decode.put32(v + bloodmoon.win.decode.P_SRV_SLICES, 1)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let made = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_SHADER_VIEW), card.device, texture, v, card.out)
+    bloodmoon.win.decode.good(made, "CreateShaderResourceView")?
+    bloodmoon.win.decode.get64(card.out)
 }
 
 /// The views of a decoded picture, made once. They keep the texture alive, so its address can't come back as another one.
-priv fn views_for(card: remote.win.decode.Card, mut p: Painter, texture: u64, slice: u32, sharp: bool) -> Views
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+priv fn views_for(card: bloodmoon.win.decode.Card, mut p: Painter, texture: u64, slice: u32, sharp: bool) -> Views
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     if p.texture != texture {
         forget_views(mut p)
         p.texture = texture
@@ -193,62 +193,62 @@ priv fn views_for(card: remote.win.decode.Card, mut p: Painter, texture: u64, sl
     }
     let made = Views { slice, first: 0, second: 0 }
     if sharp {
-        made.first = view_of(card, texture, slice, remote.win.decode.DXGI_FORMAT_R8G8B8A8_UNORM)?
+        made.first = view_of(card, texture, slice, bloodmoon.win.decode.DXGI_FORMAT_R8G8B8A8_UNORM)?
     } else {
-        let first = view_of(card, texture, slice, remote.win.decode.DXGI_FORMAT_R8_UNORM)?
-        errdefer remote.win.decode.release(first)
+        let first = view_of(card, texture, slice, bloodmoon.win.decode.DXGI_FORMAT_R8_UNORM)?
+        errdefer bloodmoon.win.decode.release(first)
         made.first = first
-        made.second = view_of(card, texture, slice, remote.win.decode.DXGI_FORMAT_R8G8_UNORM)?
+        made.second = view_of(card, texture, slice, bloodmoon.win.decode.DXGI_FORMAT_R8G8_UNORM)?
     }
     p.views.push(made)
     made
 }
 
 /// Puts a pointer image on the card.
-pub fn Pointer.load(card: remote.win.decode.Card, image: remote.wire.PointerImage) -> Pointer
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let length = remote.wire.shape_len(image.width, image.height)
-    if length == 0 || image.data.len() != length { fail remote.win.decode.WinError { what: "a pointer image of this size", code: 0 } }
-    let room = remote.win.decode.memory(length)?
-    defer remote.win.decode.give_back(room)
-    remote.win.decode.put_bytes(room, image.data)
-    let t = remote.win.decode.blank(card.desc, 256)
+pub fn Pointer.load(card: bloodmoon.win.decode.Card, image: bloodmoon.wire.PointerImage) -> Pointer
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let length = bloodmoon.wire.shape_len(image.width, image.height)
+    if length == 0 || image.data.len() != length { fail bloodmoon.win.decode.WinError { what: "a pointer image of this size", code: 0 } }
+    let room = bloodmoon.win.decode.memory(length)?
+    defer bloodmoon.win.decode.give_back(room)
+    bloodmoon.win.decode.put_bytes(room, image.data)
+    let t = bloodmoon.win.decode.blank(card.desc, 256)
     let d = t + 128
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_WIDTH, image.width.to_u32())
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_HEIGHT, image.height.to_u32())
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_MIPS, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_SLICES, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_FORMAT, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_SAMPLES, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_BIND, remote.win.decode.D3D11_BIND_SHADER_RESOURCE)
-    remote.win.decode.put64(d + remote.win.decode.P_DATA_AT, room)
-    remote.win.decode.put32(d + remote.win.decode.P_DATA_PITCH, image.width.to_u32() * 4)
-    remote.win.decode.put64(card.out, 0)
-    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TEXTURE), card.device, t, d, card.out)
-    remote.win.decode.good(made, "CreateTexture2D for the pointer")?
-    let texture = remote.win.decode.get64(card.out)
-    defer remote.win.decode.release(texture)
-    let view = view_of(card, texture, 0, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)?
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_WIDTH, image.width.to_u32())
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_HEIGHT, image.height.to_u32())
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_MIPS, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_SLICES, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_FORMAT, bloodmoon.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_SAMPLES, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_BIND, bloodmoon.win.decode.D3D11_BIND_SHADER_RESOURCE)
+    bloodmoon.win.decode.put64(d + bloodmoon.win.decode.P_DATA_AT, room)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_DATA_PITCH, image.width.to_u32() * 4)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let made = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_TEXTURE), card.device, t, d, card.out)
+    bloodmoon.win.decode.good(made, "CreateTexture2D for the pointer")?
+    let texture = bloodmoon.win.decode.get64(card.out)
+    defer bloodmoon.win.decode.release(texture)
+    let view = view_of(card, texture, 0, bloodmoon.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)?
     Pointer {
         view, shape: image.shape, blend: image.blend, width: image.width, height: image.height, hot_x: image.hot_x, hot_y: image.hot_y,
     }
 }
-pub fn Pointer.close(p: Pointer) needs { std.Unsafe, remote.win.decode.Com } { remote.win.decode.release(p.view) }
+pub fn Pointer.close(p: Pointer) needs { std.Unsafe, bloodmoon.win.decode.Com } { bloodmoon.win.decode.release(p.view) }
 
-priv fn put_real(at: u64, v: f32) needs { std.Unsafe } { remote.win.decode.put32(at, std.f32.to_bits(v)) }
+priv fn put_real(at: u64, v: f32) needs { std.Unsafe } { bloodmoon.win.decode.put32(at, std.f32.to_bits(v)) }
 
 /// Clears `target`, a render target view, and draws the picture into `area` of it. The card does it later, in order with the
 /// decoding.
-pub fn Painter.draw(mut p: Painter, card: remote.win.decode.Card, target: u64, area: Area, handle: remote.picture.Handle,
-    about: remote.picture.About, pointer: Option<Placed>)
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let .D3d11 { texture, slice } = handle else { fail remote.win.decode.WinError { what: "a picture of Direct3D", code: 0 } }
+pub fn Painter.draw(mut p: Painter, card: bloodmoon.win.decode.Card, target: u64, area: Area, handle: bloodmoon.picture.Handle,
+    about: bloodmoon.picture.About, pointer: Option<Placed>)
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let .D3d11 { texture, slice } = handle else { fail bloodmoon.win.decode.WinError { what: "a picture of Direct3D", code: 0 } }
     let sharp = about.layout == .Ayuv
-    if !sharp && about.layout != .Nv12 { fail remote.win.decode.WinError { what: "a layout that we draw", code: 0 } }
+    if !sharp && about.layout != .Nv12 { fail bloodmoon.win.decode.WinError { what: "a layout that we draw", code: 0 } }
     let views = views_for(card, mut p, texture, slice, sharp)?
     let c = card.context
 
-    let look = remote.win.decode.blank(card.desc, LOOK_SIZE)
+    let look = bloodmoon.win.decode.blank(card.desc, LOOK_SIZE)
     let lines = mixes(about.color)
     for i in 0u64..3 {
         put_real(look + i * 16, lines[i].y)
@@ -267,38 +267,38 @@ pub fn Painter.draw(mut p: Painter, card: remote.win.decode.Card, target: u64, a
         put_real(look + 68, (m.y - m.image.hot_y.to_i32()).to_f32())
         put_real(look + 72, m.image.width.to_f32())
         put_real(look + 76, m.image.height.to_f32())
-        remote.win.decode.put32(look + 84, if m.image.blend == .Invert { 2u32 } else { 1u32 })
+        bloodmoon.win.decode.put32(look + 84, if m.image.blend == .Invert { 2u32 } else { 1u32 })
     }
-    remote.win.decode.put32(look + 80, if sharp { 1u32 } else { 0u32 })
-    let _ = remote.win.decode.Com.c7(remote.win.decode.method(c, remote.win.decode.M_UPDATE), c, p.look, 0, 0, look, 0, 0)
+    bloodmoon.win.decode.put32(look + 80, if sharp { 1u32 } else { 0u32 })
+    let _ = bloodmoon.win.decode.Com.c7(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_UPDATE), c, p.look, 0, 0, look, 0, 0)
 
     // One list of addresses after the other in the room for descriptions; Direct3D copies each at once.
-    let list = remote.win.decode.blank(card.desc, 64)
-    remote.win.decode.put64(list, target)
-    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_TARGETS), c, 1, list, 0)
-    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_CLEAR_TARGET), c, target, list + 16)
-    let v = remote.win.decode.blank(list, 64)
+    let list = bloodmoon.win.decode.blank(card.desc, 64)
+    bloodmoon.win.decode.put64(list, target)
+    let _ = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_TARGETS), c, 1, list, 0)
+    let _ = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_CLEAR_TARGET), c, target, list + 16)
+    let v = bloodmoon.win.decode.blank(list, 64)
     put_real(v, area.left.to_f32())
     put_real(v + 4, area.top.to_f32())
-    put_real(v + remote.win.decode.P_VIEWPORT_WIDTH, area.width.to_f32())
-    put_real(v + remote.win.decode.P_VIEWPORT_HEIGHT, area.height.to_f32())
-    put_real(v + remote.win.decode.P_VIEWPORT_FAR, 1.0)
-    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_VIEWPORTS), c, 1, v)
-    let _ = remote.win.decode.Com.c2(remote.win.decode.method(c, remote.win.decode.M_TOPOLOGY), c, remote.win.decode.D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST.to_u64())
-    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_VS_SET), c, p.corner, 0, 0)
-    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_PS_SET), c, p.pixel, 0, 0)
-    remote.win.decode.put64(list, p.smooth)
-    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_PS_SAMPLERS), c, 0, 1, list)
-    remote.win.decode.put64(list, p.look)
-    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_PS_CONSTANTS), c, 0, 1, list)
-    remote.win.decode.put64(list, views.first)
-    remote.win.decode.put64(list + 8, views.second)
-    remote.win.decode.put64(list + 16, image)
-    let set_views = remote.win.decode.method(c, remote.win.decode.M_PS_VIEWS)
-    let _ = remote.win.decode.Com.c4(set_views, c, 0, 3, list)
-    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_DRAW), c, 3, 0)
+    put_real(v + bloodmoon.win.decode.P_VIEWPORT_WIDTH, area.width.to_f32())
+    put_real(v + bloodmoon.win.decode.P_VIEWPORT_HEIGHT, area.height.to_f32())
+    put_real(v + bloodmoon.win.decode.P_VIEWPORT_FAR, 1.0)
+    let _ = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_VIEWPORTS), c, 1, v)
+    let _ = bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_TOPOLOGY), c, bloodmoon.win.decode.D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST.to_u64())
+    let _ = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_VS_SET), c, p.corner, 0, 0)
+    let _ = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_PS_SET), c, p.pixel, 0, 0)
+    bloodmoon.win.decode.put64(list, p.smooth)
+    let _ = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_PS_SAMPLERS), c, 0, 1, list)
+    bloodmoon.win.decode.put64(list, p.look)
+    let _ = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_PS_CONSTANTS), c, 0, 1, list)
+    bloodmoon.win.decode.put64(list, views.first)
+    bloodmoon.win.decode.put64(list + 8, views.second)
+    bloodmoon.win.decode.put64(list + 16, image)
+    let set_views = bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_PS_VIEWS)
+    let _ = bloodmoon.win.decode.Com.c4(set_views, c, 0, 3, list)
+    let _ = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_DRAW), c, 3, 0)
     // The decoder can't write to a texture that is still set for reading.
-    let _ = remote.win.decode.blank(list, 64)
-    let _ = remote.win.decode.Com.c4(set_views, c, 0, 3, list)
-    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_TARGETS), c, 1, list, 0)
+    let _ = bloodmoon.win.decode.blank(list, 64)
+    let _ = bloodmoon.win.decode.Com.c4(set_views, c, 0, 3, list)
+    let _ = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_TARGETS), c, 1, list, 0)
 }

@@ -1,4 +1,4 @@
-namespace remote.win.net
+namespace bloodmoon.win.net
 
 test "an address goes to Windows and back" {
     let a = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([100, 64, 1, 2]), 24_870)
@@ -11,28 +11,28 @@ test "an address goes to Windows and back" {
 
 @target(os: "windows")
 test "packets cross this computer's loopback, and a wait ends on time" {
-    provide { std.sys.Host, std.Unsafe, Sock, remote.win.capture.Win } {
+    provide { std.sys.Host, std.Unsafe, Sock, bloodmoon.win.capture.Win } {
         let here = std.sys.SocketAddr.localhost(24_871)
         provide { WinNet(here, 0) } {
             let into: Vec<u8> = []
-            let began = remote.win.capture.now_us()
-            assert remote.seams.PacketNet.receive(mut into, 3000)? is .None
-            let took = remote.win.capture.now_us() - began
+            let began = bloodmoon.win.capture.now_us()
+            assert bloodmoon.seams.PacketNet.receive(mut into, 3000)? is .None
+            let took = bloodmoon.win.capture.now_us() - began
             assert took >= 2500
-            remote.seams.PacketNet.send(here, [1, 2, 3])?
-            assert remote.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(here)
+            bloodmoon.seams.PacketNet.send(here, [1, 2, 3])?
+            assert bloodmoon.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(here)
             assert into == [1u8, 2, 3]
-            remote.seams.PacketNet.send(here, Vec.filled<u8>(3000, 5))?
-            assert remote.seams.PacketNet.receive(mut into, 1_000_000)? is .Some(_)
-            assert into.len() == remote.wire.MAX_PACKET + 1
-            assert (try remote.wire.parse(into, .Host)) is .Err(_)
+            bloodmoon.seams.PacketNet.send(here, Vec.filled<u8>(3000, 5))?
+            assert bloodmoon.seams.PacketNet.receive(mut into, 1_000_000)? is .Some(_)
+            assert into.len() == bloodmoon.wire.MAX_PACKET + 1
+            assert (try bloodmoon.wire.parse(into, .Host)) is .Err(_)
         }
     }
 }
 
 @target(os: "windows")
 test "no other program can listen at the same address" {
-    provide { std.sys.Host, std.Unsafe, Sock, remote.win.capture.Win } {
+    provide { std.sys.Host, std.Unsafe, Sock, bloodmoon.win.capture.Win } {
         let here = std.sys.SocketAddr.localhost(24_872)
         provide { WinNet(here, 0) } {
             let .Some(address) = address_bytes(here) else { fail std.NotFound {} }
@@ -48,12 +48,12 @@ test "no other program can listen at the same address" {
 
 @target(os: "windows")
 test "a packet that can't be addressed is lost, and the socket goes on" {
-    provide { std.sys.Host, std.Unsafe, Sock, remote.win.capture.Win } {
+    provide { std.sys.Host, std.Unsafe, Sock, bloodmoon.win.capture.Win } {
         let here = std.sys.SocketAddr.localhost(24_873)
         provide { WinNet(here, 0) } {
             // A sender can claim port 0. Windows then says the same as when our own address is gone.
-            assert (try remote.seams.PacketNet.send(std.sys.SocketAddr.localhost(0), [1])) is .Err(.NotNow)
-            remote.seams.PacketNet.send(here, [1])?
+            assert (try bloodmoon.seams.PacketNet.send(std.sys.SocketAddr.localhost(0), [1])) is .Err(.NotNow)
+            bloodmoon.seams.PacketNet.send(here, [1])?
         }
     }
 }

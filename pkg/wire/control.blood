@@ -1,7 +1,7 @@
 /// The two reliable streams, `Control` and `Input`. Each item has a number, from 1, counted for each stream and direction.
 /// A sender repeats its unconfirmed items, a receiver applies each item once and in order, and `Confirm` says how far it
 /// came.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// The most items in one packet.
 pub const MAX_BATCH: u64 = 64
@@ -48,10 +48,10 @@ pub struct StreamConfig {
     pub config: u16,
     pub codec: Codec,
     /// The part to show.
-    pub size: remote.picture.Size,
+    pub size: bloodmoon.picture.Size,
     /// The most pictures a second.
     pub rate: u16,
-    pub color: remote.picture.Color,
+    pub color: bloodmoon.picture.Color,
 }
 
 /// What the host's screen is doing, when it isn't simply showing.
@@ -182,25 +182,25 @@ priv fn put_control_batch(m: ControlBatch, mut out: Vec<u8>, from: Side) fails {
 }
 
 /// Matrix and transfer use the numbers of ITU-T H.273, the same as inside the video stream.
-priv fn take_color(mut r: std.bytes.Reader) -> remote.picture.Color fails { WireError } {
-    let matrix: remote.picture.Matrix = match take_u8(mut r)? {
+priv fn take_color(mut r: std.bytes.Reader) -> bloodmoon.picture.Color fails { WireError } {
+    let matrix: bloodmoon.picture.Matrix = match take_u8(mut r)? {
         1 => .Bt709
         6 => .Bt601
         _ => fail .Value { field: .Color }
     }
-    let range: remote.picture.Range = match take_u8(mut r)? {
+    let range: bloodmoon.picture.Range = match take_u8(mut r)? {
         0 => .Limited
         1 => .Full
         _ => fail .Value { field: .Color }
     }
-    let transfer: remote.picture.Transfer = match take_u8(mut r)? {
+    let transfer: bloodmoon.picture.Transfer = match take_u8(mut r)? {
         1 => .Bt709
         13 => .Srgb
         _ => fail .Value { field: .Color }
     }
-    remote.picture.Color { matrix, range, transfer }
+    bloodmoon.picture.Color { matrix, range, transfer }
 }
-priv fn put_color(mut out: Vec<u8>, c: remote.picture.Color) {
+priv fn put_color(mut out: Vec<u8>, c: bloodmoon.picture.Color) {
     out.push(match c.matrix { .Rgb => 0u8, .Bt709 => 1u8, .Bt601 => 6u8 })
     out.push(match c.range { .Limited => 0u8, .Full => 1u8 })
     out.push(match c.transfer { .Bt709 => 1u8, .Srgb => 13u8 })

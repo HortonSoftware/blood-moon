@@ -1,11 +1,11 @@
 /// Windows: frames into pictures on the graphics card, through Direct3D 11's video decoder.
 Package {
-    name: "remote.win.decode"
+    name: "bloodmoon.win.decode"
     deps: [
-        Dep { name: "remote.picture" }
-        Dep { name: "remote.wire" }
-        Dep { name: "remote.seams" }
-        Dep { name: "remote.stream" }
+        Dep { name: "bloodmoon.picture" }
+        Dep { name: "bloodmoon.wire" }
+        Dep { name: "bloodmoon.seams" }
+        Dep { name: "bloodmoon.stream" }
     ]
     ffi: Ffi {
         symbols: ["GetProcessHeap", "HeapAlloc", "HeapFree", "LoadLibraryExA", "GetProcAddress", "Sleep", "memcpy", "memset", "@indirect"]

@@ -1,5 +1,5 @@
 /// Windows, development only: proof G. See docs/proofs/windecode.md for how to run it and what came out.
-namespace remote.win.trial
+namespace bloodmoon.win.trial
 
 /// Why a trial stopped.
 @derive(Show)
@@ -9,33 +9,33 @@ pub struct Stopped { pub why: str }
 /// A clip and how to read it.
 priv struct Clip {
     data: Vec<u8>,
-    frames: Vec<remote.stream.Span>,
-    stream: remote.wire.StreamConfig,
+    frames: Vec<bloodmoon.stream.Span>,
+    stream: bloodmoon.wire.StreamConfig,
 }
 
 /// Reads what follows the command: 420 or 444, the file, width, height, and 709 or 601.
 priv fn load(args: Vec<str>) -> Clip needs { std.sys.Fs } fails { Stopped, std.sys.IoError } {
     let data = std.sys.Fs.read(args[2])?
-    let size = remote.picture.Size {
+    let size = bloodmoon.picture.Size {
         width: (std.num.parse_u64(args[3]) ?? 0).to_u32(),
         height: (std.num.parse_u64(args[4]) ?? 0).to_u32(),
     }
-    let frames = remote.stream.frames(data)
+    let frames = bloodmoon.stream.frames(data)
     if frames.is_empty() || !size.is_usable() { fail Stopped { why: "no frames or no size" } }
-    let color = remote.picture.Color { matrix: if args[5] == "601" { .Bt601 } else { .Bt709 }, range: .Limited, transfer: .Bt709 }
-    let stream = remote.wire.StreamConfig { config: 1, codec: if args[1] == "444" { .Hevc444 } else { .Hevc420 }, size, rate: 60, color }
+    let color = bloodmoon.picture.Color { matrix: if args[5] == "601" { .Bt601 } else { .Bt709 }, range: .Limited, transfer: .Bt709 }
+    let stream = bloodmoon.wire.StreamConfig { config: 1, codec: if args[1] == "444" { .Hevc444 } else { .Hevc420 }, size, rate: 60, color }
     Clip { data, frames, stream }
 }
 
 /// The clip's frame `i` as it would come from the network.
-priv fn frame_of(c: Clip, i: u64) -> remote.wire.Frame {
+priv fn frame_of(c: Clip, i: u64) -> bloodmoon.wire.Frame {
     let s = c.frames[i]
     let n = (i + 1).to_u32()
     let data = c.data[s.from..s.to].to_vec()
-    remote.wire.Frame { config: 1, frame: n, base: i.to_u32(), shown_us: 0, encoded_us: 0, data }
+    bloodmoon.wire.Frame { config: 1, frame: n, base: i.to_u32(), shown_us: 0, encoded_us: 0, data }
 }
 
-priv fn hex(g: remote.win.decode.Guid) -> str {
+priv fn hex(g: bloodmoon.win.decode.Guid) -> str {
     let out: Vec<u8> = []
     out.push_hex(g.low, 16, .Lower)
     out.push_hex(g.high, 16, .Lower)
@@ -43,14 +43,14 @@ priv fn hex(g: remote.win.decode.Guid) -> str {
 }
 
 /// Lists what the driver decodes.
-priv fn modes() -> str needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let card = remote.win.decode.Card.open()?
+priv fn modes() -> str needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let card = bloodmoon.win.decode.Card.open()?
     let out = "vendor ${card.vendor}\n"
     let known = [
-        ("HEVC Main -> NV12", remote.win.decode.PROFILE_HEVC_MAIN, remote.win.decode.DXGI_FORMAT_NV12),
-        ("HEVC Main 4:4:4 -> AYUV", remote.win.decode.PROFILE_HEVC_MAIN_444, remote.win.decode.DXGI_FORMAT_AYUV),
-        ("HEVC Main 10 4:4:4 -> AYUV", remote.win.decode.PROFILE_HEVC_MAIN10_444, remote.win.decode.DXGI_FORMAT_AYUV),
-        ("HEVC Main 12 4:4:4 -> AYUV", remote.win.decode.PROFILE_HEVC_MAIN12_444, remote.win.decode.DXGI_FORMAT_AYUV),
+        ("HEVC Main -> NV12", bloodmoon.win.decode.PROFILE_HEVC_MAIN, bloodmoon.win.decode.DXGI_FORMAT_NV12),
+        ("HEVC Main 4:4:4 -> AYUV", bloodmoon.win.decode.PROFILE_HEVC_MAIN_444, bloodmoon.win.decode.DXGI_FORMAT_AYUV),
+        ("HEVC Main 10 4:4:4 -> AYUV", bloodmoon.win.decode.PROFILE_HEVC_MAIN10_444, bloodmoon.win.decode.DXGI_FORMAT_AYUV),
+        ("HEVC Main 12 4:4:4 -> AYUV", bloodmoon.win.decode.PROFILE_HEVC_MAIN12_444, bloodmoon.win.decode.DXGI_FORMAT_AYUV),
     ]
     for k in known { out.push("${k.0}: ${card.decodes(k.1, k.2)}\n") }
     for g in card.profiles()? { out.push("mode ${hex(g)}\n") }
@@ -59,36 +59,36 @@ priv fn modes() -> str needs { std.Unsafe, remote.win.decode.Win, remote.win.dec
 }
 
 /// A texture that the processor may read, for checking only. The product never makes one.
-priv fn readable(card: remote.win.decode.Card, size: remote.picture.Size, format: u32) -> u64
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let t = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_TEX)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_WIDTH, size.width)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_HEIGHT, size.height)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_MIPS, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_SLICES, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_FORMAT, format)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_SAMPLES, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_USAGE, remote.win.decode.D3D11_USAGE_STAGING)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_CPU, remote.win.decode.D3D11_CPU_ACCESS_READ)
-    remote.win.decode.put64(card.out, 0)
-    let code = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TEXTURE), card.device, t, 0, card.out)
-    remote.win.decode.good(code, "CreateTexture2D for reading")?
-    remote.win.decode.get64(card.out)
+priv fn readable(card: bloodmoon.win.decode.Card, size: bloodmoon.picture.Size, format: u32) -> u64
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let t = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_TEX)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_WIDTH, size.width)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_HEIGHT, size.height)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_MIPS, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_SLICES, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_FORMAT, format)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_SAMPLES, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_USAGE, bloodmoon.win.decode.D3D11_USAGE_STAGING)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_CPU, bloodmoon.win.decode.D3D11_CPU_ACCESS_READ)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let code = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_TEXTURE), card.device, t, 0, card.out)
+    bloodmoon.win.decode.good(code, "CreateTexture2D for reading")?
+    bloodmoon.win.decode.get64(card.out)
 }
 
 /// Copies one slice into `to`, waits for the card and returns the first `rows` rows of `row_bytes` each.
-priv fn read_back(card: remote.win.decode.Card, from: u64, slice: u32, to: u64, row_bytes: u64, rows: u64, mut into: Vec<u8>)
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+priv fn read_back(card: bloodmoon.win.decode.Card, from: u64, slice: u32, to: u64, row_bytes: u64, rows: u64, mut into: Vec<u8>)
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     let c = card.context
-    let _ = remote.win.decode.Com.c9(remote.win.decode.method(c, remote.win.decode.M_COPY_PART), c, to, 0, 0, 0, 0, from, slice.to_u64(), 0)
-    let m = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_MAPPED)
-    let code = remote.win.decode.Com.c6(remote.win.decode.method(c, remote.win.decode.M_MAP), c, to, 0, remote.win.decode.D3D11_MAP_READ.to_u64(), 0, m)
-    remote.win.decode.good(code, "Map")?
-    let data = remote.win.decode.get64(m + remote.win.decode.P_MAPPED_DATA)
-    let pitch = remote.win.decode.get32(m + remote.win.decode.P_MAPPED_PITCH).to_u64()
+    let _ = bloodmoon.win.decode.Com.c9(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_COPY_PART), c, to, 0, 0, 0, 0, from, slice.to_u64(), 0)
+    let m = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_MAPPED)
+    let code = bloodmoon.win.decode.Com.c6(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_MAP), c, to, 0, bloodmoon.win.decode.D3D11_MAP_READ.to_u64(), 0, m)
+    bloodmoon.win.decode.good(code, "Map")?
+    let data = bloodmoon.win.decode.get64(m + bloodmoon.win.decode.P_MAPPED_DATA)
+    let pitch = bloodmoon.win.decode.get32(m + bloodmoon.win.decode.P_MAPPED_PITCH).to_u64()
     if into.len() != row_bytes * rows { into = Vec.filled(row_bytes * rows, 0u8) }
-    for y in 0..rows { remote.win.decode.get_bytes(mut into.slice_mut(y * row_bytes, (y + 1) * row_bytes), data + y * pitch) }
-    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_UNMAP), c, to, 0)
+    for y in 0..rows { bloodmoon.win.decode.get_bytes(mut into.slice_mut(y * row_bytes, (y + 1) * row_bytes), data + y * pitch) }
+    let _ = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(c, bloodmoon.win.decode.M_UNMAP), c, to, 0)
 }
 
 /// How two pictures differ.
@@ -111,10 +111,10 @@ priv fn Gap.rows(mut g: Gap, a: [u8], b: [u8]) {
 
 /// Decodes every frame on the card and compares every byte with `raw`: NV12, or three whole planes for 4:4:4.
 priv fn compare(clip: Clip, raw: str) -> str
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com, std.sys.Fs }
-    fails { remote.win.decode.WinError, remote.win.decode.DecodeError, std.sys.IoError } {
-    let card = remote.win.decode.Card.open()?
-    let decoder = remote.win.decode.Decoder.new(card, clip.stream)?
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, std.sys.Fs }
+    fails { bloodmoon.win.decode.WinError, bloodmoon.win.decode.DecodeError, std.sys.IoError } {
+    let card = bloodmoon.win.decode.Card.open()?
+    let decoder = bloodmoon.win.decode.Decoder.new(card, clip.stream)?
     let sharp = clip.stream.codec == .Hevc444
     let w = clip.stream.size.width.to_u64()
     let h = clip.stream.size.height.to_u64()
@@ -130,19 +130,19 @@ priv fn compare(clip: Clip, raw: str) -> str
     let first_bad: Option<u64> = .None
     for i in 0..count {
         let p = decoder.decode(card, frame_of(clip, i), 1)?
-        let about = remote.picture.Picture.about(p)
-        let handle = remote.picture.Picture.handle(p)
+        let about = bloodmoon.picture.Picture.about(p)
+        let handle = bloodmoon.picture.Picture.handle(p)
         let (texture, slice) = match handle { .D3d11 { texture, slice } => (texture, slice), _ => (0u64, 0u32) }
         if staging == 0 {
-            staging = try { readable(card, about.coded, if sharp { remote.win.decode.DXGI_FORMAT_AYUV } else { remote.win.decode.DXGI_FORMAT_NV12 })? } catch { e => {
-                decoder.give_back(remote.picture.Picture.into_handle(move p))
+            staging = try { readable(card, about.coded, if sharp { bloodmoon.win.decode.DXGI_FORMAT_AYUV } else { bloodmoon.win.decode.DXGI_FORMAT_NV12 })? } catch { e => {
+                decoder.give_back(bloodmoon.picture.Picture.into_handle(move p))
                 fail e
             } }
         }
         let coded = about.coded.height.to_u64()
-        let read = try { read_back(card, texture, slice, staging, if sharp { w * 4 } else { w }, if sharp { h } else { coded + h / 2 }, mut got)?; true } catch { remote.win.decode.WinError { .. } => false }
-        decoder.give_back(remote.picture.Picture.into_handle(move p))
-        if !read { fail remote.win.decode.WinError { what: "reading a picture back", code: 0 } }
+        let read = try { read_back(card, texture, slice, staging, if sharp { w * 4 } else { w }, if sharp { h } else { coded + h / 2 }, mut got)?; true } catch { bloodmoon.win.decode.WinError { .. } => false }
+        decoder.give_back(bloodmoon.picture.Picture.into_handle(move p))
+        if !read { fail bloodmoon.win.decode.WinError { what: "reading a picture back", code: 0 } }
         let want = std.sys.Fs.read_exact_at(fd, i * size, size)?
         let before = gap.wrong
         if sharp {
@@ -167,28 +167,28 @@ priv fn compare(clip: Clip, raw: str) -> str
             if first_bad is .None { first_bad = .Some(i + 1) }
         }
     }
-    remote.win.decode.release(staging)
+    bloodmoon.win.decode.release(staging)
     decoder.close()
     card.close()
     "${count} frames, ${gap.bytes} bytes compared, ${gap.wrong} differ, worst difference ${gap.worst}, frames with a difference ${bad_frames}, first $first_bad\n"
 }
 
 /// A target for drawing that is no window.
-priv fn canvas(card: remote.win.decode.Card, size: remote.picture.Size) -> (u64, u64)
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let t = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_TEX)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_WIDTH, size.width)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_HEIGHT, size.height)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_MIPS, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_SLICES, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_FORMAT, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_SAMPLES, 1)
-    remote.win.decode.put32(t + remote.win.decode.P_TEX_BIND, remote.win.decode.D3D11_BIND_RENDER_TARGET)
-    remote.win.decode.put64(card.out, 0)
-    let code = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TEXTURE), card.device, t, 0, card.out)
-    remote.win.decode.good(code, "CreateTexture2D for drawing")?
-    let texture = remote.win.decode.get64(card.out)
-    (texture, remote.win.show.target_for(card, texture)?)
+priv fn canvas(card: bloodmoon.win.decode.Card, size: bloodmoon.picture.Size) -> (u64, u64)
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let t = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_TEX)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_WIDTH, size.width)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_HEIGHT, size.height)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_MIPS, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_SLICES, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_FORMAT, bloodmoon.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_SAMPLES, 1)
+    bloodmoon.win.decode.put32(t + bloodmoon.win.decode.P_TEX_BIND, bloodmoon.win.decode.D3D11_BIND_RENDER_TARGET)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let code = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_TEXTURE), card.device, t, 0, card.out)
+    bloodmoon.win.decode.good(code, "CreateTexture2D for drawing")?
+    let texture = bloodmoon.win.decode.get64(card.out)
+    (texture, bloodmoon.win.show.target_for(card, texture)?)
 }
 
 /// First, median, 95th percentile and worst of times in nanoseconds, printed as milliseconds.
@@ -207,10 +207,10 @@ priv fn ms(ns: u64) -> str {
 }
 
 /// Waits, busily, until the card has done everything before the query.
-priv fn wait_for(card: remote.win.decode.Card, query: u64) needs { std.Unsafe, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+priv fn wait_for(card: bloodmoon.win.decode.Card, query: u64) needs { std.Unsafe, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     while true {
-        let code = remote.win.decode.Com.c5(remote.win.decode.method(card.context, remote.win.decode.M_GET_DATA), card.context, query, 0, 0, 1)
-        remote.win.decode.good(code, "GetData")?
+        let code = bloodmoon.win.decode.Com.c5(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_GET_DATA), card.context, query, 0, 0, 1)
+        bloodmoon.win.decode.good(code, "GetData")?
         if code == 0 { return }
     }
 }
@@ -218,21 +218,21 @@ priv fn wait_for(card: remote.win.decode.Card, query: u64) needs { std.Unsafe, r
 /// Decodes and draws all frames into a texture of the picture's size. A frame begins every `pace_us`, or at once for 0, with
 /// at most `deep` frames on the card. A frame's time runs until the card has drawn it.
 priv fn speed(clip: Clip, pace_us: u64, deep: u64) -> str
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com }
-    fails { remote.win.decode.WinError, remote.win.decode.DecodeError } {
-    let card = remote.win.decode.Card.open()?
-    let decoder = remote.win.decode.Decoder.new(card, clip.stream)?
-    let painter = remote.win.show.Painter.open(card)?
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com }
+    fails { bloodmoon.win.decode.WinError, bloodmoon.win.decode.DecodeError } {
+    let card = bloodmoon.win.decode.Card.open()?
+    let decoder = bloodmoon.win.decode.Decoder.new(card, clip.stream)?
+    let painter = bloodmoon.win.show.Painter.open(card)?
     let (texture, target) = canvas(card, clip.stream.size)?
-    let area = remote.win.show.fit(clip.stream.size, clip.stream.size)
+    let area = bloodmoon.win.show.fit(clip.stream.size, clip.stream.size)
     let queries: Vec<u64> = []
     for _ in 0..deep {
-        let q = remote.win.decode.blank(card.desc, 8)
-        remote.win.decode.put32(q, remote.win.decode.D3D11_QUERY_EVENT)
-        remote.win.decode.put64(card.out, 0)
-        let made = remote.win.decode.Com.c3(remote.win.decode.method(card.device, remote.win.decode.M_MAKE_QUERY), card.device, q, card.out)
-        remote.win.decode.good(made, "CreateQuery")?
-        queries.push(remote.win.decode.get64(card.out))
+        let q = bloodmoon.win.decode.blank(card.desc, 8)
+        bloodmoon.win.decode.put32(q, bloodmoon.win.decode.D3D11_QUERY_EVENT)
+        bloodmoon.win.decode.put64(card.out, 0)
+        let made = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_MAKE_QUERY), card.device, q, card.out)
+        bloodmoon.win.decode.good(made, "CreateQuery")?
+        queries.push(bloodmoon.win.decode.get64(card.out))
     }
     let n = clip.frames.len()
     let begun: Vec<u64> = []
@@ -245,17 +245,17 @@ priv fn speed(clip: Clip, pace_us: u64, deep: u64) -> str
             wait_for(card, queries[i % deep])?
             whole.push(std.perf.now_ns() - begun[i - deep])
         }
-        while std.perf.now_ns() < start + i * pace_us * 1000 { remote.win.decode.Win.sleep(0) }
+        while std.perf.now_ns() < start + i * pace_us * 1000 { bloodmoon.win.decode.Win.sleep(0) }
         let t = std.perf.now_ns()
         begun.push(t)
         let p = decoder.decode(card, frame, t / 1000)?
         handed.push(std.perf.now_ns() - t)
-        let about = remote.picture.Picture.about(p)
-        let handle = remote.picture.Picture.into_handle(move p)
+        let about = bloodmoon.picture.Picture.about(p)
+        let handle = bloodmoon.picture.Picture.into_handle(move p)
         painter.draw(card, target, area, handle, about, .None)?
         decoder.give_back(handle)
-        let _ = remote.win.decode.Com.c2(remote.win.decode.method(card.context, remote.win.decode.M_END), card.context, queries[i % deep])
-        let _ = remote.win.decode.Com.c1(remote.win.decode.method(card.context, remote.win.decode.M_FLUSH), card.context)
+        let _ = bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_END), card.context, queries[i % deep])
+        let _ = bloodmoon.win.decode.Com.c1(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_FLUSH), card.context)
         // With one frame at a time the time ends here, not when the next one is due.
         if deep == 1 {
             wait_for(card, queries[0])?
@@ -269,9 +269,9 @@ priv fn speed(clip: Clip, pace_us: u64, deep: u64) -> str
         }
     }
     let all = std.perf.now_ns() - start
-    for q in queries { remote.win.decode.release(q) }
-    remote.win.decode.release(target)
-    remote.win.decode.release(texture)
+    for q in queries { bloodmoon.win.decode.release(q) }
+    bloodmoon.win.decode.release(target)
+    bloodmoon.win.decode.release(texture)
     painter.close()
     decoder.close()
     card.close()
@@ -282,18 +282,18 @@ priv fn speed(clip: Clip, pace_us: u64, deep: u64) -> str
 /// Draws the first frames and compares with the formula applied to the decoded values, and with the clip's source `raw`
 /// (blue, green, red, nothing).
 priv fn draw(clip: Clip, raw: str) -> str
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com, std.sys.Fs }
-    fails { remote.win.decode.WinError, remote.win.decode.DecodeError, std.sys.IoError } {
-    let card = remote.win.decode.Card.open()?
-    let decoder = remote.win.decode.Decoder.new(card, clip.stream)?
-    let painter = remote.win.show.Painter.open(card)?
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, std.sys.Fs }
+    fails { bloodmoon.win.decode.WinError, bloodmoon.win.decode.DecodeError, std.sys.IoError } {
+    let card = bloodmoon.win.decode.Card.open()?
+    let decoder = bloodmoon.win.decode.Decoder.new(card, clip.stream)?
+    let painter = bloodmoon.win.show.Painter.open(card)?
     let size = clip.stream.size
     let (texture, target) = canvas(card, size)?
     let sharp = clip.stream.codec == .Hevc444
     let w = size.width.to_u64()
     let h = size.height.to_u64()
-    let drawn_copy = readable(card, size, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)?
-    let lines = remote.win.show.mixes(clip.stream.color)
+    let drawn_copy = readable(card, size, bloodmoon.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)?
+    let lines = bloodmoon.win.show.mixes(clip.stream.color)
     let source = std.sys.Fs.read(raw)?
     let count = std.num.min(clip.frames.len(), source.len() / (w * h * 4))
     let staging: u64 = 0
@@ -305,11 +305,11 @@ priv fn draw(clip: Clip, raw: str) -> str
     let source_worst: u64 = 0
     for i in 0..count {
         let p = decoder.decode(card, frame_of(clip, i), 1)?
-        let about = remote.picture.Picture.about(p)
-        let handle = remote.picture.Picture.into_handle(move p)
-        painter.draw(card, target, remote.win.show.fit(size, size), handle, about, .None)?
+        let about = bloodmoon.picture.Picture.about(p)
+        let handle = bloodmoon.picture.Picture.into_handle(move p)
+        painter.draw(card, target, bloodmoon.win.show.fit(size, size), handle, about, .None)?
         let coded = about.coded.height.to_u64()
-        if staging == 0 { staging = readable(card, about.coded, if sharp { remote.win.decode.DXGI_FORMAT_AYUV } else { remote.win.decode.DXGI_FORMAT_NV12 })? }
+        if staging == 0 { staging = readable(card, about.coded, if sharp { bloodmoon.win.decode.DXGI_FORMAT_AYUV } else { bloodmoon.win.decode.DXGI_FORMAT_NV12 })? }
         if handle is .D3d11 { texture: from, slice } {
             read_back(card, from, slice, staging, if sharp { w * 4 } else { w }, if sharp { h } else { coded + h / 2 }, mut video)?
         }
@@ -333,7 +333,7 @@ priv fn draw(clip: Clip, raw: str) -> str
             }
         }
     }
-    for object in [target, texture, drawn_copy, staging] { remote.win.decode.release(object) }
+    for object in [target, texture, drawn_copy, staging] { bloodmoon.win.decode.release(object) }
     painter.close()
     decoder.close()
     card.close()
@@ -353,7 +353,7 @@ priv fn chroma(video: [u8], base: u64, w: u64, h: u64, x: u64, y: u64, which: u6
 }
 
 /// Time for the sink.
-priv layer TrialClock: remote.seams.PacketClock { fn now_us() -> u64 { std.perf.now_ns() / 1000 } }
+priv layer TrialClock: bloodmoon.seams.PacketClock { fn now_us() -> u64 { std.perf.now_ns() / 1000 } }
 
 /// What a sink said.
 @derive(Copy)
@@ -362,8 +362,8 @@ priv struct Told {
     skipped: u64 = 0,
     broken: u64 = 0,
 }
-priv fn listen(mut t: Told) needs { remote.seams.ViewerSink } {
-    while remote.seams.ViewerSink.poll() is .Some(e) {
+priv fn listen(mut t: Told) needs { bloodmoon.seams.ViewerSink } {
+    while bloodmoon.seams.ViewerSink.poll() is .Some(e) {
         match e {
             .Shown { .. } => { t.shown += 1 }
             .Skipped { .. } => { t.skipped += 1 }
@@ -375,29 +375,29 @@ priv fn listen(mut t: Told) needs { remote.seams.ViewerSink } {
 
 /// Plays the clip twice into the real `ViewerSink`, whose window is made but never shown. The second time is a new stream in
 /// the same window, and frame `lose` of it never arrives (0 for none).
-priv fn sink(clip: Clip, pace_us: u64, lose: u64) -> str needs { remote.seams.ViewerSink, remote.win.decode.Win } fails { remote.seams.SinkError } {
+priv fn sink(clip: Clip, pace_us: u64, lose: u64) -> str needs { bloodmoon.seams.ViewerSink, bloodmoon.win.decode.Win } fails { bloodmoon.seams.SinkError } {
     let out = ""
     let arrow = Vec.filled(32 * 32 * 4, 200u8)
-    remote.seams.ViewerSink.shape(remote.wire.PointerImage { shape: 1, blend: .Alpha, width: 32, height: 32, hot_x: 0, hot_y: 0, data: arrow })
+    bloodmoon.seams.ViewerSink.shape(bloodmoon.wire.PointerImage { shape: 1, blend: .Alpha, width: 32, height: 32, hot_x: 0, hot_y: 0, data: arrow })
     for turn in 1u16..=2 {
-        remote.seams.ViewerSink.open(remote.wire.StreamConfig { config: turn, ..clip.stream })?
+        bloodmoon.seams.ViewerSink.open(bloodmoon.wire.StreamConfig { config: turn, ..clip.stream })?
         if turn == 1 {
             let cross = Vec.filled(32 * 32 * 4, 255u8)
-            remote.seams.ViewerSink.shape(remote.wire.PointerImage { shape: 2, blend: .Invert, width: 32, height: 32, hot_x: 16, hot_y: 16, data: cross })
+            bloodmoon.seams.ViewerSink.shape(bloodmoon.wire.PointerImage { shape: 2, blend: .Invert, width: 32, height: 32, hot_x: 16, hot_y: 16, data: cross })
         }
         let told = Told {}
         let took: Vec<u64> = []
         let start = std.perf.now_ns()
         for i in 0..clip.frames.len() {
             if turn == 2 && i + 1 == lose { continue }
-            let frame = remote.wire.Frame { config: turn, ..frame_of(clip, i) }
+            let frame = bloodmoon.wire.Frame { config: turn, ..frame_of(clip, i) }
             while std.perf.now_ns() < start + i * pace_us * 1000 {
                 listen(mut told)
-                remote.win.decode.Win.sleep(0)
+                bloodmoon.win.decode.Win.sleep(0)
             }
-            remote.seams.ViewerSink.pointer(remote.wire.PointerPlace { shape: 2, x: (i % 600).to_i32(), y: 100 })
+            bloodmoon.seams.ViewerSink.pointer(bloodmoon.wire.PointerPlace { shape: 2, x: (i % 600).to_i32(), y: 100 })
             let t = std.perf.now_ns()
-            remote.seams.ViewerSink.show(move frame)?
+            bloodmoon.seams.ViewerSink.show(move frame)?
             took.push(std.perf.now_ns() - t)
             listen(mut told)
         }
@@ -410,14 +410,14 @@ priv fn sink(clip: Clip, pace_us: u64, lose: u64) -> str needs { remote.seams.Vi
 
 /// Makes a window that is never shown, and presents a few sizes to it.
 priv fn chain() -> str
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com, remote.win.show.Desk } fails { remote.win.decode.WinError } {
-    let card = remote.win.decode.Card.open()?
-    let size = remote.picture.Size { width: 1280, height: 720 }
-    let window = remote.win.show.Window.open("Trial", size, false)?
-    let c = remote.win.show.Chain.open(card, window, size)?
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.show.Desk } fails { bloodmoon.win.decode.WinError } {
+    let card = bloodmoon.win.decode.Card.open()?
+    let size = bloodmoon.picture.Size { width: 1280, height: 720 }
+    let window = bloodmoon.win.show.Window.open("Trial", size, false)?
+    let c = bloodmoon.win.show.Chain.open(card, window, size)?
     let out = "inside ${window.room_for_picture()}, tearing ${c.tearing}\n"
     for side in [1280u32, 1, 3456, 640, 3840] {
-        c.resize(card, remote.picture.Size { width: side, height: side / 2 + 1 })?
+        c.resize(card, bloodmoon.picture.Size { width: side, height: side / 2 + 1 })?
         out.push("${c.size}: ${c.present()?}\n")
         window.pump()
     }
@@ -434,7 +434,7 @@ priv fn chain() -> str
 /// trial sink    420|444 CLIP WIDTH HEIGHT 709|601 PACE_US LOSE_FRAME
 /// trial chain
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, remote.win.decode.Win, remote.win.show.Desk } { provide { remote.win.decode.Com, TrialClock } {
+    provide { std.sys.Host, std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.show.Desk } { provide { bloodmoon.win.decode.Com, TrialClock } {
         let args = std.os.args()
         // A program without a console can't print, so the scripts add a last argument that names a file.
         let report = ""
@@ -454,19 +454,19 @@ pub fn main() -> u8 {
             }
             else if what == "sink" && args.len() == 8 {
                 let clip = load(args)?
-                provide { remote.win.show.WinSink("Trial", false) } { sink(clip, std.num.parse_u64(args[6]) ?? 0, std.num.parse_u64(args[7]) ?? 0)? }
+                provide { bloodmoon.win.show.WinSink("Trial", false) } { sink(clip, std.num.parse_u64(args[6]) ?? 0, std.num.parse_u64(args[7]) ?? 0)? }
             }
             else { fail Stopped { why: "see the comment above main" } }
         } catch {
             Stopped { why } => "FAILED: $why\n"
-            remote.win.decode.WinError { what, code } => "FAILED: $what gave $code\n"
+            bloodmoon.win.decode.WinError { what, code } => "FAILED: $what gave $code\n"
             std.sys.IoError { path, .. } => "FAILED: file $path\n"
-            remote.seams.SinkError.NoDecoder => "FAILED: the sink has no decoder for it\n"
-            remote.seams.SinkError.System { code } => "FAILED: the sink got $code from Windows\n"
-            remote.win.decode.DecodeError.Broken(s) => "FAILED: broken, $s\n"
-            remote.win.decode.DecodeError.NotAsAnnounced => "FAILED: not as announced\n"
-            remote.win.decode.DecodeError.NoDecoder => "FAILED: no decoder on this card\n"
-            remote.win.decode.DecodeError.System(w) => "FAILED: ${w.what} gave ${w.code}\n"
+            bloodmoon.seams.SinkError.NoDecoder => "FAILED: the sink has no decoder for it\n"
+            bloodmoon.seams.SinkError.System { code } => "FAILED: the sink got $code from Windows\n"
+            bloodmoon.win.decode.DecodeError.Broken(s) => "FAILED: broken, $s\n"
+            bloodmoon.win.decode.DecodeError.NotAsAnnounced => "FAILED: not as announced\n"
+            bloodmoon.win.decode.DecodeError.NoDecoder => "FAILED: no decoder on this card\n"
+            bloodmoon.win.decode.DecodeError.System(w) => "FAILED: ${w.what} gave ${w.code}\n"
         }
         try {
             if report.is_empty() { std.sys.Stdio.write_out(text)? } else { std.sys.write_text(report, text)? }

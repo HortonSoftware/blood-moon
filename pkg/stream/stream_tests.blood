@@ -1,4 +1,4 @@
-namespace remote.stream
+namespace bloodmoon.stream
 
 // Real headers. The expected numbers come from ffmpeg's own dump (`-bsf:v trace_headers`), not from this reader.
 
@@ -42,7 +42,7 @@ test "NVIDIA's 4:4:4 headers read as ffmpeg reads them" {
     let s = p.sps
     assert s.chroma == 3
     assert s.width == 3840 && s.height == 2176
-    assert s.shown == remote.picture.Size { width: 3840, height: 2160 }
+    assert s.shown == bloodmoon.picture.Size { width: 3840, height: 2160 }
     assert s.left == 0 && s.top == 0
     assert s.luma_bits == 8 && s.chroma_bits == 8
     assert s.log2_poc == 8 && s.keep == 5

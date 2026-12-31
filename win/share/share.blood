@@ -5,17 +5,17 @@
 /// CONTENT: `desktop`; `shuffle@60`, `scroll@60` or `card@60` for test pictures drawn on the card; `pattern` for made-up
 /// bytes that are no picture, which need neither a screen nor a card.
 /// Input is turned into what Windows would be told, counted, and thrown away. REPORT gets numbers only.
-namespace remote.win.share
+namespace bloodmoon.win.share
 
-priv struct Order { seconds: u64, bits: u32, content: Option<remote.win.encode.Content>, report: str }
+priv struct Order { seconds: u64, bits: u32, content: Option<bloodmoon.win.encode.Content>, report: str }
 
 priv fn whole(s: str) -> Option<u64> { try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None } }
 
 priv fn order(args: Vec<str>) -> Option<Order> {
     if args.len() != 4 { return .None }
     let parts = args[2].split("@")
-    let content: Option<remote.win.encode.Content> = if parts[0] == "pattern" { .None } else if parts[0] == "desktop" { .Some(.Desktop) } else {
-        let picture: remote.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
+    let content: Option<bloodmoon.win.encode.Content> = if parts[0] == "pattern" { .None } else if parts[0] == "desktop" { .Some(.Desktop) } else {
+        let picture: bloodmoon.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
         if parts.len() != 2 { return .None }
         .Some(.Test { picture, rate: std.num.clamp(whole(parts[1])?, 1, 240).to_u16() })
     }
@@ -36,46 +36,46 @@ priv struct Log {
     complete: u64 = 0,
     repeated: u64 = 0,
     bytes: u64 = 0,
-    encode: remote.meter.Samples,
-    complete_encode: remote.meter.Samples,
-    handed: remote.meter.Samples,
-    out: remote.meter.Samples,
-    sizes: remote.meter.Samples,
+    encode: bloodmoon.meter.Samples,
+    complete_encode: bloodmoon.meter.Samples,
+    handed: bloodmoon.meter.Samples,
+    out: bloodmoon.meter.Samples,
+    sizes: bloodmoon.meter.Samples,
     /// Frames on their way out: number, and when they were encoded.
     waiting: Vec<(u32, u64)>,
 }
 
 priv fn new_log(end_us: u64) -> std.sync.Shared<std.sync.Mutex<Log>> {
     std.sync.Shared.new_mutex<Log>(Log {
-        end_us, turned_away: [], failures: [], encode: remote.meter.Samples.new(), complete_encode: remote.meter.Samples.new(),
-        handed: remote.meter.Samples.new(), out: remote.meter.Samples.new(), sizes: remote.meter.Samples.new(), waiting: [],
+        end_us, turned_away: [], failures: [], encode: bloodmoon.meter.Samples.new(), complete_encode: bloodmoon.meter.Samples.new(),
+        handed: bloodmoon.meter.Samples.new(), out: bloodmoon.meter.Samples.new(), sizes: bloodmoon.meter.Samples.new(), waiting: [],
     })
 }
 
 /// Says whether the frame that the source gave last is the old picture once more.
 pub service Repeats { fn last() -> bool; }
-layer RealRepeats: Repeats needs { remote.win.encode.SourceMeter } { fn last() -> bool { remote.win.encode.SourceMeter.times().repeated != 0 } }
+layer RealRepeats: Repeats needs { bloodmoon.win.encode.SourceMeter } { fn last() -> bool { bloodmoon.win.encode.SourceMeter.times().repeated != 0 } }
 layer NoRepeats: Repeats { fn last() -> bool { false } }
 
 pub service Report { fn text() -> str; }
 
 priv const LINGER_US: u64 = 5_000_000
 
-layer Limits(end_us: u64): remote.host.Keeper, Report needs { remote.seams.PacketClock, Repeats } {
+layer Limits(end_us: u64): bloodmoon.host.Keeper, Report needs { bloodmoon.seams.PacketClock, Repeats } {
     let log: std.sync.Shared<std.sync.Mutex<Log>> = new_log(end_us)
     fn should_stop() -> bool {
-        let now = remote.seams.PacketClock.now_us()
+        let now = bloodmoon.seams.PacketClock.now_us()
         std.sync.Shared.with_mutex<Log, bool>(log, { mut l => now >= l.end_us || (l.gone_us != 0 && now >= l.gone_us + LINGER_US) })
     }
-    fn hear(news: remote.host.News) {
-        let now = remote.seams.PacketClock.now_us()
+    fn hear(news: bloodmoon.host.News) {
+        let now = bloodmoon.seams.PacketClock.now_us()
         let again = if news is .Frame { .. } { Repeats.last() } else { false }
         std.sync.Shared.with_mutex<Log, ()>(log, { mut l => note(mut l, news, again, now) })
     }
     fn text() -> str { std.sync.Shared.with_mutex<Log, str>(log, { mut l => tell(l) }) }
 }
 
-priv fn note(mut l: Log, news: remote.host.News, again: bool, now: u64) {
+priv fn note(mut l: Log, news: bloodmoon.host.News, again: bool, now: u64) {
     match news {
         .Joined { resumed, .. } => {
             l.gone_us = 0
@@ -106,7 +106,7 @@ priv fn note(mut l: Log, news: remote.host.News, again: bool, now: u64) {
 
 priv fn tell(l: Log) -> str {
     let out = "viewers let in ${l.joined}, came back ${l.resumed}, turned away ${l.turned_away.len()} ${std.text.join(l.turned_away, " ")}\n"
-    out.push("frames ${l.frames}: complete ${l.complete}, the same picture again ${l.repeated}; megabytes ${remote.meter.hundredths(l.bytes / 10_000)}\n")
+    out.push("frames ${l.frames}: complete ${l.complete}, the same picture again ${l.repeated}; megabytes ${bloodmoon.meter.hundredths(l.bytes / 10_000)}\n")
     out.push(l.encode.line("new picture, shown -> encoded"))
     out.push(l.complete_encode.line("complete picture, shown -> encoded"))
     out.push(l.handed.line("encoded -> with the session"))
@@ -117,16 +117,16 @@ priv fn tell(l: Log) -> str {
 }
 
 /// What Windows would have been told. The last step, `SendInput`, isn't here.
-priv struct Noted { held: remote.keys.Held, told: Vec<str>, unknown: u64 = 0, moves: u64 = 0, releases: u64 = 0, left_down: u64 = 0 }
-priv fn new_noted() -> std.sync.Shared<std.sync.Mutex<Noted>> { std.sync.Shared.new_mutex<Noted>(Noted { held: remote.keys.Held.new(), told: [] }) }
+priv struct Noted { held: bloodmoon.keys.Held, told: Vec<str>, unknown: u64 = 0, moves: u64 = 0, releases: u64 = 0, left_down: u64 = 0 }
+priv fn new_noted() -> std.sync.Shared<std.sync.Mutex<Noted>> { std.sync.Shared.new_mutex<Noted>(Noted { held: bloodmoon.keys.Held.new(), told: [] }) }
 
 pub service InputReport { fn input_text() -> str; }
 
 /// Takes input as far as the call that would press the key, and stops there.
-layer NoHands: remote.seams.HostInput, InputReport {
+layer NoHands: bloodmoon.seams.HostInput, InputReport {
     let noted: std.sync.Shared<std.sync.Mutex<Noted>> = new_noted()
-    fn apply(event: remote.wire.InputEvent) { std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n => take_input(mut n, event) }) }
-    fn motion(_m: remote.wire.Motion) { std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n => n.moves += 1 }) }
+    fn apply(event: bloodmoon.wire.InputEvent) { std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n => take_input(mut n, event) }) }
+    fn motion(_m: bloodmoon.wire.Motion) { std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n => n.moves += 1 }) }
     fn release_all() {
         std.sync.Shared.with_mutex<Noted, ()>(noted, { mut n =>
             n.releases += 1
@@ -143,16 +143,16 @@ layer NoHands: remote.seams.HostInput, InputReport {
 priv fn sign(down: bool) -> str { if down { "+" } else { "-" } }
 
 /// The report names the first 64 of them. The Mac's window only looks and sends none, so these are the test keys of `view`.
-priv fn take_input(mut n: Noted, e: remote.wire.InputEvent) {
+priv fn take_input(mut n: Noted, e: bloodmoon.wire.InputEvent) {
     if !n.held.note(e) { return }
     if n.told.len() >= 64 { return }
     match e {
-        .Key { usage, down } => match remote.keys.to_windows(usage) {
+        .Key { usage, down } => match bloodmoon.keys.to_windows(usage) {
             .Some(.Scan { code, extended }) => n.told.push("${sign(down)}scan${code}${if extended { "e" } else { "" }}")
             .Some(.Meaning(v)) => n.told.push("${sign(down)}vk${v}")
             .None => n.unknown += 1
         }
-        .Pad { key, down } => n.told.push("${sign(down)}vk${remote.keys.pad_to_windows(key)}")
+        .Pad { key, down } => n.told.push("${sign(down)}vk${bloodmoon.keys.pad_to_windows(key)}")
         .Button { down, .. } => n.told.push("${sign(down)}button")
         .CapsLock(_) => n.told.push("caps")
         .Text(_) => n.told.push("text")
@@ -161,12 +161,12 @@ priv fn take_input(mut n: Noted, e: remote.wire.InputEvent) {
 }
 
 @derive(Copy)
-priv enum Bad { NoAddress, Net(remote.seams.NetError), NoRandom }
+priv enum Bad { NoAddress, Net(bloodmoon.seams.NetError), NoRandom }
 
 /// The first of this computer's own Tailscale addresses that is IPv4. There is no other way to listen.
-priv fn listen_at() -> std.sys.SocketAddr needs { remote.who.LocalApi } fails { Bad } {
-    let .Some(all) = remote.who.own_addresses() else { fail .NoAddress }
-    for ip in all { if ip is .V4(_) { return std.sys.SocketAddr.from_ip(ip, remote.product.PORT) } }
+priv fn listen_at() -> std.sys.SocketAddr needs { bloodmoon.who.LocalApi } fails { Bad } {
+    let .Some(all) = bloodmoon.who.own_addresses() else { fail .NoAddress }
+    for ip in all { if ip is .V4(_) { return std.sys.SocketAddr.from_ip(ip, bloodmoon.product.PORT) } }
     fail .NoAddress
 }
 
@@ -179,12 +179,12 @@ priv fn random() -> u64 needs { std.sys.Random } fails { Bad } {
 
 priv fn run(o: Order, nap_us: u64) -> str
     needs {
-        remote.seams.PacketClock, remote.seams.PacketNet, remote.seams.HostSource, remote.seams.HostInput, InputReport,
-        remote.seams.Doorman, remote.host.Keeper, Report, std.sys.Random
+        bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, InputReport,
+        bloodmoon.seams.Doorman, bloodmoon.host.Keeper, Report, std.sys.Random
     } fails { Bad } {
-    let codecs = remote.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444)
+    let codecs = bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444)
     let seed = random()?
-    let n = remote.host.serve(remote.session.HostSettings { codecs, bits_per_second: o.bits }, seed, nap_us) catch { e => fail .Net(e) }
+    let n = bloodmoon.host.serve(bloodmoon.session.HostSettings { codecs, bits_per_second: o.bits }, seed, nap_us) catch { e => fail .Net(e) }
     let out = Report.text()
     out.push("parts sent again ${n.repeated}; frames not sent ${n.skipped}; packets refused ${n.bad_packets}, belonging to nobody ${n.strange_packets}\n")
     out.push(InputReport.input_text())
@@ -196,26 +196,26 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let .Some(o) = order(args) else { return 2 }
         let text = provide {
-            remote.win.capture.Win, remote.win.capture.Call, remote.win.capture.WinClock, remote.win.encode.Entries, Entry, remote.who.Win,
-            remote.win.net.Sock, remote.who.PipeApi(remote.who.TAILSCALE_PIPE.clone())
+            bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, Entry, bloodmoon.who.Win,
+            bloodmoon.win.net.Sock, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
         } {
             try {
                 let _ = Entry.exact_timers(1)
                 let at = listen_at()?
-                let end_us = remote.win.capture.now_us() + o.seconds * 1_000_000
+                let end_us = bloodmoon.win.capture.now_us() + o.seconds * 1_000_000
                 match o.content {
-                    .Some(content) => provide { remote.win.encode.WinSource(content) } {
-                        let bell = remote.win.encode.SourceBell.bell()
-                        provide { remote.win.net.WinNet(at, bell), DoorThread(bell), RealRepeats, Limits(end_us), NoHands } {
+                    .Some(content) => provide { bloodmoon.win.encode.WinSource(content) } {
+                        let bell = bloodmoon.win.encode.SourceBell.bell()
+                        provide { bloodmoon.win.net.WinNet(at, bell), DoorThread(bell), RealRepeats, Limits(end_us), NoHands } {
                             let text = run(o, 100_000)?
-                            text.push("source: ${remote.win.encode.SourceMeter.counts()} ${remote.win.encode.SourceMeter.fault()}\n")
+                            text.push("source: ${bloodmoon.win.encode.SourceMeter.counts()} ${bloodmoon.win.encode.SourceMeter.fault()}\n")
                             text
                         }
                     }
-                    .None => provide { remote.sim.SimSource, remote.win.net.WinNet(at, 0), DoorThread(0), NoRepeats, Limits(end_us), NoHands } { run(o, 1000)? }
+                    .None => provide { bloodmoon.sim.SimSource, bloodmoon.win.net.WinNet(at, 0), DoorThread(0), NoRepeats, Limits(end_us), NoHands } { run(o, 1000)? }
                 }
             } catch {
-                remote.win.net.NoSocket { code } => "FAILED: no socket, Windows says ${code}\n"
+                bloodmoon.win.net.NoSocket { code } => "FAILED: no socket, Windows says ${code}\n"
                 Bad.NoAddress => "FAILED: Tailscale isn't running here, or doesn't answer\n"
                 Bad.Net(e) => "FAILED: ${e}\n"
                 Bad.NoRandom => "FAILED: no random numbers\n"

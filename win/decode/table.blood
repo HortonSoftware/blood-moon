@@ -1,6 +1,6 @@
 /// Made by design-time/table.c from Windows SDK headers. Don't edit it: run design-time\table.cmd again.
 /// Method numbers of COM objects (`M_`), places of fields in bytes (`P_`), sizes, numbers and IDs.
-namespace remote.win.decode
+namespace bloodmoon.win.decode
 
 pub const M_QUERY: u64 = 0
 pub const M_ADD_REF: u64 = 1

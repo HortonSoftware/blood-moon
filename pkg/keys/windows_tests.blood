@@ -1,5 +1,5 @@
 /// The Windows table agrees with itself and with keys known by heart, and what is held can be let go.
-namespace remote.keys
+namespace bloodmoon.keys
 
 test "Windows knows every key that a Mac sends" {
     let known: u64 = 0
@@ -38,7 +38,7 @@ test "the number pad never depends on the host's Num Lock" {
     // Mac codes of pad 0 to 9.
     let codes: Vec<u16> = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
     for d in 0..10u64 {
-        let digit = remote.wire.PadKey.Digit(d.to_u8())
+        let digit = bloodmoon.wire.PadKey.Digit(d.to_u8())
         assert mac_place(codes[d]) == .Pad(digit)
         // VK_NUMPAD0 to VK_NUMPAD9: a meaning, not a place.
         assert pad_to_windows(digit) == 0x60 + d.to_u8()
@@ -61,7 +61,7 @@ test "only the pad's digits and point have a meaning of their own" {
 
 test "what is held is known, and all of it can be let go" {
     let held = Held.new()
-    let at = remote.wire.Spot { x: 5, y: 6 }
+    let at = bloodmoon.wire.Spot { x: 5, y: 6 }
     assert held.note(.Key { usage: 4, down: true })
     assert held.note(.Key { usage: 4, down: true })
     assert held.note(.Pad { key: .Digit(4), down: true })
@@ -69,7 +69,7 @@ test "what is held is known, and all of it can be let go" {
     assert held.note(.Text("x"))
     assert !held.note(.Key { usage: 5, down: false })
     assert held.note(.Pad { key: .Digit(4), down: false })
-    assert held.release() == [remote.wire.InputEvent.Button { button: .Left, down: false, at }, .Key { usage: 4, down: false }]
+    assert held.release() == [bloodmoon.wire.InputEvent.Button { button: .Left, down: false, at }, .Key { usage: 4, down: false }]
     assert held.is_empty()
     assert !held.note(.Key { usage: 4, down: false })
 }

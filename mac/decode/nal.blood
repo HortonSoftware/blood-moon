@@ -1,5 +1,5 @@
 /// The Annex B stream of one frame, taken apart far enough for VideoToolbox. No system calls.
-namespace remote.mac.decode
+namespace bloodmoon.mac.decode
 
 /// One NAL unit: where it lies in the frame, without its start code.
 @derive(Copy, Eq, Show)

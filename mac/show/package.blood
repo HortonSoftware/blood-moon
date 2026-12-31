@@ -1,14 +1,14 @@
 /// Mac: the window with the picture, as `ViewerSink`.
 Package {
-    name: "remote.mac.show"
+    name: "bloodmoon.mac.show"
     deps: [
-        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.product" },
-        Dep { name: "remote.mac.decode", allow_ffi: true },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.product" },
+        Dep { name: "bloodmoon.mac.decode", allow_ffi: true },
     ]
-    test_deps: [Dep { name: "remote.sim" }]
+    test_deps: [Dep { name: "bloodmoon.sim" }]
     ffi: Ffi {
         symbols: [
-            "remote_mac_presented", "objc_getClass", "sel_registerName", "class_getInstanceMethod", "method_getNumberOfArguments", "_NSConcreteGlobalBlock", "calloc", "free", "os_unfair_lock_lock", "os_unfair_lock_unlock",
+            "bloodmoon_mac_presented", "objc_getClass", "sel_registerName", "class_getInstanceMethod", "method_getNumberOfArguments", "_NSConcreteGlobalBlock", "calloc", "free", "os_unfair_lock_lock", "os_unfair_lock_unlock",
             "CFRelease", "CFRetain", "CACurrentMediaTime", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "kCGColorSpaceITUR_709",
             "CVMetalTexture*", "CVPixelBufferGetIOSurface", "IOSurfaceGetID", "MTLCreateSystemDefaultDevice",
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",

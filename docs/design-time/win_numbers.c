@@ -26,7 +26,7 @@ static void guid(const char *n, const GUID *g) {
     printf("priv const %s: %sGuid = %sGuid { low: 0x%016llx, high: 0x%016llx }\n", n, home, home, p[0], p[1]);
 }
 static void capture(void) {
-    HEAD("remote.win.capture", "the Windows SDK's headers");
+    HEAD("bloodmoon.win.capture", "the Windows SDK's headers");
     guid("IID_FACTORY1", &IID_IDXGIFactory1); guid("IID_OUTPUT1", &IID_IDXGIOutput1); guid("IID_TEXTURE2D", &IID_ID3D11Texture2D);
     guid("IID_DXGI_DEVICE", &IID_IDXGIDevice); guid("IID_DXGI_RESOURCE", &IID_IDXGIResource); guid("IID_KEYED_MUTEX", &IID_IDXGIKeyedMutex);
     SLOT("QUERY_INTERFACE", IUnknown, QueryInterface); SLOT("ADD_REF", IUnknown, AddRef); SLOT("RELEASE", IUnknown, Release);
@@ -62,8 +62,8 @@ static void capture(void) {
     NUM("BIND_RENDER_TARGET", D3D11_BIND_RENDER_TARGET); NUM("FORMAT_BGRA8", DXGI_FORMAT_B8G8R8A8_UNORM);
 }
 static void encode(void) {
-    home = "remote.win.capture.";
-    HEAD("remote.win.encode", "NVIDIA's nvEncodeAPI.h, 13.0.19.0");
+    home = "bloodmoon.win.capture.";
+    HEAD("bloodmoon.win.encode", "NVIDIA's nvEncodeAPI.h, 13.0.19.0");
 #define FN(N, m) OFF(N, NV_ENCODE_API_FUNCTION_LIST, m)
     SIZE("API", NV_ENCODE_API_FUNCTION_LIST); NUM("API_VER", NV_ENCODE_API_FUNCTION_LIST_VER); NUM("NVENC_VERSION", NVENCAPI_VERSION);
     FN("FN_GET_CAPS", nvEncGetEncodeCaps); FN("FN_PRESET", nvEncGetEncodePresetConfigEx); FN("FN_INIT", nvEncInitializeEncoder);

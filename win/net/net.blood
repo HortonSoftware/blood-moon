@@ -1,6 +1,6 @@
 /// Windows: one UDP socket, as `PacketNet`. A wait ends for a packet, for the bell of the source, or on time to less than a
 /// millisecond, where Windows' own time limits are up to 16 late.
-namespace remote.win.net
+namespace bloodmoon.win.net
 
 pub shareable extern service Sock {
     fn startup(version: u16, @ptr mut data: [u8]) -> i32 = "WSAStartup"
@@ -62,10 +62,10 @@ priv fn open(at: std.sys.SocketAddr, event: u64) -> u64 needs { Sock } fails { N
 }
 priv fn shut(s: u64) needs { Sock } { let _ = Sock.close(s) }
 /// It lets one wait go and then closes itself again.
-priv fn new_event() -> u64 needs { remote.win.capture.Win } { remote.win.capture.Win.create_event(0, 0, 0, 0) }
-priv fn close_handle(h: u64) needs { remote.win.capture.Win } { let _ = remote.win.capture.Win.close(h) }
+priv fn new_event() -> u64 needs { bloodmoon.win.capture.Win } { bloodmoon.win.capture.Win.create_event(0, 0, 0, 0) }
+priv fn close_handle(h: u64) needs { bloodmoon.win.capture.Win } { let _ = bloodmoon.win.capture.Win.close(h) }
 
-priv fn error_of(code: i32) -> remote.seams.NetError {
+priv fn error_of(code: i32) -> bloodmoon.seams.NetError {
     match code {
         // The address isn't ours any more, or the network is down.
         10049 | 10050 => .AddressGone
@@ -75,33 +75,33 @@ priv fn error_of(code: i32) -> remote.seams.NetError {
 }
 
 /// Listens at `at` only. `bell` is a Windows event that also ends a wait, or 0.
-pub layer WinNet(at: std.sys.SocketAddr, bell: u64): remote.seams.PacketNet
-    needs { Sock, remote.win.capture.Win } fails { NoSocket } {
+pub layer WinNet(at: std.sys.SocketAddr, bell: u64): bloodmoon.seams.PacketNet
+    needs { Sock, bloodmoon.win.capture.Win } fails { NoSocket } {
     let event: u64 = new_event()
     defer close_handle(event)
-    let timer: u64 = remote.win.capture.new_timer()
+    let timer: u64 = bloodmoon.win.capture.new_timer()
     defer close_handle(timer)
     let socket: u64 = open(at, event)?
     defer shut(socket)
-    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { remote.seams.NetError } {
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } {
         let .Some(address) = address_bytes(to) else { fail .NotNow }
         // Nobody listens at port 0. Windows would answer 10049, as if our own address were gone.
         if to.port() == 0 { fail .NotNow }
         if Sock.send(socket, packet, packet.len().to_i32(), 0, address, ADDRESS_LEN) < 0 { fail error_of(Sock.last_error()) }
     }
-    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { remote.seams.NetError } {
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
         if take(socket, mut into)? is .Some(from) { return .Some(from) }
         if wait_us == 0 { return .None }
-        remote.win.capture.set_timer(timer, wait_us)
+        bloodmoon.win.capture.set_timer(timer, wait_us)
         let handles: Vec<u64> = [event, timer]
         if bell != 0 { handles.push(bell) }
-        let _ = remote.win.capture.Win.wait_any(handles.len().to_u32(), handles, 0, std.num.min(wait_us / 1000 + 20, 60_000).to_u32())
+        let _ = bloodmoon.win.capture.Win.wait_any(handles.len().to_u32(), handles, 0, std.num.min(wait_us / 1000 + 20, 60_000).to_u32())
         take(socket, mut into)?
     }
 }
 
-priv fn take(s: u64, mut into: Vec<u8>) -> Option<std.sys.SocketAddr> needs { Sock } fails { remote.seams.NetError } {
-    let most = remote.wire.MAX_PACKET + 1
+priv fn take(s: u64, mut into: Vec<u8>) -> Option<std.sys.SocketAddr> needs { Sock } fails { bloodmoon.seams.NetError } {
+    let most = bloodmoon.wire.MAX_PACKET + 1
     into.clear()
     into.resize_u8(most, 0)
     let from = Vec.filled<u8>(ADDRESS_LEN.to_u64(), 0)

@@ -1,7 +1,7 @@
 /// Asks Tailscale on this computer who is calling, and decides who may come in.
 ///
 /// Only a yes that is complete, well formed and about this very address lets a caller in. Everything else is a refusal.
-namespace remote.who
+namespace bloodmoon.who
 
 /// Why Tailscale said nothing useful. For our own log only.
 @derive(Copy, Eq, Show)
@@ -27,11 +27,11 @@ priv struct Me { device: str, user: u64, addresses: Vec<std.sys.IpAddr> }
 
 /// Who may come in, by asking Tailscale each time. `blocked` holds the stable IDs of devices that the person blocked.
 /// Nothing is remembered between calls, so a removed device is refused the next time it is asked about.
-pub layer TailscaleDoor(move blocked: Vec<str>): remote.seams.Door needs { LocalApi } {
-    fn admit(caller: std.sys.IpAddr) -> remote.seams.Admission { decide(caller, blocked) }
+pub layer TailscaleDoor(move blocked: Vec<str>): bloodmoon.seams.Door needs { LocalApi } {
+    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission { decide(caller, blocked) }
 }
 
-fn decide(caller: std.sys.IpAddr, blocked: Vec<str>) -> remote.seams.Admission needs { LocalApi } {
+fn decide(caller: std.sys.IpAddr, blocked: Vec<str>) -> bloodmoon.seams.Admission needs { LocalApi } {
     if is_loopback(caller) { return .Refused(.ThisComputer) }
     let .Some(me) = ask_me() else { return .Refused(.Unknown) }
     if me.addresses.contains(caller) { return .Refused(.ThisComputer) }
@@ -78,7 +78,7 @@ priv fn read_me(reply: [u8]) -> Option<Me> {
 }
 
 /// `.None` when the reply isn't a full and matching answer.
-priv fn judge(caller: std.sys.IpAddr, me: Me, blocked: Vec<str>, reply: [u8]) -> Option<remote.seams.Admission> {
+priv fn judge(caller: std.sys.IpAddr, me: Me, blocked: Vec<str>, reply: [u8]) -> Option<bloodmoon.seams.Admission> {
     let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(body(reply)?)
     let .Ok(doc) = parsed else { return .None }
     let root = doc.root()

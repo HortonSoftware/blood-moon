@@ -1,15 +1,15 @@
 /// Windows: the window with the picture, as `ViewerSink`.
 Package {
-    name: "remote.win.show"
+    name: "bloodmoon.win.show"
     deps: [
-        Dep { name: "remote.picture" }
-        Dep { name: "remote.wire" }
-        Dep { name: "remote.seams" }
-        Dep { name: "remote.win.decode", allow_ffi: true }
+        Dep { name: "bloodmoon.picture" }
+        Dep { name: "bloodmoon.wire" }
+        Dep { name: "bloodmoon.seams" }
+        Dep { name: "bloodmoon.win.decode", allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: [
-            "@indirect", "remote_win_show_window", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW",
+            "@indirect", "bloodmoon_win_show_window", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW",
             "GetClientRect", "GetWindowLongPtrW", "LoadCursorW", "PeekMessageW", "RegisterClassExW", "SetCursor",
             "SetProcessDpiAwarenessContext", "SetWindowLongPtrW", "SetWindowTextW", "ShowWindow", "TranslateMessage",
         ]

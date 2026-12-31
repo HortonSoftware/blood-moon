@@ -1,5 +1,5 @@
 /// The process's one Direct3D device. Decoder, drawing and window share it, so a picture never has to change cards.
-namespace remote.win.decode
+namespace bloodmoon.win.decode
 
 /// All its calls come from one thread. The fields are addresses of COM objects.
 pub struct Card {

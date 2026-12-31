@@ -1,6 +1,6 @@
 /// What goes between the supervisor and its worker: one address there, one yes or no back, over the worker's standard
 /// input and output. Both messages have one fixed length and one way to be written.
-namespace remote.who
+namespace bloodmoon.who
 
 /// A family byte (4 or 6) and 16 address bytes. IPv4 uses the first four, and the others are 0.
 pub const QUESTION_LEN: u64 = 17
@@ -39,7 +39,7 @@ pub fn read_question(m: [u8]) -> std.sys.IpAddr fails { BadMessage } {
     .V6(std.sys.Ipv6Addr.from_octets(octets))
 }
 
-pub fn answer(a: remote.seams.Admission) -> Vec<u8> {
+pub fn answer(a: bloodmoon.seams.Admission) -> Vec<u8> {
     let out: Vec<u8> = []
     match a {
         .Allowed { device } => {
@@ -61,7 +61,7 @@ pub fn answer(a: remote.seams.Admission) -> Vec<u8> {
     out
 }
 
-pub fn read_answer(m: [u8]) -> remote.seams.Admission fails { BadMessage } {
+pub fn read_answer(m: [u8]) -> bloodmoon.seams.Admission fails { BadMessage } {
     if m.len() != ANSWER_LEN { fail BadMessage {} }
     if m[0] == 1 {
         let end = 2 + m[1].to_u64()
@@ -89,9 +89,9 @@ priv fn all_zero(bytes: [u8]) -> bool {
 /// The worker's `Door`: it asks the supervisor. The worker must write nothing else to its standard output. `admit` waits
 /// for the answer, which takes up to two times `ANSWER_MS`. After any fault it refuses everybody, because question and
 /// answer may no longer belong together.
-pub layer SupervisorDoor: remote.seams.Door needs { std.sys.Stdio } {
+pub layer SupervisorDoor: bloodmoon.seams.Door needs { std.sys.Stdio } {
     let broken: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
-    fn admit(caller: std.sys.IpAddr) -> remote.seams.Admission {
+    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
         if std.sync.Shared.with_mutex<bool, bool>(broken, { mut b => b }) { return .Refused(.Unknown) }
         try { ask_supervisor(caller)? } catch {
             std.sys.IoError { .. } | BadMessage { .. } => {
@@ -102,7 +102,7 @@ pub layer SupervisorDoor: remote.seams.Door needs { std.sys.Stdio } {
     }
 }
 
-priv fn ask_supervisor(caller: std.sys.IpAddr) -> remote.seams.Admission needs { std.sys.Stdio } fails { std.sys.IoError, BadMessage } {
+priv fn ask_supervisor(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission needs { std.sys.Stdio } fails { std.sys.IoError, BadMessage } {
     std.sys.Stdio.write_out(question(caller))?
     let got = std.bytes.Bytes.new()
     while got.len() < ANSWER_LEN {

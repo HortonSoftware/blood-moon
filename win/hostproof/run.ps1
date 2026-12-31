@@ -4,8 +4,8 @@
 #   card   the same for the test card, and small pieces of the decoded card are kept in out\ for card.py. It is not the screen.
 param([string[]]$Runs, [int]$Watch = 0)
 $ErrorActionPreference = 'Stop'
-$out = 'C:\Users\Stephen\projects\blood-remote\out'
-$name = 'blood-remote-hostproof-once'
+$out = (Resolve-Path "$PSScriptRoot\..\..\out").Path
+$name = 'blood-moon-hostproof-once'
 $fields = 'utilization.encoder,utilization.gpu,encoder.stats.sessionCount,clocks.video,clocks.gr,pstate,power.draw'
 foreach ($run in ($Runs -split ';')) {
     $p = -split $run
@@ -16,7 +16,7 @@ foreach ($run in ($Runs -split ';')) {
     "=== $run"
     try {
         $a = New-ScheduledTaskAction -Execute "$out\hostproof.exe" -Argument $arguments -WorkingDirectory $out
-        $u = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\Stephen" -LogonType Interactive -RunLevel Limited
+        $u = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited
         $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -Priority 4
         Register-ScheduledTask -TaskName $name -Action $a -Principal $u -Settings $s -Force | Out-Null
         Start-ScheduledTask -TaskName $name

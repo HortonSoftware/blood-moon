@@ -1,5 +1,5 @@
 /// What a Mac's keys send. Codes are the Mac's, and usages are the USB numbers.
-namespace remote.keys
+namespace bloodmoon.keys
 
 priv const C: u16 = 0x08
 priv const E: u16 = 0x0E
@@ -32,7 +32,7 @@ test "every place is a usage that the wire accepts, and no two keys share one" {
     for code in 0..128u32 {
         match mac_place(code.to_u16()) {
             .Key(usage) => {
-                assert remote.wire.is_key_usage(usage)
+                assert bloodmoon.wire.is_key_usage(usage)
                 assert !seen.contains("$usage")
                 seen.push("$usage")
             }

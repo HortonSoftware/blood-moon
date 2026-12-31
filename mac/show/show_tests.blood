@@ -1,20 +1,20 @@
 /// The sink, drawing into a texture or into a layer that belongs to no window. Nothing appears on the screen.
-namespace remote.mac.show
+namespace bloodmoon.mac.show
 
-priv fn stream(codec: remote.wire.Codec, matrix: remote.picture.Matrix, range: remote.picture.Range) -> remote.wire.StreamConfig {
-    remote.wire.StreamConfig {
-        config: 1, codec, size: remote.picture.Size { width: 640, height: 360 }, rate: 60,
-        color: remote.picture.Color { matrix, range, transfer: .Srgb },
+priv fn stream(codec: bloodmoon.wire.Codec, matrix: bloodmoon.picture.Matrix, range: bloodmoon.picture.Range) -> bloodmoon.wire.StreamConfig {
+    bloodmoon.wire.StreamConfig {
+        config: 1, codec, size: bloodmoon.picture.Size { width: 640, height: 360 }, rate: 60,
+        color: bloodmoon.picture.Color { matrix, range, transfer: .Srgb },
     }
 }
 
-priv fn frame(n: u32, base: u32, data: Vec<u8>) -> remote.wire.Frame {
-    remote.wire.Frame { config: 1, frame: n, base, shown_us: 1, encoded_us: 1, data: data.clone() }
+priv fn frame(n: u32, base: u32, data: Vec<u8>) -> bloodmoon.wire.Frame {
+    bloodmoon.wire.Frame { config: 1, frame: n, base, shown_us: 1, encoded_us: 1, data: data.clone() }
 }
 
-priv fn clip(name: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, remote.mac.decode.BadFrame } {
+priv fn clip(name: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, bloodmoon.mac.decode.BadFrame } {
     let bytes = std.sys.Fs.read("mac/decode/clips/$name.clip")?
-    remote.mac.decode.clip_frames(bytes, false)?
+    bloodmoon.mac.decode.clip_frames(bytes, false)?
 }
 
 /// Red, green and blue of one pixel.
@@ -30,8 +30,8 @@ priv fn near(a: (u8, u8, u8), b: (u8, u8, u8), most: i64) -> bool {
 }
 
 /// Waits for the card and gives all events.
-priv fn drain(mut s: Screen) -> Vec<remote.seams.SinkEvent> needs { std.Unsafe, Metal, remote.seams.PacketClock } {
-    let out: Vec<remote.seams.SinkEvent> = []
+priv fn drain(mut s: Screen) -> Vec<bloodmoon.seams.SinkEvent> needs { std.Unsafe, Metal, bloodmoon.seams.PacketClock } {
+    let out: Vec<bloodmoon.seams.SinkEvent> = []
     s.settle()
     while s.poll() is .Some(e) { out.push(e); s.settle() }
     out
@@ -40,9 +40,9 @@ priv fn drain(mut s: Screen) -> Vec<remote.seams.SinkEvent> needs { std.Unsafe, 
 priv const STRIPES: [(u8, u8, u8); 6] = [(128, 0, 0), (0, 128, 128), (0, 128, 0), (128, 0, 128), (0, 0, 128), (128, 128, 0)]
 
 /// How many of the six stripes have their colour, at most `most` of 255 away.
-priv fn stripes(name: str, s: remote.wire.StreamConfig) -> u64
-    needs { std.sys.Fs, std.Unsafe, Metal, remote.mac.decode.Media, remote.seams.PacketClock }
-    fails { std.sys.IoError, remote.mac.decode.BadFrame, remote.seams.SinkError } {
+priv fn stripes(name: str, s: bloodmoon.wire.StreamConfig) -> u64
+    needs { std.sys.Fs, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.seams.PacketClock }
+    fails { std.sys.IoError, bloodmoon.mac.decode.BadFrame, bloodmoon.seams.SinkError } {
     let frames = clip(name)?
     let screen = Screen.open(.Texture { width: 640, height: 360 })?
     defer Screen.close(move screen)
@@ -56,7 +56,7 @@ priv fn stripes(name: str, s: remote.wire.StreamConfig) -> u64
 
 @target(os: "macos")
 test "the colours follow the stream's description, for each matrix, range and layout" {
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         assert stripes("stripes709", stream(.Hevc420, .Bt709, .Limited))? == 6
         assert stripes("stripes601", stream(.Hevc420, .Bt601, .Full))? == 6
         assert stripes("stripes444", stream(.Hevc444, .Bt601, .Limited))? == 6
@@ -67,7 +67,7 @@ test "the colours follow the stream's description, for each matrix, range and la
 
 @target(os: "macos")
 test "red and blue lines one pixel wide survive 4:4:4" {
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let frames = clip("lines444")?
         let screen = Screen.open(.Texture { width: 640, height: 360 })?
         defer Screen.close(move screen)
@@ -82,21 +82,21 @@ test "red and blue lines one pixel wide survive 4:4:4" {
 
 @target(os: "macos")
 test "every frame is reported once, and the picture is drawn from the decoder's memory" {
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let frames = clip("plain")?
         let screen = Screen.open(.Texture { width: 640, height: 360 })?
         defer Screen.close(move screen)
         screen.start(stream(.Hevc420, .Bt709, .Limited))?
-        let events: Vec<remote.seams.SinkEvent> = []
+        let events: Vec<bloodmoon.seams.SinkEvent> = []
         let shared: u64 = 0
-        let began = remote.seams.PacketClock.now_us()
+        let began = bloodmoon.seams.PacketClock.now_us()
         for i in 0..frames.len() {
             let n = i.to_u32() + 1
             screen.show(frame(n, n - 1, frames[i]))?
             if screen.shares_memory() { shared += 1 }
             if i % 10 == 9 { for e in drain(mut screen) { events.push(e) } }
         }
-        let ended = remote.seams.PacketClock.now_us()
+        let ended = bloodmoon.seams.PacketClock.now_us()
         assert shared == 30
         let told: Vec<u32> = []
         for e in events {
@@ -117,7 +117,7 @@ test "every frame is reported once, and the picture is drawn from the decoder's 
 
 @target(os: "macos")
 test "late frames are skipped, and frames that can't be decoded are broken" {
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let frames = clip("plain")?
         let screen = Screen.open(.Texture { width: 64, height: 36 })?
         defer Screen.close(move screen)
@@ -135,15 +135,15 @@ test "late frames are skipped, and frames that can't be decoded are broken" {
 }
 
 /// A pointer image of 4 by 4 pixels in one colour, with its hot spot in the middle.
-priv fn dot(shape: u32, blend: remote.wire.Blend, color: [u8; 4]) -> remote.wire.PointerImage {
+priv fn dot(shape: u32, blend: bloodmoon.wire.Blend, color: [u8; 4]) -> bloodmoon.wire.PointerImage {
     let data: Vec<u8> = []
     for _ in 0..16u64 { for c in color { data.push(c) } }
-    remote.wire.PointerImage { shape, blend, width: 4, height: 4, hot_x: 2, hot_y: 2, data }
+    bloodmoon.wire.PointerImage { shape, blend, width: 4, height: 4, hot_x: 2, hot_y: 2, data }
 }
 
 @target(os: "macos")
 test "the pointer is mixed or inverted at its place, and a move needs no new frame" {
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let frames = clip("stripes601")?
         let screen = Screen.open(.Texture { width: 640, height: 360 })?
         defer Screen.close(move screen)
@@ -154,26 +154,26 @@ test "the pointer is mixed or inverted at its place, and a move needs no new fra
         let short = dot(4, .Alpha, [1, 1, 1, 1])
         short.data.truncate(63)
         screen.learn(short)
-        screen.point(remote.wire.PointerPlace { shape: 1, x: 321, y: 30 })
+        screen.point(bloodmoon.wire.PointerPlace { shape: 1, x: 321, y: 30 })
         screen.show(frame(1, 0, frames[0]))?
         let p = screen.pixels()
         // Half white over dark red, on exactly 4 by 4 pixels.
         for (x, y) in [(319u64, 28u64), (322, 31)] { assert near(rgb(p, 640, x, y), (191, 128, 128), 3) }
         for (x, y) in [(318u64, 28u64), (323, 31), (319, 27), (322, 32)] { assert near(rgb(p, 640, x, y), (128, 0, 0), 3) }
         let _ = drain(mut screen)
-        screen.point(remote.wire.PointerPlace { shape: 2, x: 0, y: 30 })
+        screen.point(bloodmoon.wire.PointerPlace { shape: 2, x: 0, y: 30 })
         assert drain(mut screen) == []
         assert near(rgb(screen.pixels(), 640, 1, 30), (255, 255, 255), 3)
         assert near(rgb(screen.pixels(), 640, 321, 30), (128, 0, 0), 3)
-        screen.point(remote.wire.PointerPlace { shape: 2, x: 321, y: 30 })
+        screen.point(bloodmoon.wire.PointerPlace { shape: 2, x: 321, y: 30 })
         let _ = drain(mut screen)
         assert near(rgb(screen.pixels(), 640, 321, 30), (127, 255, 255), 3)
-        screen.point(remote.wire.PointerPlace { shape: 3, x: 639, y: 359 })
+        screen.point(bloodmoon.wire.PointerPlace { shape: 3, x: 639, y: 359 })
         let _ = drain(mut screen)
         assert rgb(screen.pixels(), 640, 639, 359) == (30, 20, 10)
         // Hidden, unknown, and a broken image that wasn't kept.
         for shape in [0u32, 9, 4] {
-            screen.point(remote.wire.PointerPlace { shape, x: 321, y: 30 })
+            screen.point(bloodmoon.wire.PointerPlace { shape, x: 321, y: 30 })
             let _ = drain(mut screen)
             assert near(rgb(screen.pixels(), 640, 321, 30), (128, 0, 0), 3)
         }
@@ -182,12 +182,12 @@ test "the pointer is mixed or inverted at its place, and a move needs no new fra
 
 @target(os: "macos")
 test "the picture keeps its shape, with black beside it" {
-    assert fit(remote.picture.Size { width: 3840, height: 2160 }, 3456.0, 2234.0) == Area { x: 0.0, y: 145.0, width: 3456.0, height: 1944.0 }
-    assert fit(remote.picture.Size { width: 640, height: 360 }, 640.0, 360.0) == Area { x: 0.0, y: 0.0, width: 640.0, height: 360.0 }
-    assert fit(remote.picture.Size { width: 100, height: 200 }, 400.0, 200.0) == Area { x: 150.0, y: 0.0, width: 100.0, height: 200.0 }
-    assert fit(remote.picture.Size { width: 8192, height: 1 }, 100.0, 100.0).height == 1.0
-    assert fit(remote.picture.Size { width: 0, height: 0 }, 100.0, 100.0).width == 0.0
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    assert fit(bloodmoon.picture.Size { width: 3840, height: 2160 }, 3456.0, 2234.0) == Area { x: 0.0, y: 145.0, width: 3456.0, height: 1944.0 }
+    assert fit(bloodmoon.picture.Size { width: 640, height: 360 }, 640.0, 360.0) == Area { x: 0.0, y: 0.0, width: 640.0, height: 360.0 }
+    assert fit(bloodmoon.picture.Size { width: 100, height: 200 }, 400.0, 200.0) == Area { x: 150.0, y: 0.0, width: 100.0, height: 200.0 }
+    assert fit(bloodmoon.picture.Size { width: 8192, height: 1 }, 100.0, 100.0).height == 1.0
+    assert fit(bloodmoon.picture.Size { width: 0, height: 0 }, 100.0, 100.0).width == 0.0
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let frames = clip("stripes709")?
         let screen = Screen.open(.Texture { width: 320, height: 300 })?
         defer Screen.close(move screen)
@@ -202,14 +202,14 @@ test "the picture keeps its shape, with black beside it" {
 
 @target(os: "macos")
 test "a layer that nobody sees never makes the caller wait, and every frame is still reported" {
-    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+    provide { std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let frames = clip("plain")?
         let layer = Metal.make(Metal.layer_class())
         let board = Board.make()
         let screen = Screen.open(.Layer { layer: layer.raw, board })?
         defer Screen.close(move screen)
         screen.start(stream(.Hevc420, .Bt709, .Limited))?
-        assert Board.look(board).picture() == remote.picture.Size { width: 640, height: 360 }
+        assert Board.look(board).picture() == bloodmoon.picture.Size { width: 640, height: 360 }
         // The window is hidden, so nothing is drawn.
         screen.show(frame(1, 0, frames[0]))?
         assert screen.poll() == .Some(.Skipped { frame: 1 })
@@ -220,8 +220,8 @@ test "a layer that nobody sees never makes the caller wait, and every frame is s
             let n = i.to_u32() + 1
             screen.show(frame(n, n - 1, frames[i]))?
         }
-        let until = remote.seams.PacketClock.now_us() + 5_000_000
-        while told.len() < 29 && remote.seams.PacketClock.now_us() < until {
+        let until = bloodmoon.seams.PacketClock.now_us() + 5_000_000
+        while told.len() < 29 && bloodmoon.seams.PacketClock.now_us() < until {
             if screen.poll() is .Some(e) {
                 match e { .Shown { frame, .. } | .Skipped { frame } => told.push(frame), _ => assert false }
             }
@@ -237,20 +237,20 @@ test "a layer that nobody sees never makes the caller wait, and every frame is s
 }
 
 /// The parts of one frame that have arrived.
-priv struct Pile { from: remote.wire.Frame, have: Vec<bool>, missing: u64 }
+priv struct Pile { from: bloodmoon.wire.Frame, have: Vec<bool>, missing: u64 }
 
 @target(os: "macos")
 test "a stream in real packets over a lossy link shows every frame that can be shown" (seed: u64) {
     provide {
-        std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock
+        std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
         MetalSink(.Texture { width: 640, height: 360 })
     } {
         // In this clip only frames 1, 2, 4, 6 and so on are built on. Those come over a good link, as after a resend, and
         // the others over one that loses, delays and doubles packets.
         let frames = clip("spare")?
-        let good = remote.sim.Link.new(remote.sim.LinkShape { jitter_us: 3000, twice_permille: 50 }, seed)
-        let bad = remote.sim.Link.new(remote.sim.LinkShape { jitter_us: 40_000, loss_permille: 400, twice_permille: 50 }, seed)
-        remote.seams.ViewerSink.open(stream(.Hevc420, .Bt709, .Limited))?
+        let good = bloodmoon.sim.Link.new(bloodmoon.sim.LinkShape { jitter_us: 3000, twice_permille: 50 }, seed)
+        let bad = bloodmoon.sim.Link.new(bloodmoon.sim.LinkShape { jitter_us: 40_000, loss_permille: 400, twice_permille: 50 }, seed)
+        bloodmoon.seams.ViewerSink.open(stream(.Hevc420, .Bt709, .Limited))?
         let piles: std.Map<u32, Pile> = std.Map.new()
         let handed: Vec<u32> = []
         let shown: Vec<u32> = []
@@ -262,20 +262,20 @@ test "a stream in real packets over a lossy link shows every frame that can be s
                 let n = step.to_u32() + 1
                 let base: u32 = if n == 1 { 0 } else if n == 2 { 1 } else if n % 2 == 0 { n - 2 } else { n - 1 }
                 let f = frame(n, base, frames[step])
-                for i in 0..remote.wire.frame_parts(f.data.len()) {
+                for i in 0..bloodmoon.wire.frame_parts(f.data.len()) {
                     number += 1
                     let packet: Vec<u8> = []
-                    remote.wire.write(mut packet, .Host, remote.wire.Packet { session: 1, number, message: .Video(f.part(i)?) })?
+                    bloodmoon.wire.write(mut packet, .Host, bloodmoon.wire.Packet { session: 1, number, message: .Video(f.part(i)?) })?
                     if n == 1 || n % 2 == 0 { good.send(now, packet) } else { bad.send(now, packet) }
                 }
             }
             for l in 0..2u64 {
                 while (if l == 0 { good.receive(now + 16_000) } else { bad.receive(now + 16_000) }) is .Some(packet) {
-                    let .Video(v) = remote.wire.parse(packet, .Host)?.message else { continue }
-                    let count = remote.wire.frame_parts(v.frame_len.to_u64())
+                    let .Video(v) = bloodmoon.wire.parse(packet, .Host)?.message else { continue }
+                    let count = bloodmoon.wire.frame_parts(v.frame_len.to_u64())
                     if !piles.contains(v.frame) {
                         let empty = Vec.filled<u8>(v.frame_len.to_u64(), 0)
-                        let from = remote.wire.Frame { config: v.config, frame: v.frame, base: v.base, shown_us: v.shown_us, encoded_us: v.encoded_us, data: empty }
+                        let from = bloodmoon.wire.Frame { config: v.config, frame: v.frame, base: v.base, shown_us: v.shown_us, encoded_us: v.encoded_us, data: empty }
                         piles.insert(v.frame, Pile { from, have: Vec.filled<bool>(count, false), missing: count })
                     }
                     let .Some(pile) = piles.remove(v.frame) else { continue }
@@ -283,20 +283,20 @@ test "a stream in real packets over a lossy link shows every frame that can be s
                     if !pile.have[i] {
                         pile.have[i] = true
                         pile.missing -= 1
-                        for k in 0..v.data.len() { pile.from.data[i * remote.wire.PART_LEN + k] = v.data[k] }
+                        for k in 0..v.data.len() { pile.from.data[i * bloodmoon.wire.PART_LEN + k] = v.data[k] }
                         // Whole: on to the sink, however late it is.
                         if pile.missing == 0 {
                             handed.push(v.frame)
-                            remote.seams.ViewerSink.show(pile.from.clone())?
+                            bloodmoon.seams.ViewerSink.show(pile.from.clone())?
                         }
                     }
                     piles.insert(v.frame, move pile)
                 }
             }
             // Each frame's fate becomes known once the card has finished.
-            let until = remote.seams.PacketClock.now_us() + 5_000_000
-            while shown.len() + skipped.len() < handed.len() && remote.seams.PacketClock.now_us() < until {
-                match remote.seams.ViewerSink.poll() {
+            let until = bloodmoon.seams.PacketClock.now_us() + 5_000_000
+            while shown.len() + skipped.len() < handed.len() && bloodmoon.seams.PacketClock.now_us() < until {
+                match bloodmoon.seams.ViewerSink.poll() {
                     .Some(.Shown { frame, .. }) => shown.push(frame)
                     .Some(.Skipped { frame }) => skipped.push(frame)
                     .Some(_) => assert false
@@ -341,7 +341,7 @@ test "AppKit has every method that only a visible window uses" {
 @target(os: "macos")
 test "a place in the window becomes a part of the picture" {
     // A window of 1000 by 600 points with two pixels each, and a picture of 16 to 9 in it.
-    let area = fit(remote.picture.Size { width: 3840, height: 2160 }, 2000.0, 1200.0)
+    let area = fit(bloodmoon.picture.Size { width: 3840, height: 2160 }, 2000.0, 1200.0)
     assert area == Area { x: 0.0, y: 37.0, width: 2000.0, height: 1125.0 }
     let .Some(corner) = place_in(Point { x: 0.0, y: 581.5 }, 600.0, 2.0, area) else { assert false; return () }
     assert corner == Point { x: 0.0, y: 0.0 }

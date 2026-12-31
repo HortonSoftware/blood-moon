@@ -1,11 +1,11 @@
 /// A host, some viewers and the networks between them, on one simulated clock. Nothing is called on a fixed beat: the clock
 /// jumps to the next arrival, the next frame or the next `wake_at`, so a timer that is missing shows as a hang.
-namespace remote.session
+namespace bloodmoon.session
 
 /// The host's clock is this far ahead, so code that mixes up the two clocks fails.
 priv const AHEAD_US: u64 = 7_000_000_000
 
-/// A screen that changes 60 times a second, or rests. Its frames follow the pattern of `remote.sim`.
+/// A screen that changes 60 times a second, or rests. Its frames follow the pattern of `bloodmoon.sim`.
 @derive(Copy)
 priv struct Screen {
     on: bool = false,
@@ -26,8 +26,8 @@ priv struct Seat {
     viewer: Viewer,
     device: str,
     address: std.sys.SocketAddr,
-    up: remote.sim.Link,
-    down: remote.sim.Link,
+    up: bloodmoon.sim.Link,
+    down: bloodmoon.sim.Link,
     asleep: bool = false,
     /// What its clock lost while the computer slept.
     behind_us: u64 = 0,
@@ -52,9 +52,9 @@ priv struct World {
     allowed: Vec<str>,
     asked: u64,
     /// What the host's hands did.
-    held: remote.keys.Held,
-    applied: Vec<remote.wire.InputEvent>,
-    motions: Vec<remote.wire.Motion>,
+    held: bloodmoon.keys.Held,
+    applied: Vec<bloodmoon.wire.InputEvent>,
+    motions: Vec<bloodmoon.wire.Motion>,
     /// How far the wheel turned, and the last total.
     wheel: i64 = 0,
     wheel_seen: i64 = 0,
@@ -64,15 +64,15 @@ priv struct World {
     steps: u64,
 }
 
-priv fn codecs() -> remote.wire.CodecSet { remote.wire.CodecSet.new().with(.Hevc420) }
-priv fn big() -> remote.picture.Size { remote.picture.Size { width: 3840, height: 2160 } }
-priv fn stream_of(config: u16) -> remote.wire.StreamConfig {
-    remote.wire.StreamConfig {
+priv fn codecs() -> bloodmoon.wire.CodecSet { bloodmoon.wire.CodecSet.new().with(.Hevc420) }
+priv fn big() -> bloodmoon.picture.Size { bloodmoon.picture.Size { width: 3840, height: 2160 } }
+priv fn stream_of(config: u16) -> bloodmoon.wire.StreamConfig {
+    bloodmoon.wire.StreamConfig {
         config,
         codec: .Hevc420,
         size: big(),
         rate: 60,
-        color: remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
+        color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
     }
 }
 priv fn address(n: u64) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost((1000 + n).to_u16()) }
@@ -86,7 +86,7 @@ priv fn world(seed: u64) -> World {
         host_asleep: false,
         allowed: ["mac", "phone"],
         asked: 0,
-        held: remote.keys.Held.new(),
+        held: bloodmoon.keys.Held.new(),
         applied: [],
         motions: [],
         log: [],
@@ -96,14 +96,14 @@ priv fn world(seed: u64) -> World {
 }
 
 /// Adds a viewer that starts to connect now. Gives its number.
-priv fn sit(mut w: World, device: str, shape: remote.sim.LinkShape, seed: u64) -> u64 {
+priv fn sit(mut w: World, device: str, shape: bloodmoon.sim.LinkShape, seed: u64) -> u64 {
     let n = w.seats.len()
     w.seats.push(Seat {
         viewer: Viewer.new(ViewerSettings { codecs: codecs(), largest: big() }, seed * 1000 + n + 1, w.now),
         device: device.clone(),
         address: address(n),
-        up: remote.sim.Link.new(shape, seed * 7 + n),
-        down: remote.sim.Link.new(shape, seed * 13 + n + 1),
+        up: bloodmoon.sim.Link.new(shape, seed * 7 + n),
+        down: bloodmoon.sim.Link.new(shape, seed * 13 + n + 1),
         decoded: [],
         streams: [],
         delays: [],
@@ -113,13 +113,13 @@ priv fn sit(mut w: World, device: str, shape: remote.sim.LinkShape, seed: u64) -
     n
 }
 
-priv fn set_net(mut w: World, seat: u64, shape: remote.sim.LinkShape) {
+priv fn set_net(mut w: World, seat: u64, shape: bloodmoon.sim.LinkShape) {
     w.seats[seat].up.set_shape(shape)
     w.seats[seat].down.set_shape(shape)
 }
 
 /// One viewer on `shape`, connected.
-priv fn pair(shape: remote.sim.LinkShape, seed: u64) -> World {
+priv fn pair(shape: bloodmoon.sim.LinkShape, seed: u64) -> World {
     let w = world(seed)
     let _ = sit(mut w, "mac", shape, seed)
     for _ in 0..5u64 {
@@ -141,13 +141,13 @@ priv fn give_frame(mut w: World) {
     w.screen.base = n
     let len = if base == 0 { w.screen.complete_len } else { w.screen.small_len }
     let at = w.now + AHEAD_US
-    w.host.frame(remote.wire.Frame {
+    w.host.frame(bloodmoon.wire.Frame {
         config: w.screen.config,
         frame: n,
         base,
         shown_us: at,
         encoded_us: at,
-        data: remote.sim.pattern(n, len),
+        data: bloodmoon.sim.pattern(n, len),
     }, at)
 }
 
@@ -155,7 +155,7 @@ priv fn host_event(mut w: World, e: HostEvent) {
     match e {
         .Ask { caller } => {
             w.asked += 1
-            let answer: remote.seams.Admission = .Refused(.Unknown)
+            let answer: bloodmoon.seams.Admission = .Refused(.Unknown)
             for s in w.seats { if s.address == caller && w.allowed.contains(s.device) { answer = .Allowed { device: s.device.clone() } } }
             w.host.answer(caller, answer, w.now + AHEAD_US)
         }
@@ -201,7 +201,7 @@ priv fn viewer_event(mut s: Seat, e: ViewerEvent, now: u64) {
             let known = f.base == 0 || s.decoded.contains(f.base)
             let rising = s.decoded.is_empty() || s.decoded[s.decoded.len() - 1] < f.frame
             let open = !s.streams.is_empty() && s.streams[s.streams.len() - 1] == f.config
-            if !known || !rising || !open || f.data != remote.sim.pattern(f.frame, f.data.len()) { s.wrong += 1 }
+            if !known || !rising || !open || f.data != bloodmoon.sim.pattern(f.frame, f.data.len()) { s.wrong += 1 }
             s.decoded.push(f.frame)
             s.delays.push(now + AHEAD_US - f.shown_us)
             s.freeze_us = std.num.max(s.freeze_us, now - s.last_us)
@@ -219,7 +219,7 @@ priv fn turn(mut w: World) {
             while w.seats[i].up.receive(w.now) is .Some(p) { w.host.receive(w.seats[i].address, p, w.now + AHEAD_US) }
         }
         if w.screen.on && !w.screen.rests && w.now >= w.screen.due_us {
-            w.screen.due_us = std.num.max(w.screen.due_us + remote.sim.FRAME_US, w.now)
+            w.screen.due_us = std.num.max(w.screen.due_us + bloodmoon.sim.FRAME_US, w.now)
             give_frame(mut w)
         }
         loop {

@@ -1,5 +1,5 @@
 /// The host's parts put together: the loop between the network, the session and the source. One thread runs all of it.
-namespace remote.host
+namespace bloodmoon.host
 
 /// The program around the loop.
 pub service Keeper {
@@ -15,27 +15,27 @@ pub enum News {
     /// Nobody watches now: the viewer is silent, or its session is over.
     Gone,
     /// `Door` said no.
-    TurnedAway(remote.seams.RefusedBecause),
+    TurnedAway(bloodmoon.seams.RefusedBecause),
     /// The source has a frame. Its times are in the frame, and `at_us` is now.
     Frame { frame: u32, base: u32, len: u64, shown_us: u64, encoded_us: u64, at_us: u64 },
     /// The last part of a frame has gone out.
     Out { frame: u32, at_us: u64 },
-    SourceFailed(remote.seams.SourceError),
+    SourceFailed(bloodmoon.seams.SourceError),
     /// The network said no to a packet.
-    NotSent(remote.seams.NetError),
+    NotSent(bloodmoon.seams.NetError),
 }
 
 /// Asks `Door` at once, in the same thread. For tests, and where `Door` never has to wait.
-pub layer DoorHere: remote.seams.Doorman needs { remote.seams.Door } {
-    let answers: std.sync.Shared<std.sync.Mutex<Vec<(std.sys.IpAddr, remote.seams.Admission)>>> =
-        std.sync.Shared.new_mutex<Vec<(std.sys.IpAddr, remote.seams.Admission)>>([])
+pub layer DoorHere: bloodmoon.seams.Doorman needs { bloodmoon.seams.Door } {
+    let answers: std.sync.Shared<std.sync.Mutex<Vec<(std.sys.IpAddr, bloodmoon.seams.Admission)>>> =
+        std.sync.Shared.new_mutex<Vec<(std.sys.IpAddr, bloodmoon.seams.Admission)>>([])
     fn ask(caller: std.sys.IpAddr) {
-        let said = remote.seams.Door.admit(caller)
-        std.sync.Shared.with_mutex<Vec<(std.sys.IpAddr, remote.seams.Admission)>, ()>(answers, { mut a => a.push((caller, said.clone())) })
+        let said = bloodmoon.seams.Door.admit(caller)
+        std.sync.Shared.with_mutex<Vec<(std.sys.IpAddr, bloodmoon.seams.Admission)>, ()>(answers, { mut a => a.push((caller, said.clone())) })
     }
-    fn poll() -> Option<(std.sys.IpAddr, remote.seams.Admission)> {
-        std.sync.Shared.with_mutex<Vec<(std.sys.IpAddr, remote.seams.Admission)>, Option<(std.sys.IpAddr, remote.seams.Admission)>>(answers, { mut a =>
-            if a.is_empty() { Option<(std.sys.IpAddr, remote.seams.Admission)>.None } else { a.try_remove(0) }
+    fn poll() -> Option<(std.sys.IpAddr, bloodmoon.seams.Admission)> {
+        std.sync.Shared.with_mutex<Vec<(std.sys.IpAddr, bloodmoon.seams.Admission)>, Option<(std.sys.IpAddr, bloodmoon.seams.Admission)>>(answers, { mut a =>
+            if a.is_empty() { Option<(std.sys.IpAddr, bloodmoon.seams.Admission)>.None } else { a.try_remove(0) }
         })
     }
 }
@@ -49,29 +49,29 @@ priv const AT_ONCE: u64 = 64
 
 /// Serves one viewer at a time until `Keeper` says stop, or until this computer's address is gone. `nap_us` is the longest
 /// wait: short for a source that can't end a wait by itself.
-pub fn serve(settings: remote.session.HostSettings, seed: u64, nap_us: u64) -> remote.session.HostNumbers
+pub fn serve(settings: bloodmoon.session.HostSettings, seed: u64, nap_us: u64) -> bloodmoon.session.HostNumbers
     needs {
-        remote.seams.PacketClock, remote.seams.PacketNet, remote.seams.HostSource, remote.seams.HostInput, remote.seams.Doorman, Keeper
-    } fails { remote.seams.NetError } {
-    let h = remote.session.Host.new(settings, seed)
+        bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, Keeper
+    } fails { bloodmoon.seams.NetError } {
+    let h = bloodmoon.session.Host.new(settings, seed)
     let asked: Vec<std.sys.SocketAddr> = []
-    let wanted: Option<remote.seams.Wanted> = .None
+    let wanted: Option<bloodmoon.seams.Wanted> = .None
     let running = false
     let retry_us = std.u64.MAX
     let told: u32 = 0
     let closing_us = std.u64.MAX
     let packet: Vec<u8> = []
-    defer remote.seams.HostSource.stop()
-    defer remote.seams.HostInput.release_all()
+    defer bloodmoon.seams.HostSource.stop()
+    defer bloodmoon.seams.HostInput.release_all()
     loop {
-        let now = remote.seams.PacketClock.now_us()
+        let now = bloodmoon.seams.PacketClock.now_us()
         if closing_us == std.u64.MAX && Keeper.should_stop() {
             h.close(now)
             closing_us = now + CLOSING_US
         }
         if now >= closing_us || (closing_us != std.u64.MAX && h.is_quiet()) { break }
 
-        while remote.seams.Doorman.poll() is .Some(answer) {
+        while bloodmoon.seams.Doorman.poll() is .Some(answer) {
             let (ip, said) = move answer
             if said is .Refused(why) { Keeper.hear(.TurnedAway(why)) }
             for from in asked { if from.ip() == ip { h.answer(from, said, now) } }
@@ -92,7 +92,7 @@ pub fn serve(settings: remote.session.HostSettings, seed: u64, nap_us: u64) -> r
             match move event {
                 .Ask { caller } => {
                     asked.push(caller)
-                    remote.seams.Doorman.ask(caller.ip())
+                    bloodmoon.seams.Doorman.ask(caller.ip())
                 }
                 .Joined { device, resumed } => Keeper.hear(.Joined { device, resumed })
                 .Start(w) => {
@@ -104,18 +104,18 @@ pub fn serve(settings: remote.session.HostSettings, seed: u64, nap_us: u64) -> r
                     wanted = .None
                     running = false
                     retry_us = std.u64.MAX
-                    remote.seams.HostSource.stop()
+                    bloodmoon.seams.HostSource.stop()
                 }
-                .BuildOn(good) => if running { remote.seams.HostSource.build_on(good) }
-                .Input(e) => remote.seams.HostInput.apply(e)
-                .Motion(m) => remote.seams.HostInput.motion(m)
-                .ReleaseAll => remote.seams.HostInput.release_all()
+                .BuildOn(good) => if running { bloodmoon.seams.HostSource.build_on(good) }
+                .Input(e) => bloodmoon.seams.HostInput.apply(e)
+                .Motion(m) => bloodmoon.seams.HostInput.motion(m)
+                .ReleaseAll => bloodmoon.seams.HostInput.release_all()
                 .Away { .. } | .Left { .. } => Keeper.hear(.Gone)
             }
         }
 
         loop {
-            let at = remote.seams.PacketClock.now_us()
+            let at = bloodmoon.seams.PacketClock.now_us()
             let .Some(to) = h.next_packet(at, mut packet) else { break }
             send(to, packet)?
             let out = h.last_out()
@@ -125,34 +125,34 @@ pub fn serve(settings: remote.session.HostSettings, seed: u64, nap_us: u64) -> r
             }
         }
 
-        let after = remote.seams.PacketClock.now_us()
+        let after = bloodmoon.seams.PacketClock.now_us()
         let until = std.num.min(std.num.min(h.wake_at(), retry_us), after + nap_us)
         let wait = std.u64.saturating_sub(until, after)
         for i in 0..AT_ONCE {
             let .Some(from) = receive(mut packet, if i == 0 { wait } else { 0 })? else { break }
-            h.receive(from, packet, remote.seams.PacketClock.now_us())
+            h.receive(from, packet, bloodmoon.seams.PacketClock.now_us())
         }
     }
     h.numbers()
 }
 
 /// Starts the source. When it can't, the viewer is told why.
-priv fn begin(mut h: remote.session.Host, w: remote.seams.Wanted) -> bool needs { remote.seams.HostSource, Keeper } {
-    let started: Result<(), remote.seams.SourceError> = try remote.seams.HostSource.start(w)
+priv fn begin(mut h: bloodmoon.session.Host, w: bloodmoon.seams.Wanted) -> bool needs { bloodmoon.seams.HostSource, Keeper } {
+    let started: Result<(), bloodmoon.seams.SourceError> = try bloodmoon.seams.HostSource.start(w)
     let .Err(e) = started else { return true }
     source_failed(mut h, e)
     false
 }
 
-priv fn source_failed(mut h: remote.session.Host, e: remote.seams.SourceError) needs { Keeper } {
+priv fn source_failed(mut h: bloodmoon.session.Host, e: bloodmoon.seams.SourceError) needs { Keeper } {
     Keeper.hear(.SourceFailed(e))
     h.status(match e { .NoCodec | .NoEncoder => .NoEncoder, .NoScreen | .System { .. } => .Starting })
 }
 
 /// Takes everything that the source has. False when it has stopped.
-priv fn from_source(mut h: remote.session.Host) -> bool needs { remote.seams.HostSource, remote.seams.PacketClock, Keeper } {
+priv fn from_source(mut h: bloodmoon.session.Host) -> bool needs { bloodmoon.seams.HostSource, bloodmoon.seams.PacketClock, Keeper } {
     loop {
-        let next: Result<Option<remote.seams.SourceEvent>, remote.seams.SourceError> = try remote.seams.HostSource.next(0)
+        let next: Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.seams.SourceError> = try bloodmoon.seams.HostSource.next(0)
         match move next {
             .Err(e) => { source_failed(mut h, e); return false }
             .Ok(.None) => return true
@@ -162,11 +162,11 @@ priv fn from_source(mut h: remote.session.Host) -> bool needs { remote.seams.Hos
                     if !h.stream(c) { source_failed(mut h, .NoCodec); return false }
                 }
                 .Frame(f) => {
-                    let now = remote.seams.PacketClock.now_us()
+                    let now = bloodmoon.seams.PacketClock.now_us()
                     Keeper.hear(.Frame { frame: f.frame, base: f.base, len: f.data.len(), shown_us: f.shown_us, encoded_us: f.encoded_us, at_us: now })
                     h.frame(move f, now)
                 }
-                .Pointer(place) => h.pointer(place, remote.seams.PacketClock.now_us())
+                .Pointer(place) => h.pointer(place, bloodmoon.seams.PacketClock.now_us())
                 // One that can't be sent is left out, and the viewer keeps drawing the last one.
                 .Shape(image) => { let _ = h.shape(move image) }
                 .Status(s) => h.status(s)
@@ -176,16 +176,16 @@ priv fn from_source(mut h: remote.session.Host) -> bool needs { remote.seams.Hos
 }
 
 /// A packet that the network doesn't take now counts as lost. Only a missing address ends the loop.
-priv fn send(to: std.sys.SocketAddr, packet: [u8]) needs { remote.seams.PacketNet, Keeper } fails { remote.seams.NetError } {
-    let sent: Result<(), remote.seams.NetError> = try remote.seams.PacketNet.send(to, packet)
+priv fn send(to: std.sys.SocketAddr, packet: [u8]) needs { bloodmoon.seams.PacketNet, Keeper } fails { bloodmoon.seams.NetError } {
+    let sent: Result<(), bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.send(to, packet)
     if sent is .Err(e) {
         Keeper.hear(.NotSent(e))
         if e != .NotNow { fail e }
     }
 }
 
-priv fn receive(mut packet: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> needs { remote.seams.PacketNet } fails { remote.seams.NetError } {
-    let got: Result<Option<std.sys.SocketAddr>, remote.seams.NetError> = try remote.seams.PacketNet.receive(mut packet, wait_us)
+priv fn receive(mut packet: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> needs { bloodmoon.seams.PacketNet } fails { bloodmoon.seams.NetError } {
+    let got: Result<Option<std.sys.SocketAddr>, bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.receive(mut packet, wait_us)
     match got {
         .Ok(from) => from
         .Err(.NotNow) => .None

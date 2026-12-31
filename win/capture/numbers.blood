@@ -1,5 +1,5 @@
 /// Made by docs/design-time/win_numbers.c from the Windows SDK's headers. Don't edit.
-namespace remote.win.capture
+namespace bloodmoon.win.capture
 
 priv const IID_FACTORY1: Guid = Guid { low: 0x4dbaf26f770aae78, high: 0x87b3d1833c2529a8 }
 priv const IID_OUTPUT1: Guid = Guid { low: 0x4b83939b00cddea8, high: 0xcc66662285a640a3 }

@@ -1,5 +1,5 @@
 /// Measures the delay of each stage, for the reports of the host and the viewer.
 Package {
-    name: "remote.meter"
+    name: "bloodmoon.meter"
     caps: []
 }

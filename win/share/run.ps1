@@ -1,19 +1,22 @@
-# Runs share.exe on the AI PC and prints its report. Capture needs the signed-in person's session, so that run is a one-off
+# Runs the share.exe that lies beside it (try.sh copies it into the checkout's out\) on the AI PC and prints its report. Capture needs the signed-in person's session, so that run is a one-off
 # scheduled task without a window. The task, the program and the firewall rule are gone at the end, whatever happens.
 #   -Here      in this ssh session instead, for `pattern`, which needs no screen
 #   -Firewall  lets share.exe be reached from Tailscale's addresses on UDP 24870 during the run (needs an administrator)
 #   -Ask       only says how things are
 param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$Ask)
 $ErrorActionPreference = 'Stop'
-$out = 'C:\Users\Stephen\projects\blood-remote\out'
+$out = $PSScriptRoot
 $exe = "$out\share.exe"; $report = "$out\share-report.txt"
-$name = 'blood-remote-share-once'; $rule = 'blood-remote-share-once'
+$name = 'blood-moon-share-once'; $rule = 'blood-moon-share-once'
 function Ours { @(Get-CimInstance Win32_Process -Filter "Name='share.exe'" | Where-Object { $_.ExecutablePath -eq $exe }) }
 function State {
     "left: task $([bool](Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)), firewall rule $([bool](Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)), programs $((Ours).Count), port $(@(Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue).Count)"
 }
 if ($Ask) { State; return }
 if (Ours) { throw 'share.exe is running already' }
+# One host at a time on this PC, whichever checkout it comes from.
+if (Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue) { throw 'UDP port 24870 is in use: another checkout is measuring' }
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "the task $name is there: another checkout is measuring" }
 Remove-Item $report -ErrorAction SilentlyContinue
 $arguments = "$Seconds $Mbit $Content $report"
 try {
@@ -25,7 +28,7 @@ try {
         $id = $p.Id
     } else {
         $a = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $out
-        $u = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\Stephen" -LogonType Interactive -RunLevel Limited
+        $u = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited
         $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3) -AllowStartIfOnBatteries -Priority 4
         Register-ScheduledTask -TaskName $name -Action $a -Principal $u -Settings $s -Force | Out-Null
         Start-ScheduledTask -TaskName $name

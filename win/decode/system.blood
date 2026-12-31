@@ -1,6 +1,6 @@
 /// Windows: frames into pictures on the graphics card. The video never comes back to main memory.
 /// This file has the few system calls, and the way COM objects are called: by address, with numbers from `table.blood`.
-namespace remote.win.decode
+namespace bloodmoon.win.decode
 
 /// Something in Windows or in the driver said no.
 @derive(Eq, Show)

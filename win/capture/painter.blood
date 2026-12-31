@@ -1,5 +1,5 @@
 /// Test pictures drawn on the card, for measuring without showing anything on the screen.
-namespace remote.win.capture
+namespace bloodmoon.win.capture
 
 @derive(Copy, Eq, Show)
 pub enum TestPicture {
@@ -15,7 +15,7 @@ pub enum TestPicture {
 @derive(Copy)
 pub struct Painter {
     priv what: TestPicture,
-    priv size: remote.picture.Size,
+    priv size: bloodmoon.picture.Size,
     priv sheet: u64,
     priv area: u64,
     priv turn: u64,

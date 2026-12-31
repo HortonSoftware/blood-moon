@@ -1,6 +1,6 @@
 /// The calls into Windows, Direct3D and NVENC, by hand and without C. Direct3D and NVENC are reached by address, so nothing
 /// has to be there when the program starts.
-namespace remote.win.capture
+namespace bloodmoon.win.capture
 
 /// Every number is an address, a handle or a plain value. Threads may use all of it.
 pub shareable extern service Win {
@@ -109,8 +109,8 @@ priv fn counter_us(ticks: u64) -> u64 needs { Win } {
 }
 
 /// The host's clock, the same one that stamps the frames.
-pub layer WinClock: remote.seams.PacketClock needs { Win } {
-    fn now_us() -> u64 { remote.win.capture.now_us() }
+pub layer WinClock: bloodmoon.seams.PacketClock needs { Win } {
+    fn now_us() -> u64 { bloodmoon.win.capture.now_us() }
 }
 
 /// A timer that is exact to less than a millisecond, where `Win.wait` alone is up to 16 late. 0 when there is none.

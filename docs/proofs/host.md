@@ -22,7 +22,7 @@ request. The card converts the desktop's BGRA itself.
 
 ## Commands
 
-On the Mac: `scripts/to-windows.sh 'call scripts\env.cmd && blood build remote.win.hostproof.main -o ..\..\out\hostproof.exe'`.
+On the Mac: `scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.win.hostproof.main -o out\hostproof.exe'`.
 On the AI PC: `powershell -File win\hostproof\run.ps1 -Runs "RUN;RUN"`, where a run is
 `CONTENT CODEC SECONDS MBIT RENEW_MS LATER_MBIT [check|card]`. Each run is a one-off task without a window, removed afterwards.
 A stream written for `check` is decoded and deleted at once. Only the test card is ever kept, never the screen.

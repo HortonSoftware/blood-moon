@@ -1,5 +1,5 @@
 /// The parts of Metal and Core Animation that draw the picture.
-namespace remote.mac.show
+namespace bloodmoon.mac.show
 
 /// Any object of the system: Objective-C, CoreFoundation or Metal.
 @derive(Copy) @repr(transparent)
@@ -51,7 +51,7 @@ pub extern service Metal {
     fn lock(address: u64) = "os_unfair_lock_lock"
     fn unlock(address: u64) = "os_unfair_lock_unlock"
     @c_symbol("_NSConcreteGlobalBlock") fn global_block() -> std.ffi.Ptr<u8>
-    @c_symbol("remote_mac_presented") fn on_shown() -> std.ffi.CFn<fn(std.ffi.MutPtr<ShownBlock>, Obj) -> ()>
+    @c_symbol("bloodmoon_mac_presented") fn on_shown() -> std.ffi.CFn<fn(std.ffi.MutPtr<ShownBlock>, Obj) -> ()>
 
     fn color_space(name: Obj) -> Obj = "CGColorSpaceCreateWithName"
     @c_symbol("kCGColorSpaceSRGB") fn srgb() -> std.ffi.Ptr<Obj>
@@ -124,7 +124,7 @@ pub extern service Metal {
 }
 
 /// The system calls this on a thread of its own when a drawable came on the screen, or was dropped.
-@c_fn("remote_mac_presented")
+@c_fn("bloodmoon_mac_presented")
 pub fn on_shown(block: std.ffi.MutPtr<ShownBlock>, drawable: Obj) {
     provide { std.Unsafe, Metal } {
         let report = ShownReport { drawable: Metal.drawable_id(drawable), at: Metal.presented_at(drawable) }

@@ -12,7 +12,7 @@
 /// computer sleeps. If it doesn't, waking up is noticed `LOST_US` later.
 ///
 /// The seeds must come from the system's random numbers: session numbers are made from them.
-namespace remote.session
+namespace bloodmoon.session
 
 /// Silence for this long is a lost connection. The host then lets go of all keys.
 pub const LOST_US: u64 = 2_000_000
@@ -21,7 +21,7 @@ pub const PING_US: u64 = 250_000
 /// A round trip to go by before one was measured.
 priv const FIRST_RTT_US: u64 = 50_000
 /// The room for items in a `Control` or `Input` packet, after its number and count.
-priv const BATCH_ROOM: u64 = remote.wire.MAX_BODY - 5
+priv const BATCH_ROOM: u64 = bloodmoon.wire.MAX_BODY - 5
 /// Packet numbers beyond this are refused, so that sums with them never run over.
 priv const MAX_NUMBER: u64 = 1u64 << 62
 
@@ -93,7 +93,7 @@ priv fn out_batch<T: std.Clone>(mut o: Outbox<T>, now_us: u64, rto_us: u64, cost
     let at = o.cursor
     let room = BATCH_ROOM
     let picked: Vec<T> = []
-    while o.cursor < count && picked.len() < remote.wire.MAX_BATCH {
+    while o.cursor < count && picked.len() < bloodmoon.wire.MAX_BATCH {
         let bytes = cost(o.items[o.cursor])
         if bytes > room { break }
         room -= bytes
@@ -171,19 +171,19 @@ priv fn time_restart(mut t: Timing, now_us: u64) {
     t.due_us = now_us
 }
 
-priv fn time_asked(mut t: Timing, ping: remote.wire.Ping, now_us: u64) {
+priv fn time_asked(mut t: Timing, ping: bloodmoon.wire.Ping, now_us: u64) {
     if t.answers.len() < 8 { t.answers.push((ping.sent_us, now_us)) }
 }
 
-priv fn time_ping(mut t: Timing, now_us: u64) -> Option<remote.wire.Ping> {
+priv fn time_ping(mut t: Timing, now_us: u64) -> Option<bloodmoon.wire.Ping> {
     if now_us < t.due_us { return .None }
     t.due_us = now_us + PING_US
     if t.asked.len() >= 16 { t.asked.drop_front(1) }
     t.asked.push(now_us)
-    .Some(remote.wire.Ping { sent_us: now_us })
+    .Some(bloodmoon.wire.Ping { sent_us: now_us })
 }
 
-priv fn time_pong(mut t: Timing, pong: remote.wire.Pong, now_us: u64) {
+priv fn time_pong(mut t: Timing, pong: bloodmoon.wire.Pong, now_us: u64) {
     let .Some(i) = t.asked.find_index({ at => at == pong.asked_us }) else { return }
     let _ = t.asked.try_remove(i)
     let whole = since(now_us, pong.asked_us)
@@ -204,7 +204,7 @@ priv fn time_pong(mut t: Timing, pong: remote.wire.Pong, now_us: u64) {
 
 /// How far the other clock is ahead of ours, if both ways take the same time.
 @overflow(wrap)
-priv fn clock_ahead(pong: remote.wire.Pong, now_us: u64) -> i64 {
+priv fn clock_ahead(pong: bloodmoon.wire.Pong, now_us: u64) -> i64 {
     (pong.received_us - pong.asked_us).to_i64() / 2 + (pong.answered_us - now_us).to_i64() / 2
 }
 
@@ -226,13 +226,13 @@ priv fn time_local(t: Timing, other_us: u64) -> Option<u64> {
 }
 
 /// The bytes of an item on the wire.
-priv fn control_cost(_c: remote.wire.Control) -> u64 { 17 }
-priv fn input_cost(e: remote.wire.InputEvent) -> u64 {
+priv fn control_cost(_c: bloodmoon.wire.Control) -> u64 { 17 }
+priv fn input_cost(e: bloodmoon.wire.InputEvent) -> u64 {
     match e { .Text(s) => 3 + s.len(), _ => 7 }
 }
 
 /// Whether the wire takes this event or item, so that a bad one never blocks a stream.
-priv fn can_send(from: remote.wire.Side, move message: remote.wire.Message) -> bool {
+priv fn can_send(from: bloodmoon.wire.Side, move message: bloodmoon.wire.Message) -> bool {
     let out: Vec<u8> = []
-    (try remote.wire.write(mut out, from, remote.wire.Packet { session: 1, number: 1, message })) is .Ok(_)
+    (try bloodmoon.wire.write(mut out, from, bloodmoon.wire.Packet { session: 1, number: 1, message })) is .Ok(_)
 }

@@ -1,6 +1,6 @@
 # Plan
 
-The design is `/Users/stephenhorton/projects/blood-remote-study/DESIGN.md`; its section 16 has the milestones. This file says where
+The design is `DESIGN.md` in the folder of the study (`STUDY` in `local.env`); its section 16 has the milestones. This file says where
 they stand. **done** was run and passed. **unproven** is written but not shown to work as the design asks. **missing** isn't written.
 
 ## Milestone 1a: the picture and the keys
@@ -21,7 +21,7 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 | Lost packets sent again | **unproven** on a real network | Works in simulation. Short runs lost none and asked needlessly for late ones. Two 150 s runs lost 3.6% and 12.9%, with frames given up |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
-| Supervisor and worker as two processes | **unproven** together | `remote.who` has them; the host's program is one process for now |
+| Supervisor and worker as two processes | **unproven** together | `bloodmoon.who` has them; the host's program is one process for now |
 | Installed under Program Files, own firewall rule | **missing** | |
 | Message when the PC is locked | **missing** | Comes with the lock screen |
 
@@ -34,11 +34,11 @@ The design's checks:
 | 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
 | 4 | A second device takes over | **unproven**. A second viewer on the same Mac did |
 | 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 60 seconds. The meter is done |
-| 6 | Stephen uses it for real work | **missing** |
+| 6 | Its owner uses it for real work | **missing** |
 
 ### Next
 
-1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time Stephen agrees to.
+1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time the person at that Mac agrees to.
 2. Find the stalls: the same run on a quiet Mac, and one with a cable. Then ask for late parts less eagerly.
 3. `win/input`, tried in a virtual machine or at an agreed time.
 4. The app around it: the list of computers and the click.

@@ -1,6 +1,6 @@
 /// The parts of CoreMedia, CoreVideo and VideoToolbox that the decoder calls. Blood doesn't check these against Apple's
 /// headers, so every line here is used by a test.
-namespace remote.mac.decode
+namespace bloodmoon.mac.decode
 
 /// Any CoreFoundation object.
 @derive(Copy) @repr(transparent)
@@ -22,7 +22,7 @@ pub extern service Media {
     fn new_landing(count: u64, size: u64) -> std.ffi.MutPtr<Landing> = "calloc"
     fn copy_in(to: std.ffi.MutPtr<u8>, from: [u8]) -> std.ffi.MutPtr<u8> = "memcpy"
 
-    @c_symbol("remote_mac_decoded") fn on_picture() -> std.ffi.CFn<fn(std.ffi.MutPtr<Landing>, Option<Ref>, i32, u32, Option<Ref>, move MediaTime, move MediaTime) -> ()>
+    @c_symbol("bloodmoon_mac_decoded") fn on_picture() -> std.ffi.CFn<fn(std.ffi.MutPtr<Landing>, Option<Ref>, i32, u32, Option<Ref>, move MediaTime, move MediaTime) -> ()>
     @c_symbol("kCFAllocatorMalloc") fn malloc_allocator() -> std.ffi.Ptr<Ref>
     @c_symbol("kCFTypeDictionaryKeyCallBacks") fn dictionary_keys() -> std.ffi.Ptr<u8>
     @c_symbol("kCFTypeDictionaryValueCallBacks") fn dictionary_values() -> std.ffi.Ptr<u8>
@@ -63,7 +63,7 @@ pub extern service Media {
 
 /// VideoToolbox calls this on a thread of its own, before `VTDecompressionSessionDecodeFrame` returns. The picture is only
 /// lent, so it is retained. That copies no pixels.
-@c_fn("remote_mac_decoded")
+@c_fn("bloodmoon_mac_decoded")
 pub fn on_picture(context: std.ffi.MutPtr<Landing>, _frame: Option<Ref>, status: i32, _info: u32, picture: Option<Ref>, move _at: MediaTime, move _length: MediaTime) {
     provide { std.Unsafe, Media } {
         let calls = context.read().calls
@@ -77,6 +77,6 @@ pub shareable extern service HostTime {
 }
 
 /// Time on this Mac. It goes on while the Mac sleeps, so a session notices that it was away.
-pub layer MacClock: remote.seams.PacketClock needs { HostTime } {
+pub layer MacClock: bloodmoon.seams.PacketClock needs { HostTime } {
     fn now_us() -> u64 { HostTime.nanoseconds(4) / 1000 } // CLOCK_MONOTONIC_RAW
 }

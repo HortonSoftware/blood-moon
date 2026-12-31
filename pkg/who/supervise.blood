@@ -1,5 +1,5 @@
 /// Starts one worker process, answers its questions about callers, and starts it again whenever it ends.
-namespace remote.who
+namespace bloodmoon.who
 
 /// How long to wait before the next start. It never gives up: this program is the way back to the computer.
 @derive(Copy, Eq, Show)
@@ -37,7 +37,7 @@ pub enum Ended {
 pub enum WorkerNews {
     Started { pid: u32 },
     CouldNotStart,
-    Answered(remote.seams.Admission),
+    Answered(bloodmoon.seams.Admission),
     Ended { why: Ended, ran_ms: u64 },
 }
 
@@ -55,7 +55,7 @@ priv const MS: u64 = 1_000_000
 /// pipes for `SupervisorDoor`; `errors` says where its error output goes. On Windows the worker also dies with this
 /// process, because it is in a job that ends with it.
 pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream)
-    needs { remote.seams.Door, Minder, std.sys.Process, std.sys.Clock } {
+    needs { bloodmoon.seams.Door, Minder, std.sys.Process, std.sys.Clock } {
     let restarts = Restarts.new()
     while !Minder.should_stop() {
         let began = std.sys.Clock.now()
@@ -79,7 +79,7 @@ pub fn supervise(worker: std.sys.Command, errors: std.sys.Stream)
 
 /// `.None` when it didn't start.
 priv fn run_once(worker: std.sys.Command, errors: std.sys.Stream) -> Option<Ended>
-    needs { remote.seams.Door, Minder, std.sys.Process } {
+    needs { bloodmoon.seams.Door, Minder, std.sys.Process } {
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: errors.clone(), own_group: true, reset_sigpipe: true }
     let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(worker, options)
     let .Ok(child) = move started else { return .None }
@@ -90,7 +90,7 @@ priv fn run_once(worker: std.sys.Command, errors: std.sys.Stream) -> Option<Ende
     .Some(ended)
 }
 
-priv fn serve(mut child: std.sys.IoChild) -> Ended needs { remote.seams.Door, Minder } fails { std.sys.IoError } {
+priv fn serve(mut child: std.sys.IoChild) -> Ended needs { bloodmoon.seams.Door, Minder } fails { std.sys.IoError } {
     let got = std.bytes.Bytes.new()
     while !Minder.should_stop() {
         let n = try { child.read_stdout_within(mut got, LOOK_NS)? } catch {
@@ -107,7 +107,7 @@ priv fn serve(mut child: std.sys.IoChild) -> Ended needs { remote.seams.Door, Mi
             let asked: Result<std.sys.IpAddr, BadMessage> = try read_question(got)
             let .Ok(caller) = asked else { return .BadQuestion }
             got.clear()
-            let verdict = remote.seams.Door.admit(caller)
+            let verdict = bloodmoon.seams.Door.admit(caller)
             child.write_all(answer(verdict))?
             Minder.hear(.Answered(verdict))
         }

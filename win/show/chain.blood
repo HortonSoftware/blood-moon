@@ -1,12 +1,12 @@
 /// The window's pictures-to-be: two buffers that take turns. A new picture replaces a waiting one, and nothing here waits
 /// for the display.
-namespace remote.win.show
+namespace bloodmoon.win.show
 
 @derive(Copy)
 pub struct Chain {
     priv chain: u64,
     priv target: u64,
-    pub size: remote.picture.Size,
+    pub size: bloodmoon.picture.Size,
     /// The display may change pictures in the middle of a refresh, which is the quickest way.
     pub tearing: bool,
 }
@@ -23,100 +23,100 @@ pub enum Presented {
 }
 
 /// One that has nothing and can't present.
-pub fn Chain.empty() -> Chain { Chain { chain: 0, target: 0, size: remote.picture.Size { width: 0, height: 0 }, tearing: false } }
+pub fn Chain.empty() -> Chain { Chain { chain: 0, target: 0, size: bloodmoon.picture.Size { width: 0, height: 0 }, tearing: false } }
 
-pub fn Chain.open(card: remote.win.decode.Card, window: Window, size: remote.picture.Size) -> Chain
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+pub fn Chain.open(card: bloodmoon.win.decode.Card, window: Window, size: bloodmoon.picture.Size) -> Chain
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     let c = Chain { chain: 0, target: 0, size, tearing: false }
-    let newer = card.interface(card.factory, remote.win.decode.ID_FACTORY5, "IDXGIFactory5") ?? 0
+    let newer = card.interface(card.factory, bloodmoon.win.decode.ID_FACTORY5, "IDXGIFactory5") ?? 0
     if newer != 0 {
-        remote.win.decode.put64(card.out, 0)
-        let code = remote.win.decode.Com.c4(remote.win.decode.method(newer, remote.win.decode.M_FACTORY_FEATURE), newer,
-            remote.win.decode.DXGI_FEATURE_PRESENT_ALLOW_TEARING.to_u64(), card.out, 4)
-        c.tearing = code >= 0 && remote.win.decode.get32(card.out) != 0
-        remote.win.decode.release(newer)
+        bloodmoon.win.decode.put64(card.out, 0)
+        let code = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(newer, bloodmoon.win.decode.M_FACTORY_FEATURE), newer,
+            bloodmoon.win.decode.DXGI_FEATURE_PRESENT_ALLOW_TEARING.to_u64(), card.out, 4)
+        c.tearing = code >= 0 && bloodmoon.win.decode.get32(card.out) != 0
+        bloodmoon.win.decode.release(newer)
     }
-    let timing = card.interface(card.device, remote.win.decode.ID_DXGI_DEVICE1, "IDXGIDevice1")?
-    let _ = remote.win.decode.Com.c2(remote.win.decode.method(timing, remote.win.decode.M_DEVICE_LATENCY), timing, 1)
-    remote.win.decode.release(timing)
+    let timing = card.interface(card.device, bloodmoon.win.decode.ID_DXGI_DEVICE1, "IDXGIDevice1")?
+    let _ = bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(timing, bloodmoon.win.decode.M_DEVICE_LATENCY), timing, 1)
+    bloodmoon.win.decode.release(timing)
 
-    let d = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_CHAIN)
-    remote.win.decode.put32(d, size.width)
-    remote.win.decode.put32(d + 4, size.height)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_FORMAT, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_SAMPLES, 1)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_USAGE, remote.win.decode.DXGI_USAGE_RENDER_TARGET_OUTPUT)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_BUFFERS, 2)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_SCALING, remote.win.decode.DXGI_SCALING_NONE)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_EFFECT, remote.win.decode.DXGI_SWAP_EFFECT_FLIP_DISCARD)
-    remote.win.decode.put32(d + remote.win.decode.P_CHAIN_FLAGS, flags(c))
-    remote.win.decode.put64(card.out, 0)
-    let made = remote.win.decode.Com.c7(remote.win.decode.method(card.factory, remote.win.decode.M_FACTORY_WINDOW_CHAIN), card.factory, card.device,
+    let d = bloodmoon.win.decode.blank(card.desc, bloodmoon.win.decode.SIZE_CHAIN)
+    bloodmoon.win.decode.put32(d, size.width)
+    bloodmoon.win.decode.put32(d + 4, size.height)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_FORMAT, bloodmoon.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_SAMPLES, 1)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_USAGE, bloodmoon.win.decode.DXGI_USAGE_RENDER_TARGET_OUTPUT)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_BUFFERS, 2)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_SCALING, bloodmoon.win.decode.DXGI_SCALING_NONE)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_EFFECT, bloodmoon.win.decode.DXGI_SWAP_EFFECT_FLIP_DISCARD)
+    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_FLAGS, flags(c))
+    bloodmoon.win.decode.put64(card.out, 0)
+    let made = bloodmoon.win.decode.Com.c7(bloodmoon.win.decode.method(card.factory, bloodmoon.win.decode.M_FACTORY_WINDOW_CHAIN), card.factory, card.device,
         window.handle(), d, 0, 0, card.out)
-    remote.win.decode.good(made, "CreateSwapChainForHwnd")?
-    c.chain = remote.win.decode.get64(card.out)
+    bloodmoon.win.decode.good(made, "CreateSwapChainForHwnd")?
+    c.chain = bloodmoon.win.decode.get64(card.out)
     // Alt+Enter belongs to the host.
-    let _ = remote.win.decode.Com.c3(remote.win.decode.method(card.factory, remote.win.decode.M_FACTORY_ASSOCIATE), card.factory, window.handle(),
-        remote.win.decode.DXGI_MWA_NO_ALT_ENTER.to_u64())
-    try { take_target(card, mut c)? } catch { remote.win.decode.WinError { what, code } => {
+    let _ = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(card.factory, bloodmoon.win.decode.M_FACTORY_ASSOCIATE), card.factory, window.handle(),
+        bloodmoon.win.decode.DXGI_MWA_NO_ALT_ENTER.to_u64())
+    try { take_target(card, mut c)? } catch { bloodmoon.win.decode.WinError { what, code } => {
         c.close()
-        fail remote.win.decode.WinError { what, code }
+        fail bloodmoon.win.decode.WinError { what, code }
     } }
     c
 }
-priv fn flags(c: Chain) -> u32 { if c.tearing { remote.win.decode.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { 0 } }
+priv fn flags(c: Chain) -> u32 { if c.tearing { bloodmoon.win.decode.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { 0 } }
 
 /// Gets the view to draw into. With this kind of chain, buffer 0 is always the next one.
-priv fn take_target(card: remote.win.decode.Card, mut c: Chain)
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let id = remote.win.decode.blank(card.desc, 16)
-    remote.win.decode.put_guid(id, remote.win.decode.ID_TEXTURE2D)
-    remote.win.decode.put64(card.out, 0)
-    let got = remote.win.decode.Com.c4(remote.win.decode.method(c.chain, remote.win.decode.M_CHAIN_BUFFER), c.chain, 0, id, card.out)
-    remote.win.decode.good(got, "GetBuffer")?
-    let buffer = remote.win.decode.get64(card.out)
-    defer remote.win.decode.release(buffer)
+priv fn take_target(card: bloodmoon.win.decode.Card, mut c: Chain)
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let id = bloodmoon.win.decode.blank(card.desc, 16)
+    bloodmoon.win.decode.put_guid(id, bloodmoon.win.decode.ID_TEXTURE2D)
+    bloodmoon.win.decode.put64(card.out, 0)
+    let got = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(c.chain, bloodmoon.win.decode.M_CHAIN_BUFFER), c.chain, 0, id, card.out)
+    bloodmoon.win.decode.good(got, "GetBuffer")?
+    let buffer = bloodmoon.win.decode.get64(card.out)
+    defer bloodmoon.win.decode.release(buffer)
     c.target = target_for(card, buffer)?
 }
 
 /// A view for drawing into a texture.
-pub fn target_for(card: remote.win.decode.Card, texture: u64) -> u64
-    needs { std.Unsafe, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    remote.win.decode.put64(card.out, 0)
-    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TARGET_VIEW), card.device, texture, 0, card.out)
-    remote.win.decode.good(made, "CreateRenderTargetView")?
-    remote.win.decode.get64(card.out)
+pub fn target_for(card: bloodmoon.win.decode.Card, texture: u64) -> u64
+    needs { std.Unsafe, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    bloodmoon.win.decode.put64(card.out, 0)
+    let made = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(card.device, bloodmoon.win.decode.M_TARGET_VIEW), card.device, texture, 0, card.out)
+    bloodmoon.win.decode.good(made, "CreateRenderTargetView")?
+    bloodmoon.win.decode.get64(card.out)
 }
 
 /// Follows the window's size.
-pub fn Chain.resize(mut c: Chain, card: remote.win.decode.Card, size: remote.picture.Size)
-    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+pub fn Chain.resize(mut c: Chain, card: bloodmoon.win.decode.Card, size: bloodmoon.picture.Size)
+    needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
     if c.size == size && c.target != 0 { return }
-    remote.win.decode.release(c.target)
+    bloodmoon.win.decode.release(c.target)
     c.target = 0
     // The buffers must really be free before they change.
-    let _ = remote.win.decode.Com.c1(remote.win.decode.method(card.context, remote.win.decode.M_CLEAR_STATE), card.context)
-    let _ = remote.win.decode.Com.c1(remote.win.decode.method(card.context, remote.win.decode.M_FLUSH), card.context)
-    let code = remote.win.decode.Com.c6(remote.win.decode.method(c.chain, remote.win.decode.M_CHAIN_RESIZE), c.chain, 0, size.width.to_u64(),
+    let _ = bloodmoon.win.decode.Com.c1(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_CLEAR_STATE), card.context)
+    let _ = bloodmoon.win.decode.Com.c1(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_FLUSH), card.context)
+    let code = bloodmoon.win.decode.Com.c6(bloodmoon.win.decode.method(c.chain, bloodmoon.win.decode.M_CHAIN_RESIZE), c.chain, 0, size.width.to_u64(),
         size.height.to_u64(), 0, flags(c).to_u64())
-    remote.win.decode.good(code, "ResizeBuffers")?
+    bloodmoon.win.decode.good(code, "ResizeBuffers")?
     c.size = size
     take_target(card, mut c)?
 }
 
 pub fn Chain.target(c: Chain) -> u64 { c.target }
 
-pub fn Chain.present(c: Chain) -> Presented needs { std.Unsafe, remote.win.decode.Com } fails { remote.win.decode.WinError } {
-    let how = remote.win.decode.DXGI_PRESENT_DO_NOT_WAIT + if c.tearing { remote.win.decode.DXGI_PRESENT_ALLOW_TEARING } else { 0u32 }
-    let code = remote.win.decode.Com.c3(remote.win.decode.method(c.chain, remote.win.decode.M_CHAIN_PRESENT), c.chain, 0, how.to_u64())
-    if code.to_u32() == remote.win.decode.DXGI_ERROR_WAS_STILL_DRAWING { return .Busy }
-    remote.win.decode.good(code, "Present")?
-    if code.to_u32() == remote.win.decode.DXGI_STATUS_OCCLUDED { .Hidden } else { .Taken }
+pub fn Chain.present(c: Chain) -> Presented needs { std.Unsafe, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
+    let how = bloodmoon.win.decode.DXGI_PRESENT_DO_NOT_WAIT + if c.tearing { bloodmoon.win.decode.DXGI_PRESENT_ALLOW_TEARING } else { 0u32 }
+    let code = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(c.chain, bloodmoon.win.decode.M_CHAIN_PRESENT), c.chain, 0, how.to_u64())
+    if code.to_u32() == bloodmoon.win.decode.DXGI_ERROR_WAS_STILL_DRAWING { return .Busy }
+    bloodmoon.win.decode.good(code, "Present")?
+    if code.to_u32() == bloodmoon.win.decode.DXGI_STATUS_OCCLUDED { .Hidden } else { .Taken }
 }
 
-pub fn Chain.close(mut c: Chain) needs { std.Unsafe, remote.win.decode.Com } {
-    remote.win.decode.release(c.target)
-    remote.win.decode.release(c.chain)
+pub fn Chain.close(mut c: Chain) needs { std.Unsafe, bloodmoon.win.decode.Com } {
+    bloodmoon.win.decode.release(c.target)
+    bloodmoon.win.decode.release(c.chain)
     c.target = 0
     c.chain = 0
 }

@@ -1,5 +1,5 @@
 /// The rule for who may come in. All names, numbers and addresses are made up.
-namespace remote.who
+namespace bloodmoon.who
 
 /// Answers with fixed texts. An empty one means that Tailscale doesn't answer.
 priv layer Pretend(move status: str, move whois: str): LocalApi {
@@ -17,18 +17,18 @@ priv const LAPTOP: str = r#"{"Node":{"ID":5,"StableID":"nLaptopCNTRL","Name":"la
 
 priv fn at(text: str) -> std.sys.IpAddr fails { std.Malformed } { std.sys.IpAddr.parse(text)? }
 
-priv fn ask(status: str, whois: str, caller: str) -> remote.seams.Admission fails { std.Malformed } {
+priv fn ask(status: str, whois: str, caller: str) -> bloodmoon.seams.Admission fails { std.Malformed } {
     let ip = at(caller)?
-    provide { Pretend(status.clone(), whois.clone()), TailscaleDoor(["nLostCNTRL"]) } { remote.seams.Door.admit(ip) }
+    provide { Pretend(status.clone(), whois.clone()), TailscaleDoor(["nLostCNTRL"]) } { bloodmoon.seams.Door.admit(ip) }
 }
 
 /// The laptop asks, with one change to what Tailscale says about it.
-priv fn changed(from: str, to: str) -> remote.seams.Admission fails { std.Malformed } {
+priv fn changed(from: str, to: str) -> bloodmoon.seams.Admission fails { std.Malformed } {
     assert LAPTOP.contains(from)
     ask(ok(ME), ok(LAPTOP.replace(from, to)), "100.64.0.2")?
 }
 
-priv fn changed_me(from: str, to: str) -> remote.seams.Admission fails { std.Malformed } {
+priv fn changed_me(from: str, to: str) -> bloodmoon.seams.Admission fails { std.Malformed } {
     assert ME.contains(from)
     ask(ok(ME.replace(from, to)), ok(LAPTOP), "100.64.0.2")?
 }

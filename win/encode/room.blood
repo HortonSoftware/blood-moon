@@ -1,6 +1,6 @@
 /// What the capture thread, the encoder thread and the caller share. It lies outside Blood's memory, because Windows makes
 /// the threads and hands them one number.
-namespace remote.win.encode
+namespace bloodmoon.win.encode
 
 /// Textures that go round: one being filled, one waiting, one being encoded and kept for repeats, and one to spare.
 priv const POOL: u64 = 4
@@ -73,7 +73,7 @@ pub struct Desk {
     renew: u32,
     /// 0 while it starts, 1 when it has once worked, 2 when it has given up with `step` and `code`.
     state: u32,
-    step: remote.win.capture.Step,
+    step: bloodmoon.win.capture.Step,
     code: i64,
     /// Capture and encoder of this round must end.
     over: u32,
@@ -123,47 +123,47 @@ pub struct Room {
 }
 
 /// What `WinSource` needs from Windows. Provide it inside `std.Unsafe`.
-pub bundle Native = { remote.win.capture.Win, remote.win.capture.Call, Entries }
+pub bundle Native = { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, Entries }
 
 /// The address of a new room, or 0.
-priv fn open_room() -> u64 needs { remote.win.capture.Win, std.Unsafe } {
-    let at = remote.win.capture.block(std.mem.size_of<Room>() + 8 + std.mem.size_of<Desk>())
+priv fn open_room() -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(std.mem.size_of<Room>() + 8 + std.mem.size_of<Desk>())
     if at == 0 { return 0 }
     let lock = at + std.mem.size_of<Room>()
     std.ffi.MutPtr.from_raw<Room>(at).write(Room { lock, desk: lock + 8, work: new_event(), ready: new_event(), free: new_event() })
     at
 }
 /// An event that lets one waiting thread go and then closes itself again.
-priv fn new_event() -> u64 needs { remote.win.capture.Win } { remote.win.capture.Win.create_event(0, 0, 0, 0) }
-priv fn close_room(at: u64) needs { remote.win.capture.Win, std.Unsafe } {
+priv fn new_event() -> u64 needs { bloodmoon.win.capture.Win } { bloodmoon.win.capture.Win.create_event(0, 0, 0, 0) }
+priv fn close_room(at: u64) needs { bloodmoon.win.capture.Win, std.Unsafe } {
     if at == 0 { return }
     let r = read_room(at)
     r.empty()
-    for event in [r.work, r.ready, r.free] { let _ = remote.win.capture.Win.close(event) }
-    remote.win.capture.give_back(at)
+    for event in [r.work, r.ready, r.free] { let _ = bloodmoon.win.capture.Win.close(event) }
+    bloodmoon.win.capture.give_back(at)
 }
 priv fn read_room(at: u64) -> Room needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Room>(at).read() }
 
 /// Runs `f` on the shared state while no other thread can touch it. `f` must be short.
-pub fn Room.with<R>(r: Room, f: (mut Desk) -> R) -> R needs { remote.win.capture.Win, std.Unsafe } {
+pub fn Room.with<R>(r: Room, f: (mut Desk) -> R) -> R needs { bloodmoon.win.capture.Win, std.Unsafe } {
     let at = std.ffi.MutPtr.from_raw<Desk>(r.desk)
-    remote.win.capture.Win.lock(r.lock)
+    bloodmoon.win.capture.Win.lock(r.lock)
     let d = at.read()
     let out = f(mut d)
     at.write(d)
-    remote.win.capture.Win.unlock(r.lock)
+    bloodmoon.win.capture.Win.unlock(r.lock)
     out
 }
 
 /// Throws away what the caller didn't take. No thread may be running.
-pub fn Room.empty(r: Room) needs { remote.win.capture.Win, std.Unsafe } {
+pub fn Room.empty(r: Room) needs { bloodmoon.win.capture.Win, std.Unsafe } {
     while true {
         let o = r.with<Option<Out>>() { mut d => d.pop() }
         let .Some(old) = o else { break }
-        remote.win.capture.give_back(old.data)
+        bloodmoon.win.capture.give_back(old.data)
     }
     let shape = r.with<u64>() { mut d => std.mem.replace(mut d.shape, 0) }
-    remote.win.capture.give_back(shape)
+    bloodmoon.win.capture.give_back(shape)
 }
 
 /// Adds to the queue. There is always a place: pictures stop at `MOST_FRAMES`, and a stream comes only once a round.
@@ -236,7 +236,7 @@ priv fn next_job(mut d: Desk, kept: bool, again: bool) -> Job {
 }
 
 /// Notes a change of the host's state for the caller.
-pub fn Desk.tell(mut d: Desk, now: remote.wire.HostStatus) {
+pub fn Desk.tell(mut d: Desk, now: bloodmoon.wire.HostStatus) {
     let code: u32 = match now { .Showing => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3 }
     if d.status_now != code {
         d.status_now = code

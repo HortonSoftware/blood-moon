@@ -10,7 +10,7 @@
 ///
 /// Numbers are little-endian. A packet is right in every byte or it is refused: no unknown values, nothing left over.
 /// The same checks run before sending, so what `write` accepts, `parse` accepts.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// The version this code speaks.
 pub const VERSION: u8 = 1
@@ -23,6 +23,7 @@ pub const HEADER_LEN: u64 = 22
 /// The largest body.
 pub const MAX_BODY: u64 = MAX_PACKET - HEADER_LEN
 
+/// From before the product had its name. It is only a mark, so it stays: another one would shut out programs built earlier.
 priv const MAGIC: u16 = 0x4D52
 
 /// Who sent a packet. Each kind of message has a fixed direction, and the parser enforces it.

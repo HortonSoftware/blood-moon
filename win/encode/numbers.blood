@@ -1,5 +1,5 @@
 /// Made by docs/design-time/win_numbers.c from NVIDIA's nvEncodeAPI.h, 13.0.19.0. Don't edit.
-namespace remote.win.encode
+namespace bloodmoon.win.encode
 
 priv const API_SIZE: u64 = 2552
 priv const API_VER: u32 = 0x7002000d
@@ -19,12 +19,12 @@ priv const FN_OPEN: u64 = 240
 priv const FN_REGISTER: u64 = 248
 priv const FN_UNREGISTER: u64 = 256
 priv const FN_RECONFIGURE: u64 = 264
-priv const CODEC_H264: remote.win.capture.Guid = remote.win.capture.Guid { low: 0x4ca44e636bc82762, high: 0xbff621f3501e85aa }
-priv const CODEC_HEVC: remote.win.capture.Guid = remote.win.capture.Guid { low: 0x4d7b4522790cdc88, high: 0x03765f97a9bd2594 }
-priv const PRESET_P1: remote.win.capture.Guid = remote.win.capture.Guid { low: 0x4cf845f8fc0a8d3e, high: 0xbf0e59718829c780 }
-priv const PROFILE_H264_HIGH: remote.win.capture.Guid = remote.win.capture.Guid { low: 0x4b894f7ae7cbc309, high: 0x10e32bc937d52aaf }
-priv const PROFILE_HEVC_MAIN: remote.win.capture.Guid = remote.win.capture.Guid { low: 0x40fab55bb514c39a, high: 0xecfd4d3b25f18f87 }
-priv const PROFILE_HEVC_444: remote.win.capture.Guid = remote.win.capture.Guid { low: 0x453c1b4c51ec32b5, high: 0x411362bd16b6bd9c }
+priv const CODEC_H264: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x4ca44e636bc82762, high: 0xbff621f3501e85aa }
+priv const CODEC_HEVC: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x4d7b4522790cdc88, high: 0x03765f97a9bd2594 }
+priv const PRESET_P1: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x4cf845f8fc0a8d3e, high: 0xbf0e59718829c780 }
+priv const PROFILE_H264_HIGH: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x4b894f7ae7cbc309, high: 0x10e32bc937d52aaf }
+priv const PROFILE_HEVC_MAIN: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x40fab55bb514c39a, high: 0xecfd4d3b25f18f87 }
+priv const PROFILE_HEVC_444: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x453c1b4c51ec32b5, high: 0x411362bd16b6bd9c }
 priv const OPEN_SIZE: u64 = 1552
 priv const OPEN_VER: u32 = 0x7001000d
 priv const OPEN_DEVICE: u64 = 8

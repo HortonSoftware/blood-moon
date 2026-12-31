@@ -1,13 +1,12 @@
-/// The product has no name yet. Everything that a person or another program can see comes from here, so no other file
-/// spells it out. `scripts/rename.sh` changes this file and the `remote.` in front of our namespaces together.
-namespace remote.product
+/// Everything that a person or another program can see of the product's name comes from here, so no other file spells it out.
+namespace bloodmoon.product
 
 /// The name people see.
-pub const NAME: str = "Remote"
+pub const NAME: str = "Blood Moon"
 /// The name in file names, folders and pipes: lower case, no spaces.
-pub const SLUG: str = "remote"
+pub const SLUG: str = "bloodmoon"
 /// The app's identifier on the Mac.
-pub const BUNDLE_ID: str = "com.hortonsoftware.remote"
+pub const BUNDLE_ID: str = "com.hortonsoftware.bloodmoon"
 pub const VERSION: str = "0.0.1"
 /// The UDP port that the host listens on, only at its Tailscale address.
 pub const PORT: u16 = 24_870

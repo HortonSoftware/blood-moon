@@ -1,5 +1,5 @@
 /// The pointer's image, from the three forms that Windows gives into the one form of the wire.
-namespace remote.win.capture
+namespace bloodmoon.win.capture
 
 /// A pointer image as Windows gives it.
 @derive(Copy)
@@ -21,19 +21,19 @@ pub enum ShapeKind {
     Monochrome,
     /// Straight alpha.
     Color,
-    /// Alpha 0 replaces and 255 inverts, as `remote.wire.Blend.Invert` says.
+    /// Alpha 0 replaces and 255 inverts, as `bloodmoon.wire.Blend.Invert` says.
     MaskedColor,
 }
 
 /// The image for the wire, or `.None` when the sizes don't fit together. Larger ones than the wire takes are shrunk.
-pub fn RawShape.image(s: RawShape, number: u32) -> Option<remote.wire.PointerImage> {
+pub fn RawShape.image(s: RawShape, number: u32) -> Option<bloodmoon.wire.PointerImage> {
     let mono = s.kind == .Monochrome
     let width = s.width.to_u64()
     let height = if mono { (s.rows / 2).to_u64() } else { s.rows.to_u64() }
     let pitch = s.pitch.to_u64()
     if width == 0 || height == 0 || width > 4096 || height > 4096 { return .None }
     if pitch < (if mono { (width + 7) / 8 } else { width * 4 }) || s.data.len() < pitch * s.rows.to_u64() { return .None }
-    let most = remote.wire.MAX_POINTER_SIDE.to_u64()
+    let most = bloodmoon.wire.MAX_POINTER_SIDE.to_u64()
     // Every `step`th pixel of every `step`th row.
     let step = (std.num.max(width, height) + most - 1) / most
     let out_w = (width + step - 1) / step
@@ -67,7 +67,7 @@ pub fn RawShape.image(s: RawShape, number: u32) -> Option<remote.wire.PointerIma
             data[i * 4 + 3] = if keep { 0u8 } else { 255u8 }
         }
     }
-    .Some(remote.wire.PointerImage {
+    .Some(bloodmoon.wire.PointerImage {
         shape: number,
         blend: if s.kind == .Color || (mono && !inverts) { .Alpha } else { .Invert },
         width: out_w.to_u16(),

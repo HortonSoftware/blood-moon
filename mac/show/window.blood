@@ -3,7 +3,7 @@
 ///
 /// There is no window class or delegate of our own. The program takes each event from the queue, looks at it, and passes
 /// on what AppKit needs for the frame, the buttons and full screen.
-namespace remote.mac.show
+namespace bloodmoon.mac.show
 
 @derive(Copy, Eq, Show) @repr(C)
 pub struct Point { pub x: f64, pub y: f64 }
@@ -103,7 +103,7 @@ priv const STYLE: u64 = 15 // titled, closable, miniaturizable, resizable
 priv const FULL_SCREEN: u64 = 1 << 14
 
 /// Opens a window whose inside has `width` by `height` points.
-pub fn Window.open(title: str, width: f64, height: f64, how: Opening) -> Window needs { std.Unsafe, Kit, Metal } fails { remote.seams.SinkError } {
+pub fn Window.open(title: str, width: f64, height: f64, how: Opening) -> Window needs { std.Unsafe, Kit, Metal } fails { bloodmoon.seams.SinkError } {
     let pool = Metal.pool_push()
     defer Metal.pool_pop(pool)
     let app = Kit.app(Kit.app_class())

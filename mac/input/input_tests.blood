@@ -1,29 +1,29 @@
 /// Events of the system are made here and read again. None is ever sent anywhere, so nothing on this Mac hears of them.
-namespace remote.mac.input
+namespace bloodmoon.mac.input
 
 priv extern service Make {
     @objc_class("NSString") fn string_class() -> Event
     @objc("stringWithUTF8String:") fn string(c: Event, s: std.ffi.CStr) -> Event
     @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
-    fn key(c: Event, kind: u64, move at: remote.mac.show.Point, flags: u64, time: f64, window: i64, context: Option<Event>, text: Event, plain: Event, again: bool, code: u16) -> Event
+    fn key(c: Event, kind: u64, move at: bloodmoon.mac.show.Point, flags: u64, time: f64, window: i64, context: Option<Event>, text: Event, plain: Event, again: bool, code: u16) -> Event
     @objc("eventWithCGEvent:") fn wrap(c: Event, e: Event) -> Option<Event>
-    fn mouse(source: Option<Event>, kind: u32, move at: remote.mac.show.Point, button: u32) -> Event = "CGEventCreateMouseEvent"
+    fn mouse(source: Option<Event>, kind: u32, move at: bloodmoon.mac.show.Point, button: u32) -> Event = "CGEventCreateMouseEvent"
     fn scroll(source: Option<Event>, unit: u32, wheels: u32, y: i32, x: i32, z: i32) -> Event = "CGEventCreateScrollWheelEvent2"
 }
 
 priv fn key(kind: u64, code: u16, flags: u64) -> Seen needs { Events, Make } {
     let none = Make.string(Make.string_class(), c"")
-    see(Make.key(Events.event_class(), kind, remote.mac.show.Point { x: 0.0, y: 0.0 }, flags, 0.0, 0, .None, none, none, false, code).raw)
+    see(Make.key(Events.event_class(), kind, bloodmoon.mac.show.Point { x: 0.0, y: 0.0 }, flags, 0.0, 0, .None, none, none, false, code).raw)
 }
 
-priv fn acts() -> Vec<remote.seams.ViewerAct> needs { remote.seams.ViewerInput } {
-    let out: Vec<remote.seams.ViewerAct> = []
-    while remote.seams.ViewerInput.poll() is .Some(a) { out.push(a) }
+priv fn acts() -> Vec<bloodmoon.seams.ViewerAct> needs { bloodmoon.seams.ViewerInput } {
+    let out: Vec<bloodmoon.seams.ViewerAct> = []
+    while bloodmoon.seams.ViewerInput.poll() is .Some(a) { out.push(a) }
     out
 }
 
-priv fn at(x: f64, y: f64) -> Option<remote.mac.show.Point> { .Some(remote.mac.show.Point { x, y }) }
-priv fn usage(n: u8, down: bool) -> remote.seams.ViewerAct { .Event(.Key { usage: n, down }) }
+priv fn at(x: f64, y: f64) -> Option<bloodmoon.mac.show.Point> { .Some(bloodmoon.mac.show.Point { x, y }) }
+priv fn usage(n: u8, down: bool) -> bloodmoon.seams.ViewerAct { .Event(.Key { usage: n, down }) }
 
 @target(os: "macos")
 test "a real NSEvent tells number-pad keys and the sides of modifiers apart" {
@@ -40,7 +40,7 @@ test "a real NSEvent tells number-pad keys and the sides of modifiers apart" {
 @target(os: "macos")
 test "buttons, moves and scrolling are read from real events" {
     provide { Events, Make } {
-        let point = remote.mac.show.Point { x: 10.0, y: 10.0 }
+        let point = bloodmoon.mac.show.Point { x: 10.0, y: 10.0 }
         for (kind, button, number, down) in [(1u32, 0u32, 0i64, true), (2, 0, 0, false), (3, 1, 1, true), (25, 2, 2, true), (26, 4, 4, false)] {
             let .Some(e) = Make.wrap(Events.event_class(), Make.mouse(.None, kind, point, button)) else { assert false; continue }
             let .Button { number: n, down: d, .. } = see(e.raw) else { assert false; continue }
@@ -59,12 +59,12 @@ test "buttons, moves and scrolling are read from real events" {
 test "every pixel of the host's screen is hit exactly" {
     for width in [1u32, 640, 1920, 2560, 3840, 8192] {
         for p in 0..width {
-            let s = spot((p.to_f64() + 0.5) / width.to_f64(), 0.0, remote.picture.Size { width, height: 1 })
+            let s = spot((p.to_f64() + 0.5) / width.to_f64(), 0.0, bloodmoon.picture.Size { width, height: 1 })
             assert s.x.to_u32() * width / 65_536 == p
         }
     }
-    let size = remote.picture.Size { width: 3840, height: 2160 }
-    assert spot(-0.5, -3.0, size) == remote.wire.Spot { x: 0, y: 0 }
+    let size = bloodmoon.picture.Size { width: 3840, height: 2160 }
+    assert spot(-0.5, -3.0, size) == bloodmoon.wire.Spot { x: 0, y: 0 }
     let far = spot(1.0, 7.0, size)
     assert far.x.to_u32() * 3840 / 65_536 == 3839 && far.y.to_u32() * 2160 / 65_536 == 2159
 }
@@ -73,7 +73,7 @@ test "every pixel of the host's screen is hit exactly" {
 test "nothing is sent without the focus, and losing it lets go of everything" {
     let h = Hands.new()
     provide { WindowInput(h.inbox()) } {
-        h.set_size(remote.picture.Size { width: 65_536 / 8, height: 4096 })
+        h.set_size(bloodmoon.picture.Size { width: 65_536 / 8, height: 4096 })
         assert h.take(.Key { code: 0x59, down: true, flags: 0 }, .None) == .Nothing
         assert h.take(.Button { number: 0, down: true, flags: 0 }, at(0.5, 0.5)) == .Nothing
         assert acts() == []
@@ -82,7 +82,7 @@ test "nothing is sent without the focus, and losing it lets go of everything" {
         assert acts() == [.Event(.CapsLock(false))]
         let _ = h.take(.Key { code: 0x59, down: true, flags: 0x200000 }, .None)
         let _ = h.take(.Button { number: 0, down: true, flags: 0 }, at(0.5, 0.25))
-        let place = remote.wire.Spot { x: 32_768, y: 16_384 }
+        let place = bloodmoon.wire.Spot { x: 32_768, y: 16_384 }
         assert acts() == [.Event(.Pad { key: .Digit(7), down: true }), .Event(.Button { button: .Left, down: true, at: place })]
         h.focus(false, 0)
         assert acts() == [.Event(.ReleaseAll)]
@@ -97,7 +97,7 @@ test "nothing is sent without the focus, and losing it lets go of everything" {
 test "moves are merged, clicks keep their order, and scrolling adds up" {
     let h = Hands.new()
     provide { WindowInput(h.inbox()) } {
-        h.set_size(remote.picture.Size { width: 8192, height: 8192 })
+        h.set_size(bloodmoon.picture.Size { width: 8192, height: 8192 })
         h.focus(true, 0)
         let _ = acts()
         for i in 0..5u64 { let _ = h.take(.Move { flags: 0 }, at(i.to_f64() / 8.0, 0.0)) }
@@ -109,12 +109,12 @@ test "moves are merged, clicks keep their order, and scrolling adds up" {
         let _ = h.take(.Button { number: 1, down: false, flags: 0 }, at(0.5, 1.5))
         let _ = h.take(.Button { number: 0, down: true, flags: 0 }, at(0.5, -0.1))
         let _ = h.take(.Button { number: 9, down: true, flags: 0 }, at(0.5, 0.5))
-        let middle = remote.wire.Spot { x: 32_768, y: 0 }
-        let low = remote.wire.Spot { x: 32_768, y: 65_528 }
+        let middle = bloodmoon.wire.Spot { x: 32_768, y: 0 }
+        let low = bloodmoon.wire.Spot { x: 32_768, y: 65_528 }
         assert acts() == [
-            .Motion(remote.wire.Motion { at: middle, scroll_x: 0, scroll_y: 0 })
+            .Motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 0 })
             .Event(.Button { button: .Right, down: true, at: middle })
-            .Motion(remote.wire.Motion { at: middle, scroll_x: -30, scroll_y: 60 })
+            .Motion(bloodmoon.wire.Motion { at: middle, scroll_x: -30, scroll_y: 60 })
             .Event(.Button { button: .Right, down: false, at: low })
         ]
     }
@@ -130,7 +130,7 @@ test "a button that came up while AppKit had the mouse is let go" {
         h.settle(1)
         assert acts() == []
         h.settle(2)
-        assert acts() == [.Event(.Button { button: .Left, down: false, at: remote.wire.Spot { x: 0, y: 0 } })]
+        assert acts() == [.Event(.Button { button: .Left, down: false, at: bloodmoon.wire.Spot { x: 0, y: 0 } })]
     }
 }
 

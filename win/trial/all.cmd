@@ -3,7 +3,7 @@ rem Development only: all of proof G, after clips.cmd. About three minutes. Noth
 setlocal
 cd /d "%~dp0..\.."
 call scripts\env.cmd
-blood build remote.win.trial.main -o ..\..\out\trial-windecode.exe || exit /b 1
+blood build bloodmoon.win.trial.main -o out\trial-windecode.exe || exit /b 1
 set "R=call win\trial\run.cmd"
 set "S=powershell -NoProfile -ExecutionPolicy Bypass -File win\trial\desk.ps1"
 nvidia-smi --query-gpu=name,driver_version,utilization.gpu,utilization.decoder,utilization.encoder,clocks.video,pstate --format=csv,noheader

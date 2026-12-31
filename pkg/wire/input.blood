@@ -1,5 +1,5 @@
 /// Keys, buttons and the pointer.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// A place on the picture: 0 is the left or top edge, 65535 the right or bottom one. It stays right when the size changes.
 @derive(Copy, Eq, Show)

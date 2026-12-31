@@ -1,9 +1,9 @@
 /// Proof E, for the AI PC only: the real Tailscale service, a worker with few rights, and starting it again.
 /// Not part of the product.
 Package {
-    name: "remote.who.prove"
-    entry: "remote.who.prove.main"
-    deps: [Dep { name: "remote.seams" }, Dep { name: "remote.who", allow_ffi: true }]
+    name: "bloodmoon.who.prove"
+    entry: "bloodmoon.who.prove.main"
+    deps: [Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
             "AdjustTokenPrivileges",

@@ -1,5 +1,5 @@
 /// A picture on the graphics card: which one, how big, which colours, and when. Never its pixels.
 Package {
-    name: "remote.picture"
+    name: "bloodmoon.picture"
     caps: []
 }

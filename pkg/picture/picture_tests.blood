@@ -1,4 +1,4 @@
-namespace remote.picture
+namespace bloodmoon.picture
 
 priv const LIMITED: Color = Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
 

@@ -1,7 +1,7 @@
 /// Asks Tailscale on this computer who is calling, decides who may come in, and keeps the worker process running.
 Package {
-    name: "remote.who"
-    deps: [Dep { name: "remote.seams" }]
+    name: "bloodmoon.who"
+    deps: [Dep { name: "bloodmoon.seams" }]
     ffi: Ffi {
         symbols: [
             "CancelIoEx",

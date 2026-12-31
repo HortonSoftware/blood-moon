@@ -1,9 +1,9 @@
 /// Mac: frames into pictures with VideoToolbox.
 Package {
-    name: "remote.mac.decode"
-    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+    name: "bloodmoon.mac.decode"
+    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }]
     ffi: Ffi {
-        symbols: ["remote_mac_decoded", "malloc", "memcpy", "free", "calloc", "clock_gettime_nsec_np", "CF*", "kCF*", "CM*", "VT*", "kVT*", "CV*", "kCV*"]
+        symbols: ["bloodmoon_mac_decoded", "malloc", "memcpy", "free", "calloc", "clock_gettime_nsec_np", "CF*", "kCF*", "CM*", "VT*", "kVT*", "CV*", "kCV*"]
         macos: Link { frameworks: ["CoreFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"] }
     }
 }

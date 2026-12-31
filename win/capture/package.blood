@@ -1,8 +1,8 @@
 /// Windows: the desktop as pictures on the graphics card, and the pointer. Also the few calls into Windows that both this
 /// package and the encoder need.
 Package {
-    name: "remote.win.capture"
-    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }]
+    name: "bloodmoon.win.capture"
+    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }]
     ffi: Ffi {
         symbols: [
             "@indirect", "AcquireSRWLockExclusive", "CloseDesktop", "CloseHandle", "CreateEventW", "CreateThread",

@@ -2,7 +2,7 @@
 ///
 /// The bytes of `Hello` and `Refused` never change, whatever the version, and their header always says version 1. So two
 /// computers with different versions can still tell each other so.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// How the picture is compressed. Each says its colour detail too, so an impossible pair can't be written down.
 @derive(Copy, Eq, Show)
@@ -44,7 +44,7 @@ pub struct Hello {
     /// What the viewer can decode.
     pub codecs: CodecSet,
     /// The largest picture it can decode.
-    pub largest: remote.picture.Size,
+    pub largest: bloodmoon.picture.Size,
     /// It only wants to look. The host then ignores all input.
     pub view_only: bool,
 }
@@ -189,10 +189,10 @@ priv fn put_pong(m: Pong, mut out: Vec<u8>) fails { WireError } {
     out.push_u64_le(m.answered_us)
 }
 
-priv fn take_size(mut r: std.bytes.Reader) -> remote.picture.Size fails { WireError } {
-    remote.picture.Size { width: take_u32(mut r)?, height: take_u32(mut r)? }
+priv fn take_size(mut r: std.bytes.Reader) -> bloodmoon.picture.Size fails { WireError } {
+    bloodmoon.picture.Size { width: take_u32(mut r)?, height: take_u32(mut r)? }
 }
-priv fn put_size(mut out: Vec<u8>, s: remote.picture.Size) {
+priv fn put_size(mut out: Vec<u8>, s: bloodmoon.picture.Size) {
     out.push_u32_le(s.width)
     out.push_u32_le(s.height)
 }

@@ -1,11 +1,11 @@
 /// The viewer's end of a session.
-namespace remote.session
+namespace bloodmoon.session
 
 /// What the viewer says about itself when it connects.
 @derive(Copy)
 pub struct ViewerSettings {
-    pub codecs: remote.wire.CodecSet,
-    pub largest: remote.picture.Size,
+    pub codecs: bloodmoon.wire.CodecSet,
+    pub largest: bloodmoon.picture.Size,
     /// Only look. It stays so after a reconnect.
     pub view_only: bool = false,
 }
@@ -18,16 +18,16 @@ pub enum ViewerEvent {
     /// Nothing comes from the host any more. The session tries to get back by itself for as long as it takes.
     Lost,
     /// The host doesn't want to. After `NotReady` and `Busy` it goes on asking; the other reasons end it.
-    Refused(remote.wire.RefusedWhy),
+    Refused(bloodmoon.wire.RefusedWhy),
     /// It is over. Nothing comes after this.
-    Ended(remote.wire.ByeWhy),
+    Ended(bloodmoon.wire.ByeWhy),
     /// Open the sink for this before the frame that follows.
-    Stream(remote.wire.StreamConfig),
+    Stream(bloodmoon.wire.StreamConfig),
     /// Show it. Its base was given out before.
-    Frame(remote.wire.Frame),
-    Pointer(remote.wire.PointerPlace),
-    Shape(remote.wire.PointerImage),
-    Status(remote.wire.HostStatus),
+    Frame(bloodmoon.wire.Frame),
+    Pointer(bloodmoon.wire.PointerPlace),
+    Shape(bloodmoon.wire.PointerImage),
+    Status(bloodmoon.wire.HostStatus),
 }
 
 /// Where a viewer stands.
@@ -41,7 +41,7 @@ pub struct ViewerNumbers {
     /// Packets that were refused.
     pub bad_packets: u64,
     /// Why the last one was.
-    pub last_bad: Option<remote.wire.WireError>,
+    pub last_bad: Option<bloodmoon.wire.WireError>,
     /// Requests for missing parts.
     pub asked: u64,
     /// Frames that were given up.
@@ -75,14 +75,14 @@ priv fn arrivals_new(number: u64) -> Arrivals {
     Arrivals {
         floor: number,
         newest: number,
-        numbers: Vec.filled(remote.wire.MAX_REPORTED, 0),
-        times: Vec.filled(remote.wire.MAX_REPORTED, 0),
+        numbers: Vec.filled(bloodmoon.wire.MAX_REPORTED, 0),
+        times: Vec.filled(bloodmoon.wire.MAX_REPORTED, 0),
     }
 }
 priv fn arrived(mut a: Arrivals, number: u64, now_us: u64) {
     if number > a.newest + 1 { a.hurry_us = now_us + 100_000 }
     a.newest = std.num.max(a.newest, number)
-    let at = number % remote.wire.MAX_REPORTED
+    let at = number % bloodmoon.wire.MAX_REPORTED
     if a.numbers[at] >= number { return }
     a.numbers[at] = number
     a.came += 1
@@ -90,21 +90,21 @@ priv fn arrived(mut a: Arrivals, number: u64, now_us: u64) {
     let soon = now_us + if now_us < a.hurry_us { 10_000u64 } else { REPORT_GAP_US }
     a.due_us = std.num.min(a.due_us, std.num.max(soon, a.sent_us + REPORT_GAP_US / 2))
 }
-priv fn arrivals_report(mut a: Arrivals, now_us: u64) -> Option<remote.wire.Report> {
+priv fn arrivals_report(mut a: Arrivals, now_us: u64) -> Option<bloodmoon.wire.Report> {
     if now_us < a.due_us { return .None }
     a.due_us = std.u64.MAX
     a.sent_us = now_us
-    let first = std.num.max(a.floor + 1, std.u64.saturating_sub(a.newest + 1, remote.wire.MAX_REPORTED))
+    let first = std.num.max(a.floor + 1, std.u64.saturating_sub(a.newest + 1, bloodmoon.wire.MAX_REPORTED))
     if first > a.newest { return .None }
     let ages: Vec<u16> = []
     for n in first..=a.newest {
-        let at = n % remote.wire.MAX_REPORTED
-        ages.push(if a.numbers[at] == n { remote.wire.age_at(now_us, a.times[at]) } else { remote.wire.MISSING })
+        let at = n % bloodmoon.wire.MAX_REPORTED
+        ages.push(if a.numbers[at] == n { bloodmoon.wire.age_at(now_us, a.times[at]) } else { bloodmoon.wire.MISSING })
     }
-    .Some(remote.wire.Report { first, at_us: now_us, ages })
+    .Some(bloodmoon.wire.Report { first, at_us: now_us, ages })
 }
 
-/// See `remote.session` for how to use it.
+/// See `bloodmoon.session` for how to use it.
 pub struct Viewer {
     priv settings: ViewerSettings,
     priv random: u64,
@@ -123,17 +123,17 @@ pub struct Viewer {
     priv arrivals: Arrivals,
     /// Packets sent and come before the last `Welcome`.
     priv before: (u64, u64),
-    priv control: Outbox<remote.wire.Control>,
+    priv control: Outbox<bloodmoon.wire.Control>,
     priv control_in: Inbox,
-    priv input: Outbox<remote.wire.InputEvent>,
-    priv motion: Newest<remote.wire.Motion>,
+    priv input: Outbox<bloodmoon.wire.InputEvent>,
+    priv motion: Newest<bloodmoon.wire.Motion>,
     /// The scroll totals of this session, and the last ones that were handed in.
     priv scroll: (i64, i64),
     priv scroll_seen: (i64, i64),
     priv picture: PictureIn,
     priv shapes: ShapesIn,
     priv bad: u64,
-    priv last_bad: Option<remote.wire.WireError>,
+    priv last_bad: Option<bloodmoon.wire.WireError>,
 }
 
 /// A viewer that starts to connect at `now_us`. `seed` comes from the system's random numbers.
@@ -195,30 +195,30 @@ pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_fr
 
 /// A key, button or text. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
 /// while the connection is away is sent later.
-pub fn Viewer.input(mut v: Viewer, event: remote.wire.InputEvent, now_us: u64) -> bool {
+pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64) -> bool {
     watch(mut v, now_us)
     if v.stage != .Connected || v.settings.view_only { return false }
-    if !can_send(.Viewer, .Input(remote.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
+    if !can_send(.Viewer, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
     if v.input.items.len() >= MAX_WAITING { lose(mut v, now_us); return false }
     if event is .Button { at, .. } {
         // A pointer place from before the click must not be sent after it.
-        if v.motion.value is .Some(m) { v.motion.value = .Some(remote.wire.Motion { at, ..m }) }
+        if v.motion.value is .Some(m) { v.motion.value = .Some(bloodmoon.wire.Motion { at, ..m }) }
     }
     out_push(mut v.input, event.clone())
     true
 }
 
 /// Where the pointer is, and how far it has scrolled in all since the app began to count. False as for `input`.
-pub fn Viewer.motion(mut v: Viewer, m: remote.wire.Motion, now_us: u64) -> bool {
+pub fn Viewer.motion(mut v: Viewer, m: bloodmoon.wire.Motion, now_us: u64) -> bool {
     watch(mut v, now_us)
-    let most = remote.wire.MAX_SCROLL
+    let most = bloodmoon.wire.MAX_SCROLL
     if m.scroll_x < -most || m.scroll_x > most || m.scroll_y < -most || m.scroll_y > most { return false }
     let x = m.scroll_x - v.scroll_seen.0
     let y = m.scroll_y - v.scroll_seen.1
     v.scroll_seen = (m.scroll_x, m.scroll_y)
     if v.stage != .Connected || v.settings.view_only { return false }
     v.scroll = (std.num.clamp(v.scroll.0 + x, -most, most), std.num.clamp(v.scroll.1 + y, -most, most))
-    newest_set(mut v.motion, remote.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1 }, now_us)
+    newest_set(mut v.motion, bloodmoon.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1 }, now_us)
     true
 }
 
@@ -252,7 +252,7 @@ pub fn Viewer.close(mut v: Viewer, now_us: u64) {
     }
 }
 
-priv fn end(mut v: Viewer, why: remote.wire.ByeWhy) {
+priv fn end(mut v: Viewer, why: bloodmoon.wire.ByeWhy) {
     v.stage = .Ended
     v.events.push_back(.Ended(why))
 }
@@ -282,7 +282,7 @@ priv fn watch(mut v: Viewer, now_us: u64) {
 /// Takes a packet that came from the host's address.
 pub fn Viewer.receive(mut v: Viewer, packet: [u8], now_us: u64) {
     watch(mut v, now_us)
-    let p = remote.wire.parse(packet, .Host) catch { e => { v.bad += 1; v.last_bad = .Some(e); return } }
+    let p = bloodmoon.wire.parse(packet, .Host) catch { e => { v.bad += 1; v.last_bad = .Some(e); return } }
     if p.number > MAX_NUMBER { v.bad += 1; return }
     let waiting = v.stage is .Connecting | .Reconnecting
     match p.message {
@@ -324,7 +324,7 @@ priv fn hand_over(mut v: Viewer) {
     }
 }
 
-priv fn shape(mut v: Viewer, part: remote.wire.ShapePart, now_us: u64) {
+priv fn shape(mut v: Viewer, part: bloodmoon.wire.ShapePart, now_us: u64) {
     let .Some(image) = sin_part(mut v.shapes, part, now_us) else { return }
     let number = image.shape
     v.events.push_back(.Shape(move image))
@@ -357,7 +357,7 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, resumed: bool, now_us:
     v.events.push_back(.Connected { resumed: same })
 }
 
-priv fn refused(mut v: Viewer, why: remote.wire.RefusedWhy, now_us: u64) {
+priv fn refused(mut v: Viewer, why: bloodmoon.wire.RefusedWhy, now_us: u64) {
     v.events.push_back(.Refused(why))
     if why is .NotReady | .Busy {
         v.nonce = draw(mut v.random)
@@ -368,7 +368,7 @@ priv fn refused(mut v: Viewer, why: remote.wire.RefusedWhy, now_us: u64) {
     }
 }
 
-priv fn control(mut v: Viewer, b: remote.wire.ControlBatch) {
+priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
     let .Some(skip) = in_accept(mut v.control_in, b.first, b.items.len()) else { return }
     for i in skip..b.items.len() {
         if v.stage == .Ended { return }
@@ -386,9 +386,9 @@ priv fn control(mut v: Viewer, b: remote.wire.ControlBatch) {
 }
 
 /// Puts `message` into `out` as the next packet.
-priv fn pack(mut v: Viewer, mut out: Vec<u8>, session: u64, move message: remote.wire.Message) -> bool {
+priv fn pack(mut v: Viewer, mut out: Vec<u8>, session: u64, move message: bloodmoon.wire.Message) -> bool {
     v.number += 1
-    (try remote.wire.write(mut out, .Viewer, remote.wire.Packet { session, number: v.number, message })) is .Ok(_)
+    (try bloodmoon.wire.write(mut out, .Viewer, bloodmoon.wire.Packet { session, number: v.number, message })) is .Ok(_)
 }
 
 /// Puts the next packet for the host into `out`. False when there is nothing to send now.
@@ -398,7 +398,7 @@ pub fn Viewer.next_packet(mut v: Viewer, now_us: u64, mut out: Vec<u8>) -> bool 
     let s = v.session
     if v.control_in.confirm && s != 0 {
         v.control_in.confirm = false
-        return pack(mut v, mut out, s, .Confirm(remote.wire.Confirm { stream: .Control, next: v.control_in.next }))
+        return pack(mut v, mut out, s, .Confirm(bloodmoon.wire.Confirm { stream: .Control, next: v.control_in.next }))
     }
     if v.stage == .Ended { return false }
     if v.stage is .Connecting | .Reconnecting { return hello(mut v, now_us, mut out) }
@@ -411,15 +411,15 @@ pub fn Viewer.next_packet(mut v: Viewer, now_us: u64, mut out: Vec<u8>) -> bool 
             v.motion.due_us = now_us
         }
         let (first, items) = move b
-        return pack(mut v, mut out, s, .Input(remote.wire.InputBatch { first, items }))
+        return pack(mut v, mut out, s, .Input(bloodmoon.wire.InputBatch { first, items }))
     }
     if out_batch(mut v.control, now_us, rto, control_cost) is .Some(b) {
         let (first, items) = move b
-        return pack(mut v, mut out, s, .Control(remote.wire.ControlBatch { first, items }))
+        return pack(mut v, mut out, s, .Control(bloodmoon.wire.ControlBatch { first, items }))
     }
     if newest_take(mut v.motion, now_us) is .Some(m) { return pack(mut v, mut out, s, .Motion(m)) }
     if v.timing.answers.try_pop() is .Some(a) {
-        return pack(mut v, mut out, s, .Pong(remote.wire.Pong { asked_us: a.0, received_us: a.1, answered_us: now_us }))
+        return pack(mut v, mut out, s, .Pong(bloodmoon.wire.Pong { asked_us: a.0, received_us: a.1, answered_us: now_us }))
     }
     pin_expire(mut v.picture, v.timing, now_us)
     if pin_ask(mut v.picture, v.timing, now_us) is .Some(m) { return pack(mut v, mut out, s, .Resend(m)) }
@@ -439,9 +439,9 @@ priv fn hello(mut v: Viewer, now_us: u64, mut out: Vec<u8>) -> bool {
     }
     v.hello_us = now_us + v.hello_gap_us
     v.hello_gap_us = std.num.min(v.hello_gap_us * 5 / 4, 1_000_000)
-    let m = remote.wire.Hello {
-        oldest_version: remote.wire.OLDEST_VERSION,
-        newest_version: remote.wire.VERSION,
+    let m = bloodmoon.wire.Hello {
+        oldest_version: bloodmoon.wire.OLDEST_VERSION,
+        newest_version: bloodmoon.wire.VERSION,
         nonce: v.nonce,
         resume: v.session,
         codecs: v.settings.codecs,

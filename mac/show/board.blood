@@ -1,6 +1,6 @@
 /// What the window and the picture tell each other. The window belongs to the main thread, and the picture may be drawn
 /// on another, so this lies in memory with a lock of its own, and both sides know only its address.
-namespace remote.mac.show
+namespace bloodmoon.mac.show
 
 /// The state of the window and of the stream.
 @derive(Copy, Eq, Show) @repr(C)
@@ -42,4 +42,4 @@ pub fn Board.change(address: u64, f: (mut Board) -> ()) needs { std.Unsafe, Meta
     Metal.unlock(address)
 }
 
-pub fn Board.picture(b: Board) -> remote.picture.Size { remote.picture.Size { width: b.picture_wide, height: b.picture_high } }
+pub fn Board.picture(b: Board) -> bloodmoon.picture.Size { bloodmoon.picture.Size { width: b.picture_wide, height: b.picture_high } }

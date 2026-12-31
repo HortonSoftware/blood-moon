@@ -1,5 +1,5 @@
 /// Measures the delay of each stage, for the reports of the host and the viewer. It keeps numbers only.
-namespace remote.meter
+namespace bloodmoon.meter
 
 /// The most samples kept. Later ones are counted but not kept: at 60 a second that is over an hour.
 pub const MOST: u64 = 250_000

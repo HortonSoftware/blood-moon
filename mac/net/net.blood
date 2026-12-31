@@ -1,6 +1,6 @@
 /// Mac: one UDP socket to one host, as `PacketNet`. The socket is connected, so the system drops what comes from anywhere
 /// else.
-namespace remote.mac.net
+namespace bloodmoon.mac.net
 
 pub shareable extern service Sock {
     fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
@@ -42,15 +42,15 @@ priv fn open(host: std.sys.SocketAddr) -> i32 needs { Sock } fails { NoSocket } 
 priv fn shut(s: i32) needs { Sock } { let _ = Sock.close(s) }
 
 /// Talks to `host` only. It takes any free port of its own.
-pub layer MacNet(host: std.sys.SocketAddr): remote.seams.PacketNet needs { Sock } fails { NoSocket } {
+pub layer MacNet(host: std.sys.SocketAddr): bloodmoon.seams.PacketNet needs { Sock } fails { NoSocket } {
     let socket: i32 = open(host)?
     defer shut(socket)
-    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { remote.seams.NetError } {
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } {
         if to != host { fail .NotNow }
         let _ = Sock.send(socket, packet, 0x80) catch { e => fail error_of(e.code) }
     }
-    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { remote.seams.NetError } {
-        let most = remote.wire.MAX_PACKET + 1
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
+        let most = bloodmoon.wire.MAX_PACKET + 1
         into.clear()
         into.resize_u8(most, 0)
         if wait_us != 0 {
@@ -75,6 +75,6 @@ pub layer MacNet(host: std.sys.SocketAddr): remote.seams.PacketNet needs { Sock 
     }
 }
 
-priv fn error_of(code: i32) -> remote.seams.NetError {
+priv fn error_of(code: i32) -> bloodmoon.seams.NetError {
     match code { 49 => .AddressGone, 9 => .Closed, _ => .NotNow }
 }

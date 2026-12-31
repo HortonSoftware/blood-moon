@@ -1,5 +1,5 @@
 /// From a whole frame to what a hardware decoder must be told, with the pictures that later frames may build on.
-namespace remote.stream
+namespace bloodmoon.stream
 
 /// A long-term reference as a slice names it.
 @derive(Copy)

@@ -1,5 +1,5 @@
 /// The picture: parts of compressed frames, and what the viewer says about the ones it misses.
-namespace remote.wire
+namespace bloodmoon.wire
 
 /// Bytes before the picture data in a `Video` body.
 priv const VIDEO_FIELDS: u64 = 32
