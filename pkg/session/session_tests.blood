@@ -606,6 +606,34 @@ test "no packet stops the program" (seed: u64) {
     assert w.seats[0].viewer.numbers().bad_packets > 100 && w.host.numbers().bad_packets > 100
 }
 
+/// The answer belongs to a real question, so its times are used and not only read.
+test "no time in an answer stops the program" (seed: u64) {
+    let state = seed + 1
+    let w = pair(GOOD, seed)
+    let used: u64 = 0
+    for round in 0..200u64 {
+        w.now += 300_000
+        let out: Vec<u8> = []
+        let asked: Vec<u64> = []
+        while w.seats[0].viewer.next_packet(w.now, mut out) {
+            if remote.wire.parse(out, .Viewer)?.message is .Ping(p) { asked.push(p.sent_us) }
+        }
+        for a in asked {
+            let one = edge(mut state)
+            let two = edge(mut state)
+            let packet: Vec<u8> = []
+            let pong = remote.wire.Pong { asked_us: a, received_us: std.num.min(one, two), answered_us: std.num.max(one, two) }
+            remote.wire.write(mut packet, .Host, remote.wire.Packet { session: w.host.guest.session, number: 5000 + round, message: .Pong(pong) })?
+            w.seats[0].viewer.receive(packet, w.now + 1000)
+            used += 1
+        }
+        let _ = w.seats[0].viewer.wake_at()
+        let _ = w.seats[0].viewer.local_time(edge(mut state))
+        while w.seats[0].viewer.next_event() is .Some(_) { () }
+    }
+    assert used > 100
+}
+
 priv fn edge(mut state: u64) -> u64 {
     match draw(mut state) % 5 {
         0 => 1
