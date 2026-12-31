@@ -4,7 +4,7 @@ Measured on December 30, 2026, Blood 0.0.28. AI PC: RTX 2060 SUPER, desktop 3840
 other work. Both on the home Wi-Fi network, Tailscale direct. HEVC 4:2:0 at a fixed 40 Mbit/s unless said. The Mac decoded and
 drew into a texture of 3456x2168 in memory: **no window was opened, and nobody has looked at the picture.**
 
-**Result: it works from end to end, with 0 decode errors and 0 packets lost in every run. The middle delay is about 30 ms.
+**Result: it works from end to end, with 0 decode errors, and 0 packets lost in the four runs of the table. Longer runs lost many, see below. The middle delay is about 30 ms.
 It isn't smooth yet: on the real desktop one frame in twenty came more than 0.7 seconds after it was shown, and the worst 1.8.**
 
 ## Numbers
@@ -51,6 +51,25 @@ No packet was lost, so the pictures waited somewhere. What is known:
 
 **Resends were needless.** All packets came, only late, yet up to 3.5% of parts were sent again. The session asks for a missing part
 sooner than this network's delays allow.
+
+## Longer runs lose packets
+
+The table's runs were short and lost nothing. Two later runs of the scrolling test picture, 150 s each at 40 Mbit/s with the Mac at
+load 90 to 110, did not go as well:
+
+| | First | Second |
+|---|---|---|
+| Packets sent / lost | 301,385 / 10,714 (3.6%) | 273,604 / 35,250 (12.9%) |
+| Frames made / whole / given up | 8961 / 8165 / 143 | 8139 / 5837 / 268 |
+| Shown there to drawn here (compared) | 38.9 / 1630 / 2938 / 4948 | 56.2 / 3131 / 4511 / 9073 |
+| Clock comparison wrong by at most (median, worst) | 4.3, 462 | 5.8, 515 |
+| Decode errors | 0 | 0 |
+
+A ping from the Mac to the router during the second run lost 0 of 280 and took 55 ms at worst. That points away from the Mac's own
+Wi-Fi, but the cause isn't known. The rate stays at its fixed 40 Mbit/s whatever the way can carry.
+
+Memory in the second run, five looks over about two minutes: the viewer 230 to 232 MB. The host's private memory went from 547 to
+557 MB, most of it at the start, with 590 to 604 handles. That is no proof that the host never leaks.
 
 ## Also tried
 
