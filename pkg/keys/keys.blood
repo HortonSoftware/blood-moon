@@ -1,3 +1,215 @@
-/// The key tables, the number pad, Caps Lock, and what is held down.
-/// Nothing is here yet.
+/// The key tables, the number pad, Caps Lock, and what is held down. No system calls: the window reads the keys and tells
+/// a `MacKeyboard`, which says what to send.
+///
+/// Command is Ctrl together with C, V, X, A, Z, F or S, and the Windows key otherwise. The host doesn't hear of it before
+/// the next key makes clear which, so Command-Tab to another Mac app never opens the Start menu there.
 namespace remote.keys
+
+/// What to do about a key.
+@derive(Eq, Show)
+pub enum KeyAct {
+    Send(remote.wire.InputEvent),
+    /// Command-Q: leave the session.
+    Leave,
+    /// Control-Command-F, as everywhere on a Mac.
+    FullScreen,
+}
+
+/// What Command stands for at the moment.
+@derive(Copy, Eq, Show)
+priv enum Command {
+    Up,
+    /// Down, and nothing sent yet. `alone` while no other key came, so that letting go means a tap of the Windows key.
+    Waiting { usage: u8, alone: bool },
+    /// Down, and this key is down on the host for it.
+    Sent { usage: u8, key: u8 },
+}
+
+/// A key that is down on the host.
+@derive(Copy)
+priv struct Held { code: u16, place: Place, with_command: bool }
+
+/// A Mac keyboard while the picture has the focus.
+pub struct MacKeyboard {
+    priv held: Vec<Held>,
+    priv command: Command,
+    /// Command keys that are down, so that the second one doesn't end the first.
+    priv commands: Vec<u8>,
+    priv caps: Option<bool>,
+}
+
+pub fn MacKeyboard.new() -> MacKeyboard { MacKeyboard { held: [], command: .Up, commands: [], caps: .None } }
+
+priv const CONTROL: u8 = 0xE0
+priv const RIGHT_CONTROL: u8 = 0xE4
+
+priv fn send_key(mut out: Vec<KeyAct>, usage: u8, down: bool) { out.push(.Send(.Key { usage, down })) }
+priv fn send_place(mut out: Vec<KeyAct>, place: Place, down: bool) {
+    match place {
+        .Key(usage) => send_key(mut out, usage, down)
+        .Pad(key) => out.push(.Send(.Pad { key, down }))
+        .CapsLock | .Nothing => ()
+    }
+}
+
+/// Whether Command and this key are a shortcut that has Ctrl on Windows: A C F S V X Z.
+priv fn is_control_shortcut(usage: u8) -> bool {
+    match usage { 0x04 | 0x06 | 0x09 | 0x16 | 0x19 | 0x1B | 0x1D => true, _ => false }
+}
+
+/// A key that isn't a modifier went down or up. A held key repeats as more `down`.
+pub fn MacKeyboard.key(mut k: MacKeyboard, code: u16, down: bool) -> Vec<KeyAct> {
+    let out: Vec<KeyAct> = []
+    let place = mac_place(code)
+    let known = k.held.find_index({ h => h.code == code })
+    if !down {
+        if known is .Some(i) {
+            send_place(mut out, k.held[i].place, false)
+            k.held.retain({ h => h.code != code })
+        }
+        return out
+    }
+    if known is .Some(_) {
+        send_place(mut out, place, true)
+        return out
+    }
+    if place is .CapsLock | .Nothing { return out }
+    let with_command = k.command != .Up
+    if with_command {
+        if place == .Key(0x14) { return [.Leave] }
+        if place == .Key(0x09) && (k.is_down(CONTROL) || k.is_down(RIGHT_CONTROL)) {
+            k.used()
+            return [.FullScreen]
+        }
+        if place == .Key(0x0F) {
+            // Windows+L would lock the host, and nobody can unlock it from here yet.
+            k.used()
+            return out
+        }
+        let control = match place { .Key(usage) => is_control_shortcut(usage), _ => false }
+        k.set_command(mut out, control)
+    }
+    k.held.push(Held { code, place, with_command })
+    send_place(mut out, place, true)
+    out
+}
+
+/// A modifier changed. `flags` are the event's, and tell which side is down.
+pub fn MacKeyboard.modifier(mut k: MacKeyboard, code: u16, flags: u64) -> Vec<KeyAct> {
+    let out: Vec<KeyAct> = []
+    match mac_place(code) {
+        .CapsLock => {
+            let on = flags & MAC_CAPS_LOCK != 0
+            if k.caps != .Some(on) { out.push(.Send(.CapsLock(on))) }
+            k.caps = .Some(on)
+        }
+        .Key(usage) => if mac_flags(usage) is .Some((side, kind)) {
+            let was = k.is_down(usage) || k.commands.contains(usage)
+            // Another program's keys may come without the flags for the sides. Then the key simply changes.
+            let down = if flags & MAC_SIDES != 0 { flags & side != 0 } else { flags & kind != 0 && !was }
+            if down != was {
+                if kind == 0x100000 { k.command_key(mut out, usage, down) } else {
+                    k.used()
+                    if down { k.held.push(Held { code, place: .Key(usage), with_command: false }) } else { k.held.retain({ h => h.code != code }) }
+                    // Command may stand for this very key, and then it is down already and stays so.
+                    if !k.stands_for(usage) { send_key(mut out, usage, down) }
+                }
+            }
+        }
+        _ => ()
+    }
+    k.agree(mut out, flags)
+    out
+}
+
+/// Lets go of modifiers that the Mac says are up. It may have kept the event to itself, for its own shortcuts.
+pub fn MacKeyboard.check(mut k: MacKeyboard, flags: u64) -> Vec<KeyAct> {
+    let out: Vec<KeyAct> = []
+    k.agree(mut out, flags)
+    out
+}
+
+priv fn MacKeyboard.agree(mut k: MacKeyboard, mut out: Vec<KeyAct>, flags: u64) {
+    if flags & 0x100000 == 0 && k.commands.len() > 0 {
+        // It isn't a tap of the key: something else happened in between.
+        k.used()
+        for usage in k.commands.clone() { k.command_key(mut out, usage, false) }
+    }
+    let gone: Vec<u16> = []
+    for h in k.held {
+        if h.place is .Key(usage) {
+            if mac_flags(usage) is .Some((_, kind)) { if flags & kind == 0 { gone.push(h.code) } }
+        }
+    }
+    for code in gone {
+        let place = mac_place(code)
+        let shared = match place { .Key(usage) => k.stands_for(usage), _ => false }
+        if !shared { send_place(mut out, place, false) }
+        k.held.retain({ h => h.code != code })
+    }
+}
+
+/// A mouse button was used, so Command, if it is down, wasn't tapped alone.
+pub fn MacKeyboard.used(mut k: MacKeyboard) {
+    if k.command is .Waiting { usage, .. } { k.command = .Waiting { usage, alone: false } }
+}
+
+/// The picture has the focus now. Caps Lock may have changed meanwhile.
+pub fn MacKeyboard.enter(mut k: MacKeyboard, flags: u64) -> Vec<KeyAct> {
+    let on = flags & MAC_CAPS_LOCK != 0
+    k.caps = .Some(on)
+    [.Send(.CapsLock(on))]
+}
+
+/// The picture lost the focus: nothing stays down on the host.
+pub fn MacKeyboard.leave(mut k: MacKeyboard) -> Vec<KeyAct> {
+    k.held.clear()
+    k.commands.clear()
+    k.command = .Up
+    [.Send(.ReleaseAll)]
+}
+
+priv fn MacKeyboard.is_down(k: MacKeyboard, usage: u8) -> bool {
+    for h in k.held { if h.place == .Key(usage) { return true } }
+    false
+}
+
+/// Whether Command is `usage` on the host now.
+priv fn MacKeyboard.stands_for(k: MacKeyboard, usage: u8) -> bool {
+    match k.command { .Sent { key, .. } => key == usage, _ => false }
+}
+
+/// A Command key itself went down or up.
+priv fn MacKeyboard.command_key(mut k: MacKeyboard, mut out: Vec<KeyAct>, usage: u8, down: bool) {
+    if down {
+        k.commands.push(usage)
+        if k.command == .Up { k.command = .Waiting { usage, alone: true } }
+        return ()
+    }
+    k.commands.retain({ u => u != usage })
+    if k.commands.len() > 0 { return () }
+    // A Mac doesn't always say that a key came up while Command was down.
+    for h in k.held { if h.with_command { send_place(mut out, h.place, false) } }
+    k.held.retain({ h => !h.with_command })
+    match k.command {
+        .Waiting { usage: first, alone } => if alone {
+            send_key(mut out, first, true)
+            send_key(mut out, first, false)
+        }
+        .Sent { key, .. } => if !k.is_down(key) { send_key(mut out, key, false) }
+        .Up => ()
+    }
+    k.command = .Up
+}
+
+/// Makes Command be Ctrl, or the Windows key, on the host.
+priv fn MacKeyboard.set_command(mut k: MacKeyboard, mut out: Vec<KeyAct>, control: bool) {
+    let usage: u8 = match k.command { .Waiting { usage, .. } | .Sent { usage, .. } => usage, .Up => return () }
+    let key = if control { CONTROL } else { usage }
+    if k.command is .Sent { key: old, .. } {
+        if (old == usage) != control { return () }
+        if !k.is_down(old) { send_key(mut out, old, false) }
+    }
+    if !k.is_down(key) { send_key(mut out, key, true) }
+    k.command = .Sent { usage, key }
+}

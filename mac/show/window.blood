@@ -1,0 +1,235 @@
+/// The window itself, made of AppKit. Everything here belongs to the main thread. The picture is drawn elsewhere: see
+/// `Board` for what the two sides tell each other.
+///
+/// There is no window class or delegate of our own. The program takes each event from the queue, looks at it, and passes
+/// on what AppKit needs for the frame, the buttons and full screen.
+namespace remote.mac.show
+
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Point { pub x: f64, pub y: f64 }
+/// From the bottom left, as AppKit counts.
+@derive(Copy) @repr(C)
+pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+pub extern service Kit {
+    @objc_class("NSApplication") fn app_class() -> Obj
+    @objc_class("NSWindow") fn window_class() -> Obj
+    @objc_class("NSView") fn view_class() -> Obj
+    @objc_class("NSColor") fn color_class() -> Obj
+    @objc_class("NSCursor") fn cursor_class() -> Obj
+    @objc_class("NSDate") fn date_class() -> Obj
+    @objc_class("NSFont") fn font_class() -> Obj
+    @objc_class("NSTextField") fn label_class() -> Obj
+    @c_symbol("NSDefaultRunLoopMode") fn default_mode() -> std.ffi.Ptr<Obj>
+    @objc("sharedApplication") fn app(c: Obj) -> Obj
+    @objc("setActivationPolicy:") fn set_policy(a: Obj, p: i64) -> bool
+    @objc("finishLaunching") fn finish_launching(a: Obj)
+    @objc("activate") fn activate(a: Obj)
+    @objc("isActive") fn is_active(a: Obj) -> bool
+    @objc("isHidden") fn is_hidden(a: Obj) -> bool
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(a: Obj, mask: u64, until: Obj, mode: Obj, take: bool) -> Option<Obj>
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(c: Obj, seconds: f64) -> Obj
+    @objc("sendEvent:") fn send_event(a: Obj, e: Obj)
+    @objc("updateWindows") fn update_windows(a: Obj)
+
+    @objc("alloc") fn alloc(c: Obj) -> Obj
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move r: Rect, style: u64, backing: u64, later: bool) -> Obj
+    @objc("initWithFrame:") fn init_view(v: Obj, move r: Rect) -> Obj
+    @objc("setTitle:") fn set_title(w: Obj, s: Obj)
+    @objc("setContentView:") fn set_content(w: Obj, v: Obj)
+    @objc("addSubview:") fn add_view(v: Obj, child: Obj)
+    @objc("setAutoresizingMask:") fn set_resizing(v: Obj, mask: u64)
+    @objc("setLayer:") fn set_layer(v: Obj, l: Obj)
+    @objc("setWantsLayer:") fn wants_layer(v: Obj, yes: bool)
+    @objc("setContentsScale:") fn set_scale(l: Obj, s: f64)
+    @objc("setReleasedWhenClosed:") fn set_released(w: Obj, yes: bool)
+    @objc("setAcceptsMouseMovedEvents:") fn set_moves(w: Obj, yes: bool)
+    @objc("setCollectionBehavior:") fn set_behavior(w: Obj, b: u64)
+    @objc("setContentMinSize:") fn set_least(w: Obj, move s: PixelSize)
+    @objc("setBackgroundColor:") fn set_background(w: Obj, c: Obj)
+    @objc("blackColor") fn black(c: Obj) -> Obj
+    @objc("whiteColor") fn white(c: Obj) -> Obj
+    @objc("center") fn center(w: Obj)
+    @objc("makeKeyAndOrderFront:") fn show(w: Obj, sender: Option<Obj>)
+    @objc("close") fn close(w: Obj)
+    @objc("toggleFullScreen:") fn toggle_full_screen(w: Obj, sender: Option<Obj>)
+    @objc("styleMask") fn style(w: Obj) -> u64
+    @objc("isVisible") fn is_visible(w: Obj) -> bool
+    @objc("isMiniaturized") fn is_small(w: Obj) -> bool
+    @objc("isKeyWindow") fn is_key(w: Obj) -> bool
+    @objc("occlusionState") fn occlusion(w: Obj) -> u64
+    @objc("backingScaleFactor") fn scale(w: Obj) -> f64
+    @objc("windowNumber") fn number(o: Obj) -> i64
+    @objc("frame") fn frame(v: Obj) -> Rect
+    @objc("setFrame:") fn set_frame(v: Obj, move r: Rect)
+    @objc("locationInWindow") fn place(e: Obj) -> Point
+    @objc("hide") fn hide_cursor(c: Obj)
+    @objc("unhide") fn unhide_cursor(c: Obj)
+
+    @objc("labelWithString:") fn label(c: Obj, s: Obj) -> Obj
+    @objc("setStringValue:") fn set_text(l: Obj, s: Obj)
+    @objc("setTextColor:") fn set_text_color(l: Obj, c: Obj)
+    @objc("setFont:") fn set_font(l: Obj, f: Obj)
+    @objc("systemFontOfSize:") fn font(c: Obj, size: f64) -> Obj
+    @objc("setAlignment:") fn set_alignment(l: Obj, a: i64)
+    @objc("setHidden:") fn set_hidden(v: Obj, yes: bool)
+}
+
+/// A window with a place for the picture. It ends with `Window.end`, after the sink that draws into it.
+pub linear struct Window {
+    priv app: u64,
+    priv window: u64,
+    priv content: u64,
+    priv layer: u64,
+    priv label: u64,
+    priv board: u64,
+    priv shown: bool,
+    priv closed: bool,
+    priv status: u32,
+    priv scale: f64,
+    priv cursor_hidden: bool,
+}
+
+/// How a window begins.
+@derive(Copy, Eq, Show)
+pub enum Opening {
+    /// On the screen and in front, with the focus.
+    InFront,
+    /// Never on the screen, and the program stays out of the Dock. It is drawn into as if someone saw it. For checks.
+    Hidden,
+}
+
+priv const STYLE: u64 = 15 // titled, closable, miniaturizable, resizable
+priv const FULL_SCREEN: u64 = 1 << 14
+
+/// Opens a window whose inside has `width` by `height` points.
+pub fn Window.open(title: str, width: f64, height: f64, how: Opening) -> Window needs { std.Unsafe, Kit, Metal } fails { remote.seams.SinkError } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let app = Kit.app(Kit.app_class())
+    let _ = Kit.set_policy(app, if how == .InFront { 0 } else { 2 })
+    let inside = Rect { x: 0.0, y: 0.0, width, height }
+    let window = Kit.init_window(Kit.alloc(Kit.window_class()), inside, STYLE, 2, false)
+    Kit.set_released(window, false)
+    Kit.set_title(window, text(title)?)
+    Kit.set_moves(window, true)
+    Kit.set_behavior(window, 1 << 7) // its green button means full screen
+    Kit.set_least(window, PixelSize { width: 320.0, height: 180.0 })
+    Kit.set_background(window, Kit.black(Kit.color_class()))
+    let content = Kit.init_view(Kit.alloc(Kit.view_class()), inside)
+    let video = Kit.init_view(Kit.alloc(Kit.view_class()), inside)
+    Kit.set_resizing(video, 2 | 16)
+    let layer = Metal.make(Metal.layer_class())
+    Kit.set_layer(video, layer)
+    Kit.wants_layer(video, true)
+    Kit.add_view(content, video)
+    Metal.release(video) // `content` keeps it
+    let label = Kit.label(Kit.label_class(), text("")?)
+    Kit.set_font(label, Kit.font(Kit.font_class(), 22.0))
+    Kit.set_text_color(label, Kit.white(Kit.color_class()))
+    Kit.set_alignment(label, 1) // in the middle
+    Kit.set_resizing(label, 2 | 8 | 32)
+    Kit.set_frame(label, Rect { x: 0.0, y: height / 2.0 - 16.0, width, height: 32.0 })
+    Kit.set_hidden(label, true)
+    Kit.add_view(content, label)
+    Kit.set_content(window, content)
+    if how == .InFront {
+        Kit.finish_launching(app)
+        Kit.center(window)
+        Kit.show(window, .None)
+        Kit.activate(app)
+    }
+    let w = Window {
+        app: app.raw, window: window.raw, content: content.raw, layer: layer.raw, label: label.raw, board: Board.make(),
+        shown: how == .InFront, closed: false, status: 0, scale: 0.0, cursor_hidden: false,
+    }
+    w.refresh()
+    w
+}
+
+/// Closes the window and gives everything back. Nothing may draw into it any more.
+pub fn Window.end(move w: Window) needs { Kit, Metal } {
+    w.hide_cursor(false)
+    let Window { window, content, layer, board, .. } = move w
+    Kit.close(Obj { raw: window })
+    for o in [content, layer, window] { Metal.release(Obj { raw: o }) }
+    Metal.free(board)
+}
+
+/// Where a sink draws to be seen in this window.
+pub fn Window.target(w: Window) -> Target { .Layer { layer: w.layer, board: w.board } }
+
+/// The next event, waiting up to `seconds` for one. Its address is good until the next call of `Metal.pool_pop`.
+pub fn Window.next_event(w: Window, seconds: f64) -> Option<u64> needs { std.Unsafe, Kit } {
+    let until = Kit.soon(Kit.date_class(), seconds)
+    match Kit.next_event(Obj { raw: w.app }, std.u64.MAX, until, Kit.default_mode().read(), true) { .Some(e) => .Some(e.raw), .None => .None }
+}
+
+/// Lets AppKit handle an event. While the person drags the window's frame, this returns only at the end.
+pub fn Window.pass_on(w: Window, event: u64) needs { Kit } { Kit.send_event(Obj { raw: w.app }, Obj { raw: event }) }
+
+/// True when an event belongs to this window.
+pub fn Window.owns(w: Window, event: u64) -> bool needs { Kit } {
+    Kit.number(Obj { raw: event }) == Kit.number(Obj { raw: w.window })
+}
+
+/// The keys go to the remote computer now.
+pub fn Window.has_focus(w: Window) -> bool needs { Kit } {
+    !w.closed && Kit.is_active(Obj { raw: w.app }) && Kit.is_key(Obj { raw: w.window })
+}
+
+pub fn Window.is_closed(w: Window) -> bool { w.closed }
+pub fn Window.close(w: Window) needs { Kit } { Kit.close(Obj { raw: w.window }) }
+pub fn Window.is_full_screen(w: Window) -> bool needs { Kit } { Kit.style(Obj { raw: w.window }) & FULL_SCREEN != 0 }
+pub fn Window.toggle_full_screen(w: Window) needs { Kit } { Kit.toggle_full_screen(Obj { raw: w.window }, .None) }
+
+/// Where an event happened on the picture: 0 to 1 from the left and from the top, and outside that beside the picture.
+/// `.None` before the first picture.
+pub fn Window.place_of(w: Window, event: u64) -> Option<Point> needs { std.Unsafe, Kit, Metal } {
+    let b = Board.look(w.board)
+    if b.picture_wide == 0 || b.pixels_wide == 0 { return .None }
+    let inside = Kit.frame(Obj { raw: w.content })
+    place_in(Kit.place(Obj { raw: event }), inside.height, w.scale, fit(b.picture(), b.pixels_wide.to_f64(), b.pixels_high.to_f64()))
+}
+
+/// Turns points from the bottom left into parts of the picture, which lies at `area` in pixels from the top left.
+priv fn place_in(p: Point, height: f64, scale: f64, area: Area) -> Option<Point> {
+    if area.width <= 0.0 || area.height <= 0.0 { return .None }
+    .Some(Point { x: (p.x * scale - area.x) / area.width, y: ((height - p.y) * scale - area.y) / area.height })
+}
+
+/// Brings the window and its board up to date. Call it after each round of events.
+pub fn Window.refresh(mut w: Window) needs { std.Unsafe, Kit, Metal } {
+    let window = Obj { raw: w.window }
+    let up = Kit.is_visible(window)
+    if w.shown && !up && !Kit.is_small(window) && !Kit.is_hidden(Obj { raw: w.app }) { w.closed = true }
+    let scale = Kit.scale(window)
+    if scale != w.scale {
+        w.scale = scale
+        Kit.set_scale(Obj { raw: w.layer }, scale)
+    }
+    let inside = Kit.frame(Obj { raw: w.content })
+    let seen = !w.shown || (up && Kit.occlusion(window) & 2 != 0)
+    let closed = w.closed
+    Board.change(w.board) { mut b =>
+        b.closed = if closed { 1 } else { 0 }
+        b.visible = if seen { 1 } else { 0 }
+        b.pixels_wide = (inside.width * scale + 0.5).to_u32()
+        b.pixels_high = (inside.height * scale + 0.5).to_u32()
+    }
+    let status = Board.look(w.board).status
+    if status != w.status {
+        w.status = status
+        let words = match status { 1 => "Locked", 2 => "Starting", 3 => "No encoder", _ => "" }
+        if (try text(words)) is .Ok(t) { Kit.set_text(Obj { raw: w.label }, t) }
+        Kit.set_hidden(Obj { raw: w.label }, status == 0)
+    }
+}
+
+/// Hides the Mac's own pointer while it is over the picture, where the host's is drawn. AppKit counts these calls, so
+/// only a change makes one.
+pub fn Window.hide_cursor(mut w: Window, hidden: bool) needs { Kit } {
+    if hidden == w.cursor_hidden { return () }
+    w.cursor_hidden = hidden
+    if hidden { Kit.hide_cursor(Kit.cursor_class()) } else { Kit.unhide_cursor(Kit.cursor_class()) }
+}

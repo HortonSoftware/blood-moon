@@ -1,0 +1,352 @@
+/// The sink, drawing into a texture or into a layer that belongs to no window. Nothing appears on the screen.
+namespace remote.mac.show
+
+priv fn stream(codec: remote.wire.Codec, matrix: remote.picture.Matrix, range: remote.picture.Range) -> remote.wire.StreamConfig {
+    remote.wire.StreamConfig {
+        config: 1, codec, size: remote.picture.Size { width: 640, height: 360 }, rate: 60,
+        color: remote.picture.Color { matrix, range, transfer: .Srgb },
+    }
+}
+
+priv fn frame(n: u32, base: u32, data: Vec<u8>) -> remote.wire.Frame {
+    remote.wire.Frame { config: 1, frame: n, base, shown_us: 1, encoded_us: 1, data: data.clone() }
+}
+
+priv fn clip(name: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, remote.mac.decode.BadFrame } {
+    let bytes = std.sys.Fs.read("mac/decode/clips/$name.clip")?
+    remote.mac.decode.clip_frames(bytes, false)?
+}
+
+/// Red, green and blue of one pixel.
+priv fn rgb(pixels: Vec<u8>, width: u64, x: u64, y: u64) -> (u8, u8, u8) {
+    let i = (y * width + x) * 4
+    (pixels[i + 2], pixels[i + 1], pixels[i])
+}
+
+priv fn near(a: (u8, u8, u8), b: (u8, u8, u8), most: i64) -> bool {
+    let off = [a.0.to_i64() - b.0.to_i64(), a.1.to_i64() - b.1.to_i64(), a.2.to_i64() - b.2.to_i64()]
+    for d in off { if d > most || d < -most { return false } }
+    true
+}
+
+/// Waits for the card and gives all events.
+priv fn drain(mut s: Screen) -> Vec<remote.seams.SinkEvent> needs { std.Unsafe, Metal, remote.seams.PacketClock } {
+    let out: Vec<remote.seams.SinkEvent> = []
+    s.settle()
+    while s.poll() is .Some(e) { out.push(e); s.settle() }
+    out
+}
+
+priv const STRIPES: [(u8, u8, u8); 6] = [(128, 0, 0), (0, 128, 128), (0, 128, 0), (128, 0, 128), (0, 0, 128), (128, 128, 0)]
+
+/// How many of the six stripes have their colour, at most `most` of 255 away.
+priv fn stripes(name: str, s: remote.wire.StreamConfig) -> u64
+    needs { std.sys.Fs, std.Unsafe, Metal, remote.mac.decode.Media, remote.seams.PacketClock }
+    fails { std.sys.IoError, remote.mac.decode.BadFrame, remote.seams.SinkError } {
+    let frames = clip(name)?
+    let screen = Screen.open(.Texture { width: 640, height: 360 })?
+    defer Screen.close(move screen)
+    screen.start(s)?
+    screen.show(frame(1, 0, frames[0]))?
+    let p = screen.pixels()
+    let right: u64 = 0
+    for i in 0..6u64 { if near(rgb(p, 640, 321, i * 60 + 30), STRIPES[i], 3) { right += 1 } }
+    right
+}
+
+@target(os: "macos")
+test "the colours follow the stream's description, for each matrix, range and layout" {
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        assert stripes("stripes709", stream(.Hevc420, .Bt709, .Limited))? == 6
+        assert stripes("stripes601", stream(.Hevc420, .Bt601, .Full))? == 6
+        assert stripes("stripes444", stream(.Hevc444, .Bt601, .Limited))? == 6
+        // A wrong description gives wrong colours, so the ones above aren't right by chance.
+        assert stripes("stripes709", stream(.Hevc420, .Bt601, .Limited))? < 6
+    }
+}
+
+@target(os: "macos")
+test "red and blue lines one pixel wide survive 4:4:4" {
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        let frames = clip("lines444")?
+        let screen = Screen.open(.Texture { width: 640, height: 360 })?
+        defer Screen.close(move screen)
+        screen.start(stream(.Hevc444, .Bt709, .Limited))?
+        screen.show(frame(1, 0, frames[0]))?
+        let p = screen.pixels()
+        let right: u64 = 0
+        for x in 0..640u64 { if near(rgb(p, 640, x, 180), if x % 2 == 1 { (255, 0, 0) } else { (0, 0, 255) }, 6) { right += 1 } }
+        assert right == 640
+    }
+}
+
+@target(os: "macos")
+test "every frame is reported once, and the picture is drawn from the decoder's memory" {
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        let frames = clip("plain")?
+        let screen = Screen.open(.Texture { width: 640, height: 360 })?
+        defer Screen.close(move screen)
+        screen.start(stream(.Hevc420, .Bt709, .Limited))?
+        let events: Vec<remote.seams.SinkEvent> = []
+        let shared: u64 = 0
+        let began = remote.seams.PacketClock.now_us()
+        for i in 0..frames.len() {
+            let n = i.to_u32() + 1
+            screen.show(frame(n, n - 1, frames[i]))?
+            if screen.shares_memory() { shared += 1 }
+            if i % 10 == 9 { for e in drain(mut screen) { events.push(e) } }
+        }
+        let ended = remote.seams.PacketClock.now_us()
+        assert shared == 30
+        let told: Vec<u32> = []
+        for e in events {
+            match e {
+                .Shown { frame, decoded_us, shown_us } => {
+                    assert decoded_us >= began && shown_us >= decoded_us && shown_us <= ended
+                    told.push(frame)
+                }
+                .Skipped { frame } => told.push(frame)
+                _ => assert false
+            }
+        }
+        told.sort()
+        assert told.len() == 30 && told[0] == 1 && told[29] == 30
+        assert events[events.len() - 1] is .Shown { frame: 30, .. }
+    }
+}
+
+@target(os: "macos")
+test "late frames are skipped, and frames that can't be decoded are broken" {
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        let frames = clip("plain")?
+        let screen = Screen.open(.Texture { width: 64, height: 36 })?
+        defer Screen.close(move screen)
+        assert (try screen.show(frame(1, 0, frames[0]))) == .Err(.NoDecoder)
+        screen.start(stream(.Hevc420, .Bt709, .Limited))?
+        screen.show(frame(5, 0, frames[0]))?
+        assert drain(mut screen)[0] is .Shown { frame: 5, .. }
+        screen.show(frame(4, 0, frames[0]))?
+        assert drain(mut screen) == [.Skipped { frame: 4 }]
+        screen.show(frame(7, 6, frames[2]))?
+        assert drain(mut screen) == [.Broken { frame: 7 }]
+        screen.show(frame(8, 5, frames[1]))?
+        assert drain(mut screen)[0] is .Shown { frame: 8, .. }
+    }
+}
+
+/// A pointer image of 4 by 4 pixels in one colour, with its hot spot in the middle.
+priv fn dot(shape: u32, blend: remote.wire.Blend, color: [u8; 4]) -> remote.wire.PointerImage {
+    let data: Vec<u8> = []
+    for _ in 0..16u64 { for c in color { data.push(c) } }
+    remote.wire.PointerImage { shape, blend, width: 4, height: 4, hot_x: 2, hot_y: 2, data }
+}
+
+@target(os: "macos")
+test "the pointer is mixed or inverted at its place, and a move needs no new frame" {
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        let frames = clip("stripes601")?
+        let screen = Screen.open(.Texture { width: 640, height: 360 })?
+        defer Screen.close(move screen)
+        screen.start(stream(.Hevc420, .Bt601, .Full))?
+        screen.learn(dot(1, .Alpha, [255, 255, 255, 128]))
+        screen.learn(dot(2, .Invert, [255, 255, 255, 255]))
+        screen.learn(dot(3, .Invert, [10, 20, 30, 0]))
+        let short = dot(4, .Alpha, [1, 1, 1, 1])
+        short.data.truncate(63)
+        screen.learn(short)
+        screen.point(remote.wire.PointerPlace { shape: 1, x: 321, y: 30 })
+        screen.show(frame(1, 0, frames[0]))?
+        let p = screen.pixels()
+        // Half white over dark red, on exactly 4 by 4 pixels.
+        for (x, y) in [(319u64, 28u64), (322, 31)] { assert near(rgb(p, 640, x, y), (191, 128, 128), 3) }
+        for (x, y) in [(318u64, 28u64), (323, 31), (319, 27), (322, 32)] { assert near(rgb(p, 640, x, y), (128, 0, 0), 3) }
+        let _ = drain(mut screen)
+        screen.point(remote.wire.PointerPlace { shape: 2, x: 0, y: 30 })
+        assert drain(mut screen) == []
+        assert near(rgb(screen.pixels(), 640, 1, 30), (255, 255, 255), 3)
+        assert near(rgb(screen.pixels(), 640, 321, 30), (128, 0, 0), 3)
+        screen.point(remote.wire.PointerPlace { shape: 2, x: 321, y: 30 })
+        let _ = drain(mut screen)
+        assert near(rgb(screen.pixels(), 640, 321, 30), (127, 255, 255), 3)
+        screen.point(remote.wire.PointerPlace { shape: 3, x: 639, y: 359 })
+        let _ = drain(mut screen)
+        assert rgb(screen.pixels(), 640, 639, 359) == (30, 20, 10)
+        // Hidden, unknown, and a broken image that wasn't kept.
+        for shape in [0u32, 9, 4] {
+            screen.point(remote.wire.PointerPlace { shape, x: 321, y: 30 })
+            let _ = drain(mut screen)
+            assert near(rgb(screen.pixels(), 640, 321, 30), (128, 0, 0), 3)
+        }
+    }
+}
+
+@target(os: "macos")
+test "the picture keeps its shape, with black beside it" {
+    assert fit(remote.picture.Size { width: 3840, height: 2160 }, 3456.0, 2234.0) == Area { x: 0.0, y: 145.0, width: 3456.0, height: 1944.0 }
+    assert fit(remote.picture.Size { width: 640, height: 360 }, 640.0, 360.0) == Area { x: 0.0, y: 0.0, width: 640.0, height: 360.0 }
+    assert fit(remote.picture.Size { width: 100, height: 200 }, 400.0, 200.0) == Area { x: 150.0, y: 0.0, width: 100.0, height: 200.0 }
+    assert fit(remote.picture.Size { width: 8192, height: 1 }, 100.0, 100.0).height == 1.0
+    assert fit(remote.picture.Size { width: 0, height: 0 }, 100.0, 100.0).width == 0.0
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        let frames = clip("stripes709")?
+        let screen = Screen.open(.Texture { width: 320, height: 300 })?
+        defer Screen.close(move screen)
+        screen.start(stream(.Hevc420, .Bt709, .Limited))?
+        screen.show(frame(1, 0, frames[0]))?
+        let p = screen.pixels()
+        for y in [0u64, 59, 240, 299] { assert rgb(p, 320, 160, y) == (0, 0, 0) }
+        assert near(rgb(p, 320, 160, 62), (128, 0, 0), 4)
+        assert near(rgb(p, 320, 160, 237), (128, 128, 0), 4)
+    }
+}
+
+@target(os: "macos")
+test "a layer that nobody sees never makes the caller wait, and every frame is still reported" {
+    provide { std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock } {
+        let frames = clip("plain")?
+        let layer = Metal.make(Metal.layer_class())
+        let board = Board.make()
+        let screen = Screen.open(.Layer { layer: layer.raw, board })?
+        defer Screen.close(move screen)
+        screen.start(stream(.Hevc420, .Bt709, .Limited))?
+        assert Board.look(board).picture() == remote.picture.Size { width: 640, height: 360 }
+        // The window is hidden, so nothing is drawn.
+        screen.show(frame(1, 0, frames[0]))?
+        assert screen.poll() == .Some(.Skipped { frame: 1 })
+        Board.change(board) { mut b => b.visible = 1; b.pixels_wide = 640; b.pixels_high = 360 }
+        assert screen.poll() is .None
+        let told: Vec<u32> = []
+        for i in 1..30u64 {
+            let n = i.to_u32() + 1
+            screen.show(frame(n, n - 1, frames[i]))?
+        }
+        let until = remote.seams.PacketClock.now_us() + 5_000_000
+        while told.len() < 29 && remote.seams.PacketClock.now_us() < until {
+            if screen.poll() is .Some(e) {
+                match e { .Shown { frame, .. } | .Skipped { frame } => told.push(frame), _ => assert false }
+            }
+        }
+        told.sort()
+        assert told.len() == 29 && told[0] == 2 && told[28] == 30
+        screen.tell(.Locked)
+        assert Board.look(board).status == 1
+        Board.change(board) { mut b => b.closed = 1 }
+        assert screen.poll() == .Some(.Closed)
+        assert screen.poll() is .None
+    }
+}
+
+/// The parts of one frame that have arrived.
+priv struct Pile { from: remote.wire.Frame, have: Vec<bool>, missing: u64 }
+
+@target(os: "macos")
+test "a stream in real packets over a lossy link shows every frame that can be shown" (seed: u64) {
+    provide {
+        std.sys.Host, std.Unsafe, Metal, remote.mac.decode.Media, remote.mac.decode.HostTime, remote.mac.decode.MacClock
+        MetalSink(.Texture { width: 640, height: 360 })
+    } {
+        // In this clip only frames 1, 2, 4, 6 and so on are built on. Those come over a good link, as after a resend, and
+        // the others over one that loses, delays and doubles packets.
+        let frames = clip("spare")?
+        let good = remote.sim.Link.new(remote.sim.LinkShape { jitter_us: 3000, twice_permille: 50 }, seed)
+        let bad = remote.sim.Link.new(remote.sim.LinkShape { jitter_us: 40_000, loss_permille: 400, twice_permille: 50 }, seed)
+        remote.seams.ViewerSink.open(stream(.Hevc420, .Bt709, .Limited))?
+        let piles: std.Map<u32, Pile> = std.Map.new()
+        let handed: Vec<u32> = []
+        let shown: Vec<u32> = []
+        let skipped: Vec<u32> = []
+        let number: u64 = 0
+        for step in 0..60u64 {
+            let now = step * 16_667
+            if step < frames.len() {
+                let n = step.to_u32() + 1
+                let base: u32 = if n == 1 { 0 } else if n == 2 { 1 } else if n % 2 == 0 { n - 2 } else { n - 1 }
+                let f = frame(n, base, frames[step])
+                for i in 0..remote.wire.frame_parts(f.data.len()) {
+                    number += 1
+                    let packet: Vec<u8> = []
+                    remote.wire.write(mut packet, .Host, remote.wire.Packet { session: 1, number, message: .Video(f.part(i)?) })?
+                    if n == 1 || n % 2 == 0 { good.send(now, packet) } else { bad.send(now, packet) }
+                }
+            }
+            for l in 0..2u64 {
+                while (if l == 0 { good.receive(now + 16_000) } else { bad.receive(now + 16_000) }) is .Some(packet) {
+                    let .Video(v) = remote.wire.parse(packet, .Host)?.message else { continue }
+                    let count = remote.wire.frame_parts(v.frame_len.to_u64())
+                    if !piles.contains(v.frame) {
+                        let empty = Vec.filled<u8>(v.frame_len.to_u64(), 0)
+                        let from = remote.wire.Frame { config: v.config, frame: v.frame, base: v.base, shown_us: v.shown_us, encoded_us: v.encoded_us, data: empty }
+                        piles.insert(v.frame, Pile { from, have: Vec.filled<bool>(count, false), missing: count })
+                    }
+                    let .Some(pile) = piles.remove(v.frame) else { continue }
+                    let i = v.index.to_u64()
+                    if !pile.have[i] {
+                        pile.have[i] = true
+                        pile.missing -= 1
+                        for k in 0..v.data.len() { pile.from.data[i * remote.wire.PART_LEN + k] = v.data[k] }
+                        // Whole: on to the sink, however late it is.
+                        if pile.missing == 0 {
+                            handed.push(v.frame)
+                            remote.seams.ViewerSink.show(pile.from.clone())?
+                        }
+                    }
+                    piles.insert(v.frame, move pile)
+                }
+            }
+            // Each frame's fate becomes known once the card has finished.
+            let until = remote.seams.PacketClock.now_us() + 5_000_000
+            while shown.len() + skipped.len() < handed.len() && remote.seams.PacketClock.now_us() < until {
+                match remote.seams.ViewerSink.poll() {
+                    .Some(.Shown { frame, .. }) => shown.push(frame)
+                    .Some(.Skipped { frame }) => skipped.push(frame)
+                    .Some(_) => assert false
+                    .None => ()
+                }
+            }
+        }
+        assert shown.len() + skipped.len() == handed.len()
+        // Always forward in time, up to the last frame, and the link really lost some and delayed others.
+        for i in 1..shown.len() { assert shown[i] > shown[i - 1] }
+        assert shown[shown.len() - 1] >= 30
+        assert handed.len() >= 16 && handed.len() < frames.len()
+        assert skipped.len() > 0
+    }
+}
+
+priv extern service Lookup {
+    fn class_named(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
+    fn selector(name: std.ffi.CStr) -> Obj = "sel_registerName"
+    fn method(c: Obj, s: Obj) -> Option<Obj> = "class_getInstanceMethod"
+    fn arguments(m: Obj) -> u32 = "method_getNumberOfArguments"
+}
+
+@target(os: "macos")
+test "AppKit has every method that only a visible window uses" {
+    provide { Lookup } {
+        // With the arguments that every method has, `self` and the selector.
+        for (class, name, count) in [
+            (c"NSApplication", c"finishLaunching", 2u32), (c"NSApplication", c"activate", 2), (c"NSApplication", c"sendEvent:", 3)
+            (c"NSApplication", c"isHidden", 2), (c"NSApplication", c"isActive", 2), (c"NSWindow", c"center", 2)
+            (c"NSWindow", c"makeKeyAndOrderFront:", 3), (c"NSWindow", c"close", 2), (c"NSWindow", c"toggleFullScreen:", 3)
+            (c"NSWindow", c"isMiniaturized", 2), (c"NSWindow", c"isKeyWindow", 2), (c"NSWindow", c"styleMask", 2)
+            (c"NSEvent", c"locationInWindow", 2), (c"NSEvent", c"windowNumber", 2), (c"NSTextField", c"setStringValue:", 3)
+        ] {
+            let .Some(k) = Lookup.class_named(class) else { assert false; continue }
+            let .Some(m) = Lookup.method(k, Lookup.selector(name)) else { assert false; continue }
+            assert Lookup.arguments(m) == count
+        }
+    }
+}
+
+@target(os: "macos")
+test "a place in the window becomes a part of the picture" {
+    // A window of 1000 by 600 points with two pixels each, and a picture of 16 to 9 in it.
+    let area = fit(remote.picture.Size { width: 3840, height: 2160 }, 2000.0, 1200.0)
+    assert area == Area { x: 0.0, y: 37.0, width: 2000.0, height: 1125.0 }
+    let .Some(corner) = place_in(Point { x: 0.0, y: 581.5 }, 600.0, 2.0, area) else { assert false; return () }
+    assert corner == Point { x: 0.0, y: 0.0 }
+    let .Some(middle) = place_in(Point { x: 500.0, y: 300.25 }, 600.0, 2.0, area) else { assert false; return () }
+    assert middle == Point { x: 0.5, y: 0.5 }
+    let .Some(above) = place_in(Point { x: 500.0, y: 599.0 }, 600.0, 2.0, area) else { assert false; return () }
+    assert above.y < 0.0
+}

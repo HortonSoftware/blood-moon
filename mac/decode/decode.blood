@@ -1,3 +1,237 @@
-/// Mac: frames into pictures with VideoToolbox.
-/// Nothing is here yet.
+/// Mac: frames into pictures with VideoToolbox, in hardware or not at all. A picture stays in the memory that the decoder
+/// wrote it to; only the compressed bytes are copied, once.
 namespace remote.mac.decode
+
+/// Why a frame gave no picture. After `Refused` only a complete picture helps: VideoToolbox then refuses every frame that
+/// builds on another, even on one it had decoded well. After the others it goes on as before.
+@derive(Copy, Eq, Show)
+pub enum NoPicture {
+    /// A newer frame was decoded already.
+    Late,
+    /// It belongs to another stream than the one that is open.
+    OtherStream,
+    /// The frame that it builds on gave no picture here, or is too long ago.
+    BaseMissing,
+    /// A complete picture without its parameter sets, or bytes that aren't one picture.
+    Malformed,
+    /// VideoToolbox refused it, with its own number.
+    Refused { code: i64 },
+}
+
+/// How many decoded frames it remembers as possible bases. HEVC allows 16 pictures at most to be kept.
+priv const REMEMBERED: u64 = 16
+
+/// One stream's decoder. All calls come from one thread; `close` ends it.
+pub linear struct Decoder {
+    priv stream: remote.wire.StreamConfig,
+    /// The session and the description of its stream, or 0 before the first complete picture.
+    priv session: u64,
+    priv format: u64,
+    priv landing: std.ffi.MutPtr<Landing>,
+    /// The parameter sets behind `format`, one after the other.
+    priv sets: Vec<u8>,
+    /// The newest frames that gave a picture, oldest first.
+    priv good: Vec<u32>,
+    priv newest: u32,
+}
+
+/// Whether this Mac decodes `codec` in hardware. For 4:4:4 this answers for HEVC in general, because Apple has no
+/// question for it alone.
+pub fn can_decode(codec: remote.wire.Codec) -> bool needs { Media } {
+    let code: u32 = match codec { .H264 => 0x61766331, .Hevc420 | .Hevc444 => 0x68766331 } // 'avc1', 'hvc1'
+    Media.hardware_decodes(code) != 0
+}
+
+/// A decoder for `stream`. VideoToolbox itself starts at the first complete picture, which brings the parameter sets.
+pub fn Decoder.open(stream: remote.wire.StreamConfig) -> Decoder needs { Media } fails { remote.seams.SinkError } {
+    if !can_decode(stream.codec) { fail .NoDecoder }
+    Decoder { stream, session: 0, format: 0, landing: Media.new_landing(1, 16), sets: [], good: [], newest: 0 }
+}
+
+/// Ends the decoder. Pictures that it gave stay valid.
+pub fn Decoder.close(move d: Decoder) needs { Media } {
+    let Decoder { session, format, landing, .. } = move d
+    end_session(session, format)
+    Media.free(landing)
+}
+
+priv fn end_session(session: u64, format: u64) needs { Media } {
+    if session != 0 {
+        Media.invalidate(Ref { raw: session })
+        Media.release(Ref { raw: session })
+    }
+    if format != 0 { Media.release(Ref { raw: format }) }
+}
+
+/// True when VideoToolbox says that its hardware does the work. False before the first picture.
+pub fn Decoder.in_hardware(d: Decoder) -> bool needs { std.Unsafe, Media } {
+    if d.session == 0 { return false }
+    let out: Option<Ref> = .None
+    if Media.get_property(Ref { raw: d.session }, Media.key_has_hardware().read(), .None, mut out) != 0 { return false }
+    let .Some(answer) = out else { return false }
+    let yes = Media.truth(answer) != 0
+    Media.release(answer)
+    yes
+}
+
+/// The newest frame that another can build on, or 0 when it needs a complete picture: what `Refresh.last_good` wants.
+pub fn Decoder.last_good(d: Decoder) -> u32 { if d.good.is_empty() { 0 } else { d.good[d.good.len() - 1] } }
+
+/// Decodes one frame and waits for the picture. A frame whose base is missing isn't tried, because VideoToolbox would
+/// refuse everything after it as well.
+pub fn Decoder.decode(mut d: Decoder, frame: remote.wire.Frame) -> remote.picture.Picture
+    needs { std.Unsafe, Media, remote.seams.PacketClock } fails { NoPicture } {
+    if frame.config != d.stream.config { fail .OtherStream }
+    if frame.frame <= d.newest { fail .Late }
+    if frame.base != 0 && !d.good.contains(frame.base) { fail .BaseMissing }
+    let h264 = d.stream.codec == .H264
+    let units = frame_units(frame.data, h264) catch { _ => fail .Malformed }
+    if frame.base == 0 {
+        if units.sets.is_empty() { fail .Malformed }
+        d.prepare(frame.data, units.sets, h264)?
+    }
+    if d.session == 0 { fail .BaseMissing }
+    if frame.base == 0 { d.good.clear() }
+    let buffer = d.submit(frame.data, units.slices)?
+    let about = d.about(buffer) catch { e => { Media.release(Ref { raw: buffer }); fail e } }
+    let stamps = remote.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: remote.seams.PacketClock.now_us() }
+    let picture = remote.picture.Picture.new(.CoreVideo { buffer }, about, stamps) catch {
+        _ => { Media.release(Ref { raw: buffer }); fail .Malformed }
+    }
+    d.newest = frame.frame
+    if d.good.len() == REMEMBERED { let _ = d.good.remove(0) ?? 0 }
+    d.good.push(frame.frame)
+    picture
+}
+
+/// Makes the session fit the parameter sets of a complete picture. The same sets again cost nothing.
+priv fn Decoder.prepare(mut d: Decoder, b: [u8], sets: Vec<Nal>, h264: bool) needs { std.Unsafe, Media } fails { NoPicture } {
+    let bytes: Vec<u8> = []
+    for u in sets { bytes.push_bytes(b[u.at..u.at + u.len]) }
+    if d.session != 0 && bytes == d.sets { return () }
+    let memory = Media.malloc(bytes.len())
+    let _ = Media.copy_in(memory, bytes)
+    let places: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let at: u64 = 0
+    for u in sets {
+        places.push(memory.add(at).raw())
+        sizes.push(u.len)
+        at += u.len
+    }
+    let out: Option<Ref> = .None
+    let code = if h264 { Media.h264_format(.None, sets.len(), places, sizes, 4, mut out) }
+        else { Media.hevc_format(.None, sets.len(), places, sizes, 4, .None, mut out) }
+    Media.free(std.ffi.MutPtr.from_raw<Landing>(memory.raw()))
+    if code != 0 { fail .Refused { code: code.to_i64() } }
+    let .Some(format) = out else { fail .Refused { code: 0 } }
+    if d.session != 0 && Media.accepts(Ref { raw: d.session }, format) != 0 {
+        Media.release(Ref { raw: d.format })
+    } else {
+        d.drop_session()
+        d.session = new_session(format, d.landing, d.stream.codec) catch { e => { Media.release(format); fail e } }
+    }
+    d.format = format.raw
+    d.sets = move bytes
+}
+
+/// Forgets the session and everything that a frame could build on.
+priv fn Decoder.drop_session(mut d: Decoder) needs { Media } {
+    end_session(d.session, d.format)
+    d.session = 0
+    d.format = 0
+    d.sets.clear()
+    d.good.clear()
+}
+
+priv const LIMITED_420: i32 = 0x34323076 // '420v'
+priv const FULL_420: i32 = 0x34323066    // '420f'
+priv const LIMITED_444: i32 = 0x34343476 // '444v'
+priv const FULL_444: i32 = 0x34343466    // '444f'
+
+/// Hardware only, and pictures that Metal can read where they are. Both ranges are allowed, so VideoToolbox gives the
+/// samples as they were sent and never converts them; `StreamConfig.color` says what they mean.
+priv fn new_session(format: Ref, landing: std.ffi.MutPtr<Landing>, codec: remote.wire.Codec) -> u64
+    needs { std.Unsafe, Media } fails { NoPicture } {
+    let yes = Media.yes().read().raw
+    let need = dictionary([Media.key_need_hardware().read().raw], [yes])
+    let empty = dictionary([], [])
+    let sharp = codec == .Hevc444
+    let limited_code = if sharp { LIMITED_444 } else { LIMITED_420 }
+    let full_code = if sharp { FULL_444 } else { FULL_420 }
+    let a = Media.number(.None, 3, mut limited_code)
+    let b = Media.number(.None, 3, mut full_code)
+    let formats = Media.array(.None, [a.raw, b.raw], 2, Media.array_values())
+    let pictures = dictionary(
+        [Media.key_metal().read().raw, Media.key_surface().read().raw, Media.key_format().read().raw],
+        [yes, empty.raw, formats.raw],
+    )
+    let out: Option<Ref> = .None
+    let code = Media.session(.None, format, .Some(need), .Some(pictures), Callback { call: Media.on_picture(), context: landing }, mut out)
+    for r in [need, empty, a, b, formats, pictures] { Media.release(r) }
+    if code != 0 { fail .Refused { code: code.to_i64() } }
+    let .Some(session) = out else { fail .Refused { code: 0 } }
+    // Only a hint, so its answer doesn't matter.
+    let _ = Media.set_property(session, Media.key_real_time().read(), Media.yes().read())
+    session.raw
+}
+
+priv fn dictionary(keys: Vec<u64>, values: Vec<u64>) -> Ref needs { Media } {
+    Media.dictionary(.None, keys, values, keys.len().to_i64(), Media.dictionary_keys(), Media.dictionary_values())
+}
+
+/// Hands the slices over, each with its length in front, and gives back the picture with one reference.
+priv fn Decoder.submit(mut d: Decoder, b: [u8], slices: Vec<Nal>) -> u64 needs { std.Unsafe, Media } fails { NoPicture } {
+    let size: u64 = 0
+    for u in slices { size += u.len + 4 }
+    let packet = Media.malloc(size)
+    let at: u64 = 0
+    for u in slices {
+        for k in 0..4u64 { packet.write_at(at + k, ((u.len >> (24 - k * 8)) & 255).to_u8()) }
+        let _ = Media.copy_in(packet.add(at + 4), b[u.at..u.at + u.len])
+        at += u.len + 4
+    }
+    let block_out: Option<Ref> = .None
+    // From here on the block owns the packet and frees it with `free`.
+    let block_code = Media.block(.None, packet, size, Media.malloc_allocator().read(), .None, 0, size, 0, mut block_out)
+    let .Some(block) = block_out else {
+        Media.free(std.ffi.MutPtr.from_raw<Landing>(packet.raw()))
+        fail .Refused { code: block_code.to_i64() }
+    }
+    let sample_out: Option<Ref> = .None
+    let sample_code = Media.sample(.None, block, Ref { raw: d.format }, 1, 0, .None, 1, [size], mut sample_out)
+    Media.release(block)
+    let .Some(sample) = sample_out else { fail .Refused { code: sample_code.to_i64() } }
+    d.landing.write(Landing { picture: 0, status: 0, calls: 0 })
+    let code = Media.decode(Ref { raw: d.session }, sample, 0, .None, .None)
+    Media.release(sample)
+    let landed = d.landing.read()
+    let bad = if code != 0 { code } else { landed.status }
+    if bad == 0 && landed.picture != 0 { return landed.picture }
+    if landed.picture != 0 { Media.release(Ref { raw: landed.picture }) }
+    d.good.clear()
+    // -12903 and -12911: the session is gone, as after sleep, or the decoder failed as a whole.
+    if bad == -12903 || bad == -12911 { d.drop_session() }
+    fail .Refused { code: bad.to_i64() }
+}
+
+/// Describes a decoded picture. What it looks like comes from `StreamConfig`, and its layout from the decoder.
+priv fn Decoder.about(d: Decoder, buffer: u64) -> remote.picture.About needs { Media } fails { NoPicture } {
+    let r = Ref { raw: buffer }
+    let format = Media.pixel_format(r).to_i32()
+    let layout: remote.picture.Layout = if format == LIMITED_420 || format == FULL_420 { .Nv12 }
+        else if format == LIMITED_444 || format == FULL_444 { .Nv24 }
+        else { fail .Refused { code: format.to_i64() } }
+    if Media.surface(r) is .None { fail .Refused { code: 0 } }
+    remote.picture.About {
+        size: d.stream.size,
+        coded: remote.picture.Size { width: Media.width(r).to_u32(), height: Media.height(r).to_u32() },
+        layout,
+        color: d.stream.color,
+    }
+}
+
+/// Gives a picture back to the decoder.
+pub fn release(move p: remote.picture.Picture) needs { Media } {
+    if p.into_handle() is .CoreVideo { buffer } { Media.release(Ref { raw: buffer }) }
+}

@@ -1,5 +1,17 @@
 /// Mac: keys, buttons and pointer from the window, as `ViewerInput`.
 Package {
     name: "remote.mac.input"
-    deps: [Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.keys" }]
+    deps: [
+        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.keys" },
+        Dep { name: "remote.mac.show", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "NSEvent", "NSString", "type", "keyCode", "modifierFlags", "buttonNumber", "scrollingDeltaX", "scrollingDeltaY",
+            "hasPreciseScrollingDeltas", "pressedMouseButtons", "stringWithUTF8String:", "eventWithCGEvent:",
+            "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+            "CGEventCreateScrollWheelEvent2", "CGEventCreateMouseEvent", "CFRelease",
+        ]
+        macos: Link { frameworks: ["AppKit", "CoreGraphics", "CoreFoundation"] }
+    }
 }

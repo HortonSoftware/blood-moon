@@ -1,0 +1,147 @@
+/// The Annex B stream of one frame, taken apart far enough for VideoToolbox. No system calls.
+namespace remote.mac.decode
+
+/// One NAL unit: where it lies in the frame, without its start code.
+@derive(Copy, Eq, Show)
+pub struct Nal {
+    pub at: u64,
+    pub len: u64,
+}
+
+/// What a NAL unit is for.
+@derive(Copy, Eq, Show)
+pub enum NalKind {
+    /// Its place in the list that VideoToolbox wants: 0 for the VPS, 1 for the SPS, 2 for the PPS.
+    ParameterSet(u8),
+    /// A slice. `first` when a picture begins with it.
+    Slice { first: bool },
+    /// Anything a decoder can do without.
+    Other,
+}
+
+/// The parts of a frame that a decoder needs.
+@derive(Eq, Show)
+pub struct Units {
+    /// In VideoToolbox's order. Empty when the frame brings none.
+    pub sets: Vec<Nal>,
+    pub slices: Vec<Nal>,
+}
+
+/// Why a frame can't be one picture.
+@derive(Copy, Eq, Show)
+pub enum BadFrame {
+    /// No start code, or a unit too short to have a header.
+    NotAnnexB,
+    /// No picture in it, more than one, or one without its beginning.
+    NotOnePicture,
+    /// Some parameter sets are there and others missing.
+    SetsMissing,
+}
+
+/// The most parameter sets one frame may bring.
+priv const MAX_SETS: u64 = 16
+
+/// All NAL units of `b`, which must begin with a start code.
+pub fn nal_units(b: [u8]) -> Vec<Nal> fails { BadFrame } {
+    let out: Vec<Nal> = []
+    let n = b.len()
+    let start: u64 = 0
+    let open = false
+    let i: u64 = 0
+    while i + 3 <= n {
+        // The third byte decides how far the next start code is away at least.
+        let c = b[i + 2]
+        if c > 1 { i += 3; continue }
+        if c == 1 && b[i] == 0 && b[i + 1] == 0 {
+            if open { out.push(unit(b, start, i)?) } else if !zeros(b, i) { fail .NotAnnexB }
+            start = i + 3
+            open = true
+            i += 3
+        } else {
+            i += 1
+        }
+    }
+    if !open { fail .NotAnnexB }
+    out.push(unit(b, start, n)?)
+    out
+}
+
+priv fn zeros(b: [u8], end: u64) -> bool {
+    for i in 0..end { if b[i] != 0 { return false } }
+    true
+}
+
+/// The unit from `start` to `end`, without the zeros that may follow it.
+priv fn unit(b: [u8], start: u64, end: u64) -> Nal fails { BadFrame } {
+    let e = end
+    while e > start && b[e - 1] == 0 { e -= 1 }
+    if e - start < 3 { fail .NotAnnexB }
+    Nal { at: start, len: e - start }
+}
+
+/// What unit `u` of `b` is.
+pub fn nal_kind(b: [u8], u: Nal, h264: bool) -> NalKind {
+    if h264 {
+        match b[u.at] & 31 {
+            7 => .ParameterSet(1)
+            8 => .ParameterSet(2)
+            1 | 5 => .Slice { first: b[u.at + 1] >= 128 }
+            _ => .Other
+        }
+    } else {
+        let kind = (b[u.at] >> 1) & 63
+        if kind < 32 { return .Slice { first: b[u.at + 2] >= 128 } }
+        if kind <= 34 { .ParameterSet(kind - 32) } else { .Other }
+    }
+}
+
+/// Sorts the units of a frame, which must hold exactly one picture.
+pub fn frame_units(b: [u8], h264: bool) -> Units fails { BadFrame } {
+    let all = nal_units(b)?
+    let slices: Vec<Nal> = []
+    let sorted: Vec<Nal> = []
+    let place: u8 = if h264 { 1 } else { 0 }
+    let missing = false
+    while place <= 2 {
+        let before = sorted.len()
+        for u in all { if nal_kind(b, u, h264) == .ParameterSet(place) { sorted.push(u) } }
+        if sorted.len() == before { missing = true }
+        place += 1
+    }
+    if sorted.len() > 0 && (missing || sorted.len() > MAX_SETS) { fail .SetsMissing }
+    for u in all {
+        if nal_kind(b, u, h264) is .Slice { first } {
+            if first != slices.is_empty() { fail .NotOnePicture }
+            slices.push(u)
+        }
+    }
+    if slices.is_empty() { fail .NotOnePicture }
+    Units { sets: sorted, slices }
+}
+
+/// Cuts a recorded clip into frames, for tests and measuring. Units that lead up to a picture go with it.
+pub fn clip_frames(b: [u8], h264: bool) -> Vec<Vec<u8>> fails { BadFrame } {
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    // Where the units in front of the next picture begin, once the current picture has a slice.
+    let lead: Option<u64> = .None
+    let has_slice = false
+    for u in nal_units(b)? {
+        // A unit's start code has three bytes, or four with a zero in front.
+        let code = if u.at >= 4 && b[u.at - 4] == 0 { u.at - 4 } else { u.at - 3 }
+        match nal_kind(b, u, h264) {
+            .Slice { first } => {
+                if first && has_slice {
+                    let cut = lead ?? code
+                    out.push(b[from..cut].to_vec())
+                    from = cut
+                }
+                has_slice = true
+                lead = .None
+            }
+            _ => if has_slice && lead is .None { lead = .Some(code) }
+        }
+    }
+    out.push(b[from..].to_vec())
+    out
+}

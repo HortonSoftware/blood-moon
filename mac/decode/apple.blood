@@ -1,0 +1,82 @@
+/// The parts of CoreMedia, CoreVideo and VideoToolbox that the decoder calls. Blood doesn't check these against Apple's
+/// headers, so every line here is used by a test.
+namespace remote.mac.decode
+
+/// Any CoreFoundation object.
+@derive(Copy) @repr(transparent)
+pub struct Ref { priv raw: u64 }
+
+@derive(Copy) @repr(C)
+pub struct MediaTime { value: i64, timescale: i32, flags: u32, epoch: i64 }
+
+/// What the decoder's callback leaves for `Decoder.decode`, which waits for it.
+@derive(Copy) @repr(C)
+pub struct Landing { picture: u64, status: i32, calls: u32 }
+
+@derive(Copy) @repr(C)
+pub struct Callback { call: std.ffi.CFn<fn(std.ffi.MutPtr<Landing>, Option<Ref>, i32, u32, Option<Ref>, move MediaTime, move MediaTime) -> ()>, context: std.ffi.MutPtr<Landing> }
+
+pub extern service Media {
+    fn malloc(n: u64) -> std.ffi.MutPtr<u8> = "malloc"
+    fn free(p: std.ffi.MutPtr<Landing>) = "free"
+    fn new_landing(count: u64, size: u64) -> std.ffi.MutPtr<Landing> = "calloc"
+    fn copy_in(to: std.ffi.MutPtr<u8>, from: [u8]) -> std.ffi.MutPtr<u8> = "memcpy"
+
+    @c_symbol("remote_mac_decoded") fn on_picture() -> std.ffi.CFn<fn(std.ffi.MutPtr<Landing>, Option<Ref>, i32, u32, Option<Ref>, move MediaTime, move MediaTime) -> ()>
+    @c_symbol("kCFAllocatorMalloc") fn malloc_allocator() -> std.ffi.Ptr<Ref>
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn dictionary_keys() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn dictionary_values() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFTypeArrayCallBacks") fn array_values() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFBooleanTrue") fn yes() -> std.ffi.Ptr<Ref>
+    @c_symbol("kCVPixelBufferMetalCompatibilityKey") fn key_metal() -> std.ffi.Ptr<Ref>
+    @c_symbol("kCVPixelBufferIOSurfacePropertiesKey") fn key_surface() -> std.ffi.Ptr<Ref>
+    @c_symbol("kCVPixelBufferPixelFormatTypeKey") fn key_format() -> std.ffi.Ptr<Ref>
+    @c_symbol("kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder") fn key_need_hardware() -> std.ffi.Ptr<Ref>
+    @c_symbol("kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder") fn key_has_hardware() -> std.ffi.Ptr<Ref>
+    @c_symbol("kVTDecompressionPropertyKey_RealTime") fn key_real_time() -> std.ffi.Ptr<Ref>
+
+    fn number(allocator: Option<Ref>, kind: i64, mut value: i32) -> Ref = "CFNumberCreate"
+    fn dictionary(allocator: Option<Ref>, @ptr keys: [u64], @ptr values: [u64], count: i64, key_calls: std.ffi.Ptr<u8>, value_calls: std.ffi.Ptr<u8>) -> Ref = "CFDictionaryCreate"
+    fn array(allocator: Option<Ref>, @ptr values: [u64], count: i64, calls: std.ffi.Ptr<u8>) -> Ref = "CFArrayCreate"
+    fn truth(b: Ref) -> u8 = "CFBooleanGetValue"
+    fn retain(o: Ref) -> Ref = "CFRetain"
+    fn release(o: Ref) = "CFRelease"
+
+    fn h264_format(allocator: Option<Ref>, count: u64, @ptr sets: [u64], @ptr sizes: [u64], length_bytes: i32, mut out: Option<Ref>) -> i32 = "CMVideoFormatDescriptionCreateFromH264ParameterSets"
+    fn hevc_format(allocator: Option<Ref>, count: u64, @ptr sets: [u64], @ptr sizes: [u64], length_bytes: i32, extra: Option<Ref>, mut out: Option<Ref>) -> i32 = "CMVideoFormatDescriptionCreateFromHEVCParameterSets"
+    fn block(allocator: Option<Ref>, memory: std.ffi.MutPtr<u8>, len: u64, memory_allocator: Ref, source: Option<Ref>, offset: u64, data_len: u64, flags: u32, mut out: Option<Ref>) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    fn sample(allocator: Option<Ref>, data: Ref, format: Ref, samples: i64, timings: i64, timing: Option<Ref>, sizes: i64, @ptr size: [u64], mut out: Option<Ref>) -> i32 = "CMSampleBufferCreateReady"
+
+    fn hardware_decodes(codec: u32) -> u8 = "VTIsHardwareDecodeSupported"
+    fn session(allocator: Option<Ref>, format: Ref, decoder: Option<Ref>, pictures: Option<Ref>, callback: Callback, mut out: Option<Ref>) -> i32 = "VTDecompressionSessionCreate"
+    fn accepts(session: Ref, format: Ref) -> u8 = "VTDecompressionSessionCanAcceptFormatDescription"
+    fn decode(session: Ref, sample: Ref, flags: u32, frame: Option<Ref>, info: Option<Ref>) -> i32 = "VTDecompressionSessionDecodeFrame"
+    fn get_property(session: Ref, key: Ref, allocator: Option<Ref>, mut out: Option<Ref>) -> i32 = "VTSessionCopyProperty"
+    fn set_property(session: Ref, key: Ref, value: Ref) -> i32 = "VTSessionSetProperty"
+    fn invalidate(session: Ref) = "VTDecompressionSessionInvalidate"
+
+    fn pixel_format(picture: Ref) -> u32 = "CVPixelBufferGetPixelFormatType"
+    fn width(picture: Ref) -> u64 = "CVPixelBufferGetWidth"
+    fn height(picture: Ref) -> u64 = "CVPixelBufferGetHeight"
+    fn surface(picture: Ref) -> Option<Ref> = "CVPixelBufferGetIOSurface"
+}
+
+/// VideoToolbox calls this on a thread of its own, before `VTDecompressionSessionDecodeFrame` returns. The picture is only
+/// lent, so it is retained. That copies no pixels.
+@c_fn("remote_mac_decoded")
+pub fn on_picture(context: std.ffi.MutPtr<Landing>, _frame: Option<Ref>, status: i32, _info: u32, picture: Option<Ref>, move _at: MediaTime, move _length: MediaTime) {
+    provide { std.Unsafe, Media } {
+        let calls = context.read().calls
+        let kept: u64 = match picture { .Some(p) => Media.retain(p).raw, .None => 0 }
+        context.write(Landing { picture: kept, status, calls: if calls == std.u32.MAX { calls } else { calls + 1 } })
+    }
+}
+
+pub shareable extern service HostTime {
+    fn nanoseconds(clock: u32) -> u64 = "clock_gettime_nsec_np"
+}
+
+/// Time on this Mac. It goes on while the Mac sleeps, so a session notices that it was away.
+pub layer MacClock: remote.seams.PacketClock needs { HostTime } {
+    fn now_us() -> u64 { HostTime.nanoseconds(4) / 1000 } // CLOCK_MONOTONIC_RAW
+}

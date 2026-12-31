@@ -1,0 +1,493 @@
+/// Mac: the picture on the screen, as `ViewerSink`. A decoded picture is drawn from the memory that the decoder wrote it
+/// to. There is never a queue: when the screen is behind, the newest picture waits and older ones are skipped.
+namespace remote.mac.show
+
+/// Where the pictures go.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// The `CAMetalLayer` of a window, and the window's `Board`.
+    Layer { layer: u64, board: u64 },
+    /// A texture of this size, for tests and measuring.
+    Texture { width: u32, height: u32 },
+}
+
+/// The most pictures under way to the screen. A layer has one more, so asking it for the next never waits.
+priv const MAX_UNDER_WAY: u64 = 2
+/// After this long without a word from the system, a picture counts as never shown.
+priv const LOST_AFTER_US: u64 = 250_000
+/// The most pointer images kept. A host has a few dozen.
+priv const MAX_SHAPES: u64 = 512
+
+/// The newest decoded picture. It stays, so that a new pointer or window size can be drawn without a new frame.
+@derive(Copy)
+priv struct Held { buffer: u64, about: remote.picture.About, stamps: remote.picture.Stamps, told: bool }
+
+/// A drawing that the card may still be working on, with what it reads from.
+@derive(Copy)
+priv struct Busy { commands: u64, buffer: u64, light: u64, color: u64 }
+
+/// A picture that is under way to the screen, with a reference to its commands. `drawable` is 0 for a texture target, where `commands` tells.
+@derive(Copy)
+priv struct UnderWay { drawable: u64, commands: u64, frame: u32, decoded_us: u64, since_us: u64 }
+
+@derive(Copy)
+priv struct Shape { number: u32, texture: u64, width: u32, height: u32, hot_x: u32, hot_y: u32, blend: remote.wire.Blend }
+
+@derive(Copy)
+priv struct Pipelines { picture: u64, alpha: u64, invert: u64 }
+
+/// Everything behind the sink. All calls come from one thread.
+pub linear struct Screen {
+    priv target: Target,
+    priv device: u64,
+    priv queue: u64,
+    priv cache: u64,
+    priv pipelines: Pipelines,
+    priv block: std.ffi.MutPtr<ShownBlock>,
+    /// The texture target, or 0.
+    priv texture: u64,
+    priv decoder: Option<remote.mac.decode.Decoder>,
+    priv held: Option<Held>,
+    priv busy: Vec<Busy>,
+    priv under_way: Vec<UnderWay>,
+    priv shapes: Vec<Shape>,
+    priv pointer: remote.wire.PointerPlace,
+    priv events: std.VecDeque<remote.seams.SinkEvent>,
+    /// Something changed since the last drawing.
+    priv dirty: bool,
+    priv room: (u32, u32),
+    priv closed: bool,
+    priv drawings: u64,
+}
+
+priv const BGRA: u64 = 80 // MTLPixelFormatBGRA8Unorm
+priv const ONE_CHANNEL: u64 = 10 // MTLPixelFormatR8Unorm
+priv const TWO_CHANNELS: u64 = 30 // MTLPixelFormatRG8Unorm
+
+priv fn text(s: str) -> Obj needs { Metal } fails { remote.seams.SinkError } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(s) catch { _ => fail .System { code: 1 } }
+        Metal.string(Metal.string_class(), c)
+    }
+}
+
+priv fn need(o: Option<Obj>, code: i64) -> Obj fails { remote.seams.SinkError } {
+    match o { .Some(v) => v, .None => fail .System { code } }
+}
+
+/// Prepares the card, before any stream is known. The numbers in its errors say which step failed.
+pub fn Screen.open(target: Target) -> Screen needs { std.Unsafe, Metal } fails { remote.seams.SinkError } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let device = need(Metal.device(), 2)?
+    let error: Option<Obj> = .None
+    let library = need(Metal.library(device, text(SHADERS)?, .None, mut error), 3)?
+    let pipelines = Pipelines {
+        picture: pipeline(device, library, "picture")?,
+        alpha: pipeline(device, library, "pointer_alpha")?,
+        invert: pipeline(device, library, "pointer_invert")?,
+    }
+    let cache: Option<Obj> = .None
+    let code = Metal.new_cache(.None, .None, device, .None, mut cache)
+    if code != 0 { fail .System { code: code.to_i64() } }
+    let texture: u64 = match target {
+        .Texture { width, height } => new_texture(device, width.to_u64(), height.to_u64(), true)?
+        .Layer { layer, .. } => {
+            let l = Obj { raw: layer }
+            Metal.set_device(l, device)
+            Metal.set_format(l, BGRA)
+            Metal.set_drawables(l, MAX_UNDER_WAY + 1)
+            Metal.set_sync(l, false)
+            0
+        }
+    }
+    let reports = Metal.new_memory(MAX_REPORTS.to_u64(), 16)
+    let about = Metal.new_memory(2, 8)
+    std.ffi.MutPtr.from_raw<u64>(about).write_at(1, 48)
+    let block = std.ffi.MutPtr.from_raw<ShownBlock>(Metal.new_memory(1, 48))
+    block.write(ShownBlock {
+        isa: Metal.global_block().raw(), flags: 1 << 28, reserved: 0, call: Metal.on_shown(), about, lock: 0, count: 0,
+        reports: std.ffi.MutPtr.from_raw<ShownReport>(reports),
+    })
+    Screen {
+        target, device: device.raw, queue: Metal.queue(device).raw, cache: need(cache, 4)?.raw, pipelines, block, texture,
+        decoder: .None, held: .None, busy: [], under_way: [], shapes: [],
+        pointer: remote.wire.PointerPlace { shape: 0, x: 0, y: 0 }, events: std.VecDeque.new(),
+        dirty: false, room: (0, 0), closed: false, drawings: 0,
+    }
+}
+
+priv fn pipeline(device: Obj, library: Obj, name: str) -> u64 needs { Metal } fails { remote.seams.SinkError } {
+    let p = Metal.make(Metal.pipeline_class())
+    defer Metal.release(p)
+    let corner = Metal.function(library, text("corner")?)
+    let shade = Metal.function(library, text(name)?)
+    Metal.set_vertex(p, corner)
+    Metal.set_fragment(p, shade)
+    Metal.release(corner)
+    Metal.release(shade)
+    Metal.set_format(Metal.at(Metal.colors(p), 0), BGRA)
+    let error: Option<Obj> = .None
+    need(Metal.pipeline(device, p, mut error), 5)?.raw
+}
+
+/// A BGRA texture that the processor can reach, to draw into or only to read from.
+priv fn new_texture(device: Obj, width: u64, height: u64, drawn: bool) -> u64 needs { Metal } fails { remote.seams.SinkError } {
+    let about = Metal.texture_about(Metal.texture_class(), BGRA, width, height, false)
+    Metal.set_usage(about, if drawn { 5 } else { 1 })
+    Metal.set_storage(about, 0)
+    need(Metal.new_texture(device, about), 6)?.raw
+}
+
+/// Ends the screen, after the card has finished.
+pub fn Screen.close(move s: Screen) needs { std.Unsafe, Metal, remote.mac.decode.Media } {
+    s.settle()
+    let Screen { device, queue, cache, pipelines, block, texture, decoder, held, busy, under_way, shapes, .. } = move s
+    for b in busy { let_go(b) }
+    for u in under_way { Metal.release(Obj { raw: u.commands }) }
+    if move decoder is .Some(d) { remote.mac.decode.Decoder.close(move d) }
+    if held is .Some(h) { Metal.release(Obj { raw: h.buffer }) }
+    for shape in shapes { Metal.release(Obj { raw: shape.texture }) }
+    for o in [pipelines.picture, pipelines.alpha, pipelines.invert, texture, cache, queue, device] {
+        if o != 0 { Metal.release(Obj { raw: o }) }
+    }
+    // While a drawable is under way the system may still call the block, and then its 320 bytes stay.
+    if under_way.is_empty() || texture != 0 {
+        let b = block.read()
+        Metal.free(b.reports.raw())
+        Metal.free(b.about)
+        Metal.free(block.raw())
+    }
+}
+
+priv fn let_go(b: Busy) needs { Metal } {
+    for o in [b.commands, b.light, b.color, b.buffer] { Metal.release(Obj { raw: o }) }
+}
+
+/// Opens a decoder for a new stream. The old picture stays until the first new one.
+pub fn Screen.start(mut s: Screen, stream: remote.wire.StreamConfig) needs { std.Unsafe, Metal, remote.mac.decode.Media } fails { remote.seams.SinkError } {
+    let next = remote.mac.decode.Decoder.open(stream)?
+    s.set_decoder(move next)
+    if s.target is .Layer { layer, board } {
+        let space = Metal.color_space(if stream.color.transfer == .Srgb { Metal.srgb().read() } else { Metal.bt709().read() })
+        Metal.set_color_space(Obj { raw: layer }, space)
+        Metal.release(space)
+        Board.change(board) { mut b =>
+            b.picture_wide = stream.size.width
+            b.picture_high = stream.size.height
+        }
+    }
+}
+
+/// Puts a decoder in its place, and ends the one that was there.
+priv fn Screen.set_decoder(mut s: Screen, move next: remote.mac.decode.Decoder) needs { remote.mac.decode.Media } {
+    let old = std.mem.replace(mut s.decoder, move .Some(move next))
+    if move old is .Some(d) { remote.mac.decode.Decoder.close(move d) }
+}
+
+/// Decodes a frame, which takes a few milliseconds, and draws it unless the screen is behind.
+pub fn Screen.show(mut s: Screen, frame: remote.wire.Frame)
+    needs { std.Unsafe, Metal, remote.mac.decode.Media, remote.seams.PacketClock } fails { remote.seams.SinkError } {
+    let number = frame.frame
+    let decoder = std.mem.replace(mut s.decoder, .None)
+    let .Some(d) = move decoder else { fail .NoDecoder }
+    let decoded: Result<Held, remote.mac.decode.NoPicture> = try { hold(d.decode(frame)?) } catch { e => .Err(e) }
+    s.set_decoder(move d)
+    match decoded {
+        .Ok(h) => {
+            if s.held is .Some(old) {
+                if !old.told { s.events.push_back(.Skipped { frame: old.stamps.frame }) }
+                Metal.release(Obj { raw: old.buffer })
+            }
+            s.held = .Some(h)
+            s.dirty = true
+            s.draw()?
+        }
+        .Err(.Late) => s.events.push_back(.Skipped { frame: number })
+        .Err(_) => s.events.push_back(.Broken { frame: number })
+    }
+}
+
+/// Takes the picture out of its `Picture`, with its reference.
+priv fn hold(move p: remote.picture.Picture) -> Result<Held, remote.mac.decode.NoPicture> {
+    let about = p.about()
+    let stamps = p.stamps()
+    match p.into_handle() {
+        .CoreVideo { buffer } => .Ok(Held { buffer, about, stamps, told: false })
+        _ => .Err(.Malformed)
+    }
+}
+
+pub fn Screen.point(mut s: Screen, place: remote.wire.PointerPlace) {
+    if s.pointer != place { s.dirty = true }
+    s.pointer = place
+}
+
+/// Keeps a pointer image. One whose data doesn't fit its size is ignored, and so is one that the card has no room for:
+/// then that pointer isn't drawn.
+pub fn Screen.learn(mut s: Screen, image: remote.wire.PointerImage) needs { Metal } {
+    let good = image.width >= 1 && image.height >= 1 && image.width <= remote.wire.MAX_POINTER_SIDE && image.height <= remote.wire.MAX_POINTER_SIDE
+    if !good || image.data.len() != remote.wire.shape_len(image.width, image.height) { return () }
+    for old in s.shapes { if old.number == image.shape { return () } }
+    let data = image.data.clone()
+    if image.blend == .Alpha {
+        // The card mixes edges correctly only when the colours are multiplied by their alpha first.
+        let i: u64 = 0
+        while i < data.len() {
+            let a = data[i + 3].to_u32()
+            for k in 0..3u64 { data[i + k] = ((data[i + k].to_u32() * a + 127) / 255).to_u8() }
+            i += 4
+        }
+    }
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let w = image.width.to_u64()
+    let h = image.height.to_u64()
+    let texture = new_texture(Obj { raw: s.device }, w, h, false) catch {
+        remote.seams.SinkError.NoDecoder | remote.seams.SinkError.System { .. } => return ()
+    }
+    Metal.fill(Obj { raw: texture }, Region { x: 0, y: 0, z: 0, width: w, height: h, depth: 1 }, 0, data, w * 4)
+    if s.shapes.len() == MAX_SHAPES { s.forget_shape() }
+    s.shapes.push(Shape {
+        number: image.shape, texture, width: image.width.to_u32(), height: image.height.to_u32(),
+        hot_x: image.hot_x.to_u32(), hot_y: image.hot_y.to_u32(), blend: image.blend,
+    })
+    if s.pointer.shape == image.shape { s.dirty = true }
+}
+
+/// Forgets the oldest pointer image. The card keeps the texture as long as a drawing needs it.
+priv fn Screen.forget_shape(mut s: Screen) needs { Metal } {
+    let old = s.shapes.remove(0) catch { std.NotFound { .. } => return () }
+    Metal.release(Obj { raw: old.texture })
+}
+
+pub fn Screen.tell(mut s: Screen, now: remote.wire.HostStatus) needs { std.Unsafe, Metal } {
+    let number: u32 = match now { .Showing => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3 }
+    if s.target is .Layer { board, .. } { Board.change(board) { mut b => b.status = number } }
+}
+
+/// Draws what is still waiting, and gives the oldest event.
+pub fn Screen.poll(mut s: Screen) -> Option<remote.seams.SinkEvent> needs { std.Unsafe, Metal, remote.seams.PacketClock } {
+    s.reap()
+    // An error here would come again with the next frame, where it can be told.
+    s.draw() catch { remote.seams.SinkError.NoDecoder | remote.seams.SinkError.System { .. } => s.dirty = false }
+    s.events.pop_front()
+}
+
+/// Gives back what the card has finished with, and learns what came on the screen.
+priv fn Screen.reap(mut s: Screen) needs { std.Unsafe, Metal, remote.seams.PacketClock } {
+    let now = remote.seams.PacketClock.now_us()
+    let seconds = Metal.seconds()
+    let still: Vec<UnderWay> = []
+    let reports = s.take_reports()
+    for u in s.under_way {
+        // When it was shown: .None while unknown, 0 for never.
+        let at: Option<f64> = .None
+        if u.drawable == 0 {
+            if Metal.progress(Obj { raw: u.commands }) >= 4 { at = .Some(Metal.gpu_end(Obj { raw: u.commands })) }
+        } else {
+            for r in reports { if r.drawable == u.drawable { at = .Some(r.at) } }
+        }
+        if at is .None && now > u.since_us + LOST_AFTER_US { at = .Some(0.0) }
+        match at {
+            .None => { still.push(u); continue }
+            .Some(t) => if u.frame != 0 {
+                let ago = ((seconds - t) * 1_000_000.0).to_u64()
+                s.events.push_back(if t <= 0.0 || ago > now { .Skipped { frame: u.frame } }
+                    else { .Shown { frame: u.frame, decoded_us: u.decoded_us, shown_us: now - ago } })
+            }
+        }
+        Metal.release(Obj { raw: u.commands })
+    }
+    s.under_way = move still
+    let busy: Vec<Busy> = []
+    for b in s.busy { if Metal.progress(Obj { raw: b.commands }) >= 4 { let_go(b) } else { busy.push(b) } }
+    s.busy = move busy
+}
+
+priv fn Screen.take_reports(mut s: Screen) -> Vec<ShownReport> needs { std.Unsafe, Metal } {
+    let out: Vec<ShownReport> = []
+    let lock = s.block.raw() + 32
+    Metal.lock(lock)
+    let b = s.block.read()
+    for i in 0..b.count.to_u64() { out.push(b.reports.read_at(i)) }
+    std.ffi.MutPtr.from_raw<u32>(lock + 4).write(0)
+    Metal.unlock(lock)
+    out
+}
+
+/// Draws the newest picture with the pointer if anything changed and the screen has room.
+priv fn Screen.draw(mut s: Screen) needs { std.Unsafe, Metal, remote.seams.PacketClock } fails { remote.seams.SinkError } {
+    match s.target {
+        .Texture { width, height } => s.room = (width, height)
+        .Layer { layer, board } => {
+            let b = Board.look(board)
+            if b.closed != 0 && !s.closed {
+                s.closed = true
+                s.events.push_back(.Closed)
+            }
+            if (b.pixels_wide, b.pixels_high) != s.room && b.pixels_wide > 0 && b.pixels_high > 0 {
+                s.room = (b.pixels_wide, b.pixels_high)
+                Metal.set_drawable_size(Obj { raw: layer }, PixelSize { width: b.pixels_wide.to_f64(), height: b.pixels_high.to_f64() })
+                s.dirty = true
+            }
+            if s.closed || b.visible == 0 || s.room.0 == 0 {
+                // Nobody can see it. The newest picture is drawn once the window comes back.
+                if s.held is .Some(h) {
+                    if !h.told {
+                        s.events.push_back(.Skipped { frame: h.stamps.frame })
+                        s.held = .Some(Held { told: true, ..h })
+                        s.dirty = true
+                    }
+                }
+                return ()
+            }
+        }
+    }
+    if !s.dirty { return () }
+    let .Some(h) = s.held else { return () }
+    if s.under_way.len() >= MAX_UNDER_WAY { s.reap() }
+    if s.under_way.len() >= MAX_UNDER_WAY { return () }
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let drawable: Option<Obj> = .None
+    let into = Obj { raw: s.device }
+    match s.target {
+        .Texture { .. } => into = Obj { raw: s.texture }
+        .Layer { layer, .. } => {
+            let .Some(d) = Metal.next_drawable(Obj { raw: layer }) else { return () }
+            into = Metal.drawable_texture(d)
+            drawable = .Some(d)
+        }
+    }
+    let (light, color) = s.planes(h)?
+    let commands = Metal.commands(Obj { raw: s.queue })
+    let pass = Metal.pass(Metal.pass_class())
+    let first = Metal.at(Metal.colors(pass), 0)
+    Metal.set_target(first, into)
+    Metal.set_load(first, 2)
+    Metal.set_clear(first, ClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 })
+    Metal.set_store(first, 1)
+    let e = Metal.encoder(commands, pass)
+    s.paint(e, h, Metal.plane_texture(light), Metal.plane_texture(color))
+    Metal.end(e)
+    let frame: u32 = if h.told { 0 } else { h.stamps.frame }
+    let id: u64 = 0
+    if drawable is .Some(d) {
+        id = Metal.drawable_id(d)
+        Metal.tell_when_shown(d, s.block)
+        Metal.present(commands, d)
+    }
+    Metal.commit(commands)
+    s.busy.push(Busy { commands: Metal.retain(commands).raw, buffer: Metal.retain(Obj { raw: h.buffer }).raw, light: light.raw, color: color.raw })
+    s.under_way.push(UnderWay {
+        drawable: id, commands: Metal.retain(commands).raw, frame, decoded_us: h.stamps.ready_us, since_us: remote.seams.PacketClock.now_us(),
+    })
+    s.held = .Some(Held { told: true, ..h })
+    s.dirty = false
+    s.drawings += 1
+    if s.drawings % 256 == 0 { Metal.cache_flush(Obj { raw: s.cache }, 0) }
+}
+
+/// The two planes of a picture as textures over the same memory. The caller releases both.
+priv fn Screen.planes(s: Screen, h: Held) -> (Obj, Obj) needs { Metal } fails { remote.seams.SinkError } {
+    let w = h.about.coded.width.to_u64()
+    let t = h.about.coded.height.to_u64()
+    let quarter = h.about.layout == .Nv12
+    let light = s.plane(h.buffer, ONE_CHANNEL, w, t, 0)?
+    let color = s.plane(h.buffer, TWO_CHANNELS, if quarter { (w + 1) / 2 } else { w }, if quarter { (t + 1) / 2 } else { t }, 1) catch {
+        e => { Metal.release(light); fail e }
+    }
+    (light, color)
+}
+
+priv fn Screen.plane(s: Screen, buffer: u64, format: u64, width: u64, height: u64, plane: u64) -> Obj needs { Metal } fails { remote.seams.SinkError } {
+    let out: Option<Obj> = .None
+    let code = Metal.cache_texture(.None, Obj { raw: s.cache }, Obj { raw: buffer }, .None, format, width, height, plane, mut out)
+    if code != 0 { fail .System { code: code.to_i64() } }
+    need(out, 7)?
+}
+
+priv fn Screen.paint(s: Screen, e: Obj, h: Held, light: Obj, color: Obj) needs { Metal } {
+    let (wide, high) = s.room
+    let a = fit(h.about.size, wide.to_f64(), high.to_f64())
+    let numbers = picture_numbers(h.about)
+    Metal.use_pipeline(e, Obj { raw: s.pipelines.picture })
+    Metal.use_viewport(e, Viewport { x: a.x, y: a.y, width: a.width, height: a.height, near: 0.0, far: 1.0 })
+    Metal.use_numbers(e, numbers, numbers.len() * 4, 0)
+    Metal.use_texture(e, light, 0)
+    Metal.use_texture(e, color, 1)
+    Metal.draw(e, 3, 0, 3)
+    if s.pointer.shape == 0 { return () }
+    for shape in s.shapes {
+        if shape.number != s.pointer.shape { continue }
+        let sx = a.width / h.about.size.width.to_f64()
+        let sy = a.height / h.about.size.height.to_f64()
+        let x = a.x + (s.pointer.x.to_f64() - shape.hot_x.to_f64()) * sx
+        let y = a.y + (s.pointer.y.to_f64() - shape.hot_y.to_f64()) * sy
+        Metal.use_pipeline(e, Obj { raw: if shape.blend == .Alpha { s.pipelines.alpha } else { s.pipelines.invert } })
+        Metal.use_viewport(e, Viewport { x, y, width: shape.width.to_f64() * sx, height: shape.height.to_f64() * sy, near: 0.0, far: 1.0 })
+        Metal.use_scissor(e, Scissor { x: a.x.to_u64(), y: a.y.to_u64(), width: a.width.to_u64(), height: a.height.to_u64() })
+        Metal.use_texture(e, Obj { raw: shape.texture }, 0)
+        Metal.draw(e, 3, 0, 3)
+    }
+}
+
+/// Waits until the card has finished every drawing.
+pub fn Screen.settle(s: Screen) needs { Metal } { for b in s.busy { Metal.wait(Obj { raw: b.commands }) } }
+
+/// The pixels of a texture target, as blue, green, red and alpha. Empty for a window.
+pub fn Screen.pixels(s: Screen) -> Vec<u8> needs { Metal } {
+    let .Texture { width, height } = s.target else { return [] }
+    s.settle()
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    Metal.get_bytes(Obj { raw: s.texture }, mut out, w * 4, Region { x: 0, y: 0, z: 0, width: w, height: h, depth: 1 }, 0)
+    out
+}
+
+/// True when both textures that the newest picture is drawn from lie in the very memory that the decoder wrote.
+pub fn Screen.shares_memory(s: Screen) -> bool needs { Metal } {
+    let .Some(h) = s.held else { return false }
+    let (light, color) = s.planes(h) catch { remote.seams.SinkError.NoDecoder | remote.seams.SinkError.System { .. } => return false }
+    let decoded = surface_number(Metal.picture_surface(Obj { raw: h.buffer }))
+    let same = decoded != 0 && decoded == surface_number(Metal.texture_surface(Metal.plane_texture(light)))
+        && decoded == surface_number(Metal.texture_surface(Metal.plane_texture(color)))
+    Metal.release(light)
+    Metal.release(color)
+    same
+}
+
+priv fn surface_number(o: Option<Obj>) -> u32 needs { Metal } { match o { .Some(v) => Metal.surface_id(v), .None => 0 } }
+
+/// `Screen` behind the interface that the session uses.
+pub layer MetalSink(target: Target): remote.seams.ViewerSink
+    needs { std.Unsafe, Metal, remote.mac.decode.Media, remote.seams.PacketClock } fails { remote.seams.SinkError } {
+    let screen: std.sync.Shared<std.sync.Mutex<Screen>> = open_shared(target)?
+    defer close_shared(move screen)
+    fn open(stream: remote.wire.StreamConfig) fails { remote.seams.SinkError } {
+        let done = std.sync.Shared.with_mutex<Screen, Result<(), remote.seams.SinkError>>(screen, { mut s => try s.start(stream) })
+        done?
+    }
+    fn show(move frame: remote.wire.Frame) fails { remote.seams.SinkError } {
+        let done = std.sync.Shared.with_mutex<Screen, Result<(), remote.seams.SinkError>>(screen, { mut s => try s.show(frame) })
+        done?
+    }
+    fn pointer(place: remote.wire.PointerPlace) { std.sync.Shared.with_mutex<Screen, ()>(screen, { mut s => s.point(place) }) }
+    fn shape(move image: remote.wire.PointerImage) {
+        std.sync.Shared.with_mutex<Screen, ()>(screen, { mut s => s.learn(image) })
+    }
+    fn status(now: remote.wire.HostStatus) { std.sync.Shared.with_mutex<Screen, ()>(screen, { mut s => s.tell(now) }) }
+    fn poll() -> Option<remote.seams.SinkEvent> {
+        std.sync.Shared.with_mutex<Screen, Option<remote.seams.SinkEvent>>(screen, { mut s => s.poll() })
+    }
+}
+
+priv fn open_shared(target: Target) -> std.sync.Shared<std.sync.Mutex<Screen>> needs { std.Unsafe, Metal } fails { remote.seams.SinkError } {
+    std.sync.Shared.new_mutex<Screen>(Screen.open(target)?)
+}
+
+priv fn close_shared(move s: std.sync.Shared<std.sync.Mutex<Screen>>) needs { std.Unsafe, Metal, remote.mac.decode.Media } {
+    std.sync.Shared.release_mutex_with<Screen>(move s, { move screen => Screen.close(move screen) })
+}

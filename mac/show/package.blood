@@ -1,5 +1,40 @@
 /// Mac: the window with the picture, as `ViewerSink`.
 Package {
     name: "remote.mac.show"
-    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.mac.decode" }]
+    deps: [
+        Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.product" },
+        Dep { name: "remote.mac.decode", allow_ffi: true },
+    ]
+    test_deps: [Dep { name: "remote.sim" }]
+    ffi: Ffi {
+        symbols: [
+            "remote_mac_presented", "objc_getClass", "sel_registerName", "class_getInstanceMethod", "method_getNumberOfArguments", "_NSConcreteGlobalBlock", "calloc", "free", "os_unfair_lock_lock", "os_unfair_lock_unlock",
+            "CFRelease", "CFRetain", "CACurrentMediaTime", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "kCGColorSpaceITUR_709",
+            "CVMetalTexture*", "CVPixelBufferGetIOSurface", "IOSurfaceGetID", "MTLCreateSystemDefaultDevice",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+            "NSString", "MTLRenderPassDescriptor", "MTLRenderPipelineDescriptor", "MTLTextureDescriptor", "CAMetalLayer",
+            "stringWithUTF8String:", "UTF8String", "localizedDescription", "new", "retain", "release",
+            "newCommandQueue", "newLibraryWithSource:options:error:", "newFunctionWithName:",
+            "setVertexFunction:", "setFragmentFunction:", "colorAttachments", "objectAtIndexedSubscript:", "setPixelFormat:",
+            "newRenderPipelineStateWithDescriptor:error:",
+            "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", "setUsage:", "setStorageMode:", "newTextureWithDescriptor:",
+            "renderPassDescriptor", "setTexture:", "setLoadAction:", "setStoreAction:", "setClearColor:",
+            "commandBuffer", "renderCommandEncoderWithDescriptor:", "setRenderPipelineState:", "setFragmentTexture:atIndex:",
+            "setFragmentBytes:length:atIndex:", "setViewport:", "setScissorRect:", "drawPrimitives:vertexStart:vertexCount:",
+            "endEncoding", "commit", "waitUntilCompleted", "status", "GPUStartTime", "GPUEndTime", "iosurface",
+            "getBytes:bytesPerRow:fromRegion:mipmapLevel:", "replaceRegion:mipmapLevel:withBytes:bytesPerRow:",
+            "setDevice:", "setDrawableSize:", "setMaximumDrawableCount:", "setDisplaySyncEnabled:", "setColorspace:",
+            "NSApplication", "NSWindow", "NSView", "NSColor", "NSCursor", "NSDate", "NSFont", "NSTextField", "NSDefaultRunLoopMode",
+            "sharedApplication", "setActivationPolicy:", "finishLaunching", "activate", "isActive", "isHidden",
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "dateWithTimeIntervalSinceNow:", "sendEvent:", "updateWindows",
+            "alloc", "initWithContentRect:styleMask:backing:defer:", "initWithFrame:", "setTitle:", "setContentView:", "addSubview:",
+            "setAutoresizingMask:", "setLayer:", "setWantsLayer:", "setContentsScale:", "setReleasedWhenClosed:", "setAcceptsMouseMovedEvents:",
+            "setCollectionBehavior:", "setContentMinSize:", "setBackgroundColor:", "blackColor", "whiteColor", "center",
+            "makeKeyAndOrderFront:", "close", "toggleFullScreen:", "styleMask", "isVisible", "isMiniaturized", "isKeyWindow",
+            "occlusionState", "backingScaleFactor", "windowNumber", "frame", "setFrame:", "locationInWindow", "hide", "unhide",
+            "labelWithString:", "setStringValue:", "setTextColor:", "setFont:", "systemFontOfSize:", "setAlignment:", "setHidden:",
+            "nextDrawable", "texture", "presentDrawable:", "addPresentedHandler:", "drawableID", "presentedTime",
+        ]
+        macos: Link { frameworks: ["Foundation", "CoreGraphics", "CoreVideo", "IOSurface", "Metal", "QuartzCore", "AppKit"] }
+    }
 }
