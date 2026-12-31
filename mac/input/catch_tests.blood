@@ -51,7 +51,7 @@ priv fn post_mouse(app: Event, window: i64, kind: u64, x: f64, y: f64) needs { P
 
 @target(os: "macos")
 test "events for the other computer never reach the window's own code, and all others do" {
-    provide { std.Unsafe, Events, Classes, Bars, Post, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest } {
+    provide { std.sys.Clock.Live, std.Unsafe, Events, Classes, Bars, Post, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest } {
         let .Some(catcher) = Catcher.begin(-1, true) else { assert false; return () }
         let app = Classes.app(Classes.app_class())
         let w = bloodmoon.mac.show.Window.open("test", 800.0, 640.0, .Hidden)?
@@ -114,7 +114,8 @@ test "events for the other computer never reach the window's own code, and all o
             let got = acts()
             assert got.len() == 1 && got[0] is .Event(.Button { button: .Left, down: true, at }) && at.x > 32_000 && at.x < 33_600 && at.y > 32_000 && at.y < 33_600
         }
-        // The real button is up, so the next round lets go of the one that only this test pressed.
+        // Somebody may be using this Mac's real button right now. Once that is up, the next round lets go of the one that only this test pressed.
+        for _ in 0..500u64 { if Events.pressed(Events.event_class()) == 0 { break }; std.sys.Clock.sleep(std.time.millis(20)) }
         let _ = catch_refresh(catcher, now)
         provide { WindowInput(inbox) } {
             assert acts()[0] is .Event(.Button { button: .Left, down: false, .. })

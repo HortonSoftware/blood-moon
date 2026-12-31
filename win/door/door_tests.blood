@@ -12,3 +12,30 @@ test "an address that waits already isn't asked about twice" {
     assert take_question(box) == .Some(own)
     assert take_question(box) is .None
 }
+
+/// Only the test asks for it: the rules of an object, as Windows writes them.
+@target(os: "windows")
+priv extern service Rules {
+    fn read(object: u64, kind: u32, what: u32, owner: u64, group: u64, list: u64, audit: u64, mut out: u64) -> u32 = "GetSecurityInfo";
+    fn text(rules: u64, revision: u32, what: u32, mut out: u64, mut len: u32) -> i32 = "ConvertSecurityDescriptorToStringSecurityDescriptorA";
+}
+
+@target(os: "windows")
+test "an administrator with another account may stop the host, and strangers may not" {
+    provide { std.Unsafe, Names, bloodmoon.win.capture.Win, Rules } {
+        let (event, _) = named_event("test")
+        assert event != 0
+        defer close(event)
+        let (rules, at): (u64, u64) = (0, 0)
+        // 6: an object of the kernel. 4: who may do what with it.
+        assert Rules.read(event, 6, 4, 0, 0, 0, 0, mut rules) == 0
+        let len: u32 = 0
+        assert Rules.text(rules, 1, 4, mut at, mut len) != 0 && len > 1
+        let said = Vec.filled<u8>(len.to_u64(), 0)
+        let _ = bloodmoon.win.capture.Win.copy_out(mut said, at, len.to_u64())
+        let _ = Names.free(at)
+        let _ = Names.free(rules)
+        // The length counts the zeros at the end.
+        assert std.text.from_utf8_slice(said[..said.find_index({ b => b == 0 }) ?? said.len()])? == "D:(A;;0x1f0003;;;SY)(A;;0x1f0003;;;BA)(A;;0x1f0003;;;OW)"
+    }
+}

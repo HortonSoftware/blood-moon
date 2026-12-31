@@ -70,7 +70,7 @@ fn page(wasm: str, mut v: web.View<()>) {
                 }
                 v.p(class: "more") { v =>
                     hot(mut v, "Windows will warn you,")
-                    v.text(" because the setup is not signed: choose More info, then Run anyway.")
+                    v.text(" because the setup is not signed: choose More info, then Run anyway. Where Smart App Control is on, it blocks the setup.")
                 }
                 v.p(class: "more") { v =>
                     hot(mut v, "this is an early version.")

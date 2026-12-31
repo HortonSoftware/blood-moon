@@ -30,6 +30,8 @@ It has no console window, so a script must wait for it: `start /wait` in cmd, or
    whether the host is there: "restart on failure" doesn't bring a crashed program back (tried, see the proofs),
 5. adds the entry in Installed apps and the line in the Start menu, and starts the host.
 
+An administrator with another account may do this too: the host's stop signal is open to administrators.
+
 If a step fails, it stops, lets the old version go on, and says why. `setup.log` in that folder has the steps. `remove` goes on after
 a failure, and deletes only what `install` made. It keeps the list of blocked devices, so that installing again doesn't let a lost
 phone in. A running program can't be deleted, so setup moves itself to `Windows\Temp`, and Windows deletes it at its next start.
