@@ -1,0 +1,142 @@
+/// Not in the shipped program: how quick the way from the screen to Net is, on a real PC and without installing anything. speed.ps1
+/// puts it in the place of `main` in a copy of this package, because the shipped program must have no switch for it, and runs it.
+///
+///     speed run SECONDS CODEC MBIT      as SYSTEM, where the service would be. Writes report.txt beside itself
+///     speed screen PIPE MEMORY PERSON   what `one_screen` starts: the real Screen, except that no key or mouse and no display is touched
+///     speed take MEMORY EVENT SECONDS CODEC MBIT      in Net's place and with its rights: takes the frames and measures. It opens no socket
+///
+/// Beside it lie kept\\person, whose desktop it is, and kept\\content: `desktop`, or `shuffle` for test pictures drawn on the card.
+namespace bloodmoon.win.host
+
+/// The display stays as it is.
+layer NoDisplay: Display { fn keep_on(_on: bool) { () } }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, Os, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, bloodmoon.win.encode.Entries
+        bloodmoon.win.input.User
+    } {
+        let a = std.os.args()
+        if a.is_empty() { return 2 }
+        match (a[0], a.len()) {
+            ("run", 4) => run_speed(a[1], a[2], a[3])
+            ("screen", 4) => match take_post(a[1], a[2], a[3]) {
+                .Err(code) => code
+                .Ok(post) => {
+                    let text = std.sys.Fs.read_text("${kept()}\\content") ?? ""
+                    let content: bloodmoon.win.encode.Content = if text.trim() == "shuffle" { .Test { picture: .Shuffle, rate: 60 } } else { .Desktop }
+                    provide {
+                        NoDisplay, bloodmoon.win.input.NotedInjector, bloodmoon.win.input.KeptInjector(post.kept), bloodmoon.win.input.WinHands
+                        bloodmoon.win.encode.WinSource(content, post.guard)
+                    } { follow_orders(post); 0 }
+                }
+            }
+            ("take", 6) => take(number(a[1]) ?? 0, number(a[2]) ?? 0, number(a[3]) ?? 1, a[4], number(a[5]) ?? 40)
+            _ => 2
+        }
+    }
+}
+
+/// The service's part: a process with Net's rights, and one Screen for it.
+priv fn run_speed(seconds: str, codec: str, mbit: str) -> u8
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    keep_quiet()
+    let at = new_central()
+    if at == 0 { return 3 }
+    let c = central(at)
+    let may_inherit = about(.None, true)
+    let read: u64 = 0
+    let out: u64 = 0
+    let _ = Os.plain_pipe(mut read, mut out, may_inherit, 65_536)
+    let _ = Os.set_handle(read, 1, 0)
+    let (token, job) = (net_token(), new_job())
+    if token == 0 || job == 0 || read == 0 { return 3 }
+    let child = start(token, "take ${c.given_memory} ${c.news_for_net} ${seconds} ${codec} ${mbit}", "", [out, c.given_memory, c.news_for_net], out, out)
+    if child.process == 0 { note("take can't be started, Windows says ${Os.last_error()}"); return 3 }
+    close(out)
+    let _ = Os.put_in_job(job, child.process)
+    go(child)
+    set_net(at, child.process)
+    let held: Vec<Held> = []
+    let ended = one_screen(at, Os.console(), mut held)
+    let _ = bloodmoon.win.capture.Win.wait(child.process, 5000)
+    let _ = Os.end_process(child.process, 9)
+    let text = "screen ended with ${ended ?? 999}\n"
+    let block = bloodmoon.win.capture.block(65_536 + 8)
+    let n_at = block + 65_536
+    while Os.read(read, block, 65_536, n_at, 0) != 0 {
+        let n = bloodmoon.win.capture.get32(n_at).to_u64()
+        if n == 0 { break }
+        let some = Vec.filled<u8>(n, 0)
+        let _ = bloodmoon.win.capture.Win.copy_out(mut some, block, n)
+        let part: Result<str, std.Malformed> = try std.text.from_utf8_slice(some)
+        if part is .Ok(t) { text.push(t) }
+    }
+    let wrote: Result<(), std.sys.IoError> = try std.sys.write_text("${own_folder()}\\report.txt", text)
+    if wrote is .Ok(_) { 0 } else { 4 }
+}
+
+/// Net's part. The frames are counted, measured and forgotten.
+priv fn take(given_memory: u64, news: u64, seconds: u64, codec_name: str, mbit: u64) -> u8
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Stdio } {
+    keep_quiet()
+    let _ = Os.exact_timers(1)
+    let given = Os.map(given_memory, 4, 0, 0, GIVEN_LEN)
+    if given == 0 || news == 0 { return 3 }
+    let codec: bloodmoon.wire.Codec = match codec_name { "h264" => .H264, "420" => .Hevc420, _ => .Hevc444 }
+    provide { FarSource(given, news) } {
+        let begin = bloodmoon.win.capture.now_us()
+        let end = begin + seconds * 1_000_000
+        let wanted = bloodmoon.seams.Wanted {
+            codecs: bloodmoon.wire.CodecSet.new().with(codec), largest: bloodmoon.picture.Size { width: 8192, height: 8192 },
+            bits_per_second: (mbit * 1_000_000).to_u32(), codec: .Some(codec), lines: 0, rate: 0,
+        }
+        let says = ""
+        let (encoded, here, whole): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+        let (frames, repeated, complete, wrong, bytes) = (0u64, 0u64, 0u64, 0u64, 0u64)
+        let (last, last_shown, first_us): (u32, u64, u64) = (0, 0, 0)
+        let ok = try {
+            bloodmoon.seams.HostSource.start(wanted)?
+            while bloodmoon.win.capture.now_us() < end {
+                match move bloodmoon.seams.HostSource.next(100_000)? {
+                    .Some(.Frame(f)) => {
+                        let now = bloodmoon.win.capture.now_us()
+                        if first_us == 0 { first_us = now - begin }
+                        frames += 1
+                        bytes += f.data.len()
+                        if f.frame != last + 1 || (f.base != 0 && f.base != last) { wrong += 1 }
+                        last = f.frame
+                        let again = f.shown_us == last_shown
+                        last_shown = f.shown_us
+                        if again { repeated += 1 } else if f.base == 0 { complete += 1 }
+                        // The card takes up to three seconds to reach its working speed.
+                        if now > begin + 3_000_000 {
+                            here.push(std.u64.saturating_sub(now, f.encoded_us))
+                            if !again && f.base != 0 {
+                                encoded.push(std.u64.saturating_sub(f.encoded_us, f.shown_us))
+                                whole.push(std.u64.saturating_sub(now, f.shown_us))
+                            }
+                        }
+                    }
+                    .Some(.Stream(s)) => says = "${says}${s}\n"
+                    .Some(.Status(s)) => says = "${says}host says ${s}\n"
+                    _ => ()
+                }
+            }
+            true
+        } catch { bloodmoon.seams.SourceError.NoScreen | bloodmoon.seams.SourceError.NoEncoder | bloodmoon.seams.SourceError.NoCodec | bloodmoon.seams.SourceError.System { .. } => false }
+        let took = bloodmoon.win.capture.now_us() - begin
+        let text = "${if ok { "went to its end" } else { "FAILED" }}, first frame after ${first_us} us\n${says}frames ${frames} in ${took} us: the same picture again ${repeated}, complete ${complete}, against the contract ${wrong}, bytes ${bytes}\n"
+        text.push("${spread("new picture, shown -> encoded", encoded)}\n${spread("encoded -> in Net's hands", here)}\n${spread("new picture, shown -> in Net's hands", whole)}\n")
+        let told: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(text)
+        if told is .Err(_) { return 4 }
+        if ok { 0 } else { 1 }
+    }
+}
+priv fn spread(name: str, times: Vec<u64>) -> str {
+    let t = times.clone()
+    let n = t.len()
+    if n == 0 { return "${name}: none" }
+    t.sort()
+    "${name}: n=${n} median=${t[n / 2]} p95=${t[(n * 95 - 1) / 100]} p99=${t[(n * 99 - 1) / 100]} worst=${t[n - 1]} us"
+}

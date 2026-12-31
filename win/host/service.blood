@@ -128,11 +128,10 @@ priv fn for_net(handle: u64, access: u32) -> u64 needs { Os, bloodmoon.win.captu
     if handle == 0 || Os.duplicate(Os.this_process(), handle, Os.this_process(), mut out, access, 1, 1) == 0 { 0 } else { out }
 }
 
-priv fn run_service()
-    needs { Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    keep_quiet()
+/// The address of a new one, or 0. What Windows didn't give is 0 in it.
+priv fn new_central() -> u64 needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
     let at = bloodmoon.win.capture.block(std.mem.size_of<Central>() + WORDS_LEN)
-    if at == 0 { return }
+    if at == 0 { return 0 }
     let (given, given_memory) = shared(GIVEN_LEN, 4)
     let (board, board_memory) = shared(bloodmoon.win.door.BOARD_LEN, 6)
     let news = new_event(false)
@@ -143,8 +142,17 @@ priv fn run_service()
         lock: bloodmoon.win.capture.block(8), stop: new_event(true), off: new_event(true), look: new_event(false), wake: new_event(false), status: 0,
         given, given_memory, news, news_for_net, board, board_memory,
     }
+    std.ffi.MutPtr.from_raw<Central>(at).write(c)
+    at
+}
+
+priv fn run_service()
+    needs { Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    keep_quiet()
+    let at = new_central()
+    if at == 0 { return }
+    let c = central(at)
     let place = std.ffi.MutPtr.from_raw<Central>(at)
-    place.write(c)
     let name = wide(bloodmoon.product.SLUG)
     c.status = Os.on_control(name, Os.control(), at)
     if c.status == 0 { return }

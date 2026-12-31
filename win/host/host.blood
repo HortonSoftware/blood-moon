@@ -37,6 +37,7 @@ pub fn main() -> u8 {
             .Some(.Screen { pipe, held, person }) => match take_post(pipe, held, person) {
                 .Err(code) => code
                 .Ok(post) => provide {
+                    RealDisplay
                     bloodmoon.win.input.RealInjector, bloodmoon.win.input.KeptInjector(post.kept), bloodmoon.win.input.WinHands
                     bloodmoon.win.encode.WinSource(.Desktop, post.guard)
                 } { follow_orders(post); 0 }

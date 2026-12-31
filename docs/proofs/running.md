@@ -1,6 +1,7 @@
 # Proof: admission during a session, two processes, installation, memory
 
 On the AI PC (host) and the MacBook (viewer), December 30, 2026. What the parts do: [../RUNNING.md](../RUNNING.md).
+**This is the proof of 0.2.0.** Since 0.3.0 the host is a service with other processes, and `win/host/trial.ps1` and `try.sh` are gone: [../LOCKSCREEN.md](../LOCKSCREEN.md), section 7.
 **Not tried: a real installation, and a real stop of Tailscale.** Both would change the PC.
 
 ## Run it

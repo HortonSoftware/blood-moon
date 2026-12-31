@@ -199,11 +199,38 @@ what it received, looked at, and compared with what Hyper-V shows from outside. 
 
 Found by it and mended: capture gave up at a display that says it has a rate of 0/0, and the first key on another person's lock screen was dropped.
 
-Also seen: Windows ignores Win+L from `SendInput` (Start opened and searched for "l"), so a viewer can't lock that way. `apps/host` says `Showing` for some
-20 ms at every new stream, before `LockScreen` comes again.
+Also seen: Windows ignores Win+L from `SendInput` (Start opened and searched for "l"), so a viewer can't lock that way. `apps/host` said `Showing` for some
+20 ms at every new stream, before `LockScreen` came again. That is mended for new streams; a viewer that says hello after Net or Service began anew still hears `Showing` for 30 to 80 ms first.
 
-**Not proven, because this machine can't show it:**
-- **NVENC as SYSTEM, and on these screens.** There is no NVIDIA card in it. First to try on real hardware.
+**Again with `r6/app` joined (branch `r6/joined`), the same day, the real setup over a real 0.2.0:**
+
+| Tried | Result |
+|---|---|
+| Update from the released 0.2.0 | 6 s, blocked devices kept, the old task gone |
+| Restart, nobody signed in | Viewer connected 9.6 s and a picture 10 s after Windows started |
+| Password with capitals, symbols and digits of the number pad; Caps Lock on beforehand | Signed in at the first try. New picture 7 to 13 s after Enter at a sign-in, 1 s or less at an unlock, same session |
+| Screen killed with Shift held, on the desktop, at the administrator's question, the lock screen and the sign-in screen | New picture after 0.2 to 0.3 s, same session |
+| Net or Service killed there | Hello again and a picture after 2.1 to 2.2 s. The question stayed open |
+| Icon killed on the desktop | There again within a minute, the viewer saw nothing of it |
+| Another person signs in from the viewer, locks, and back | `Locked` and no picture for 46 s. At their locking ten came before the lock screen, all black |
+| Blocked at the lock screen | Sent away about 2 s after the command, kept out, let in after unblocking |
+| Update that fails | The same host program again, running |
+| Removal | Only `kept\blocked.txt`, and in `C:\Windows\Temp` setup's own copy (2.3 MB each time), which Windows deletes at the next restart |
+
+**The real encoder as SYSTEM** (AI PC, ordinary desktop, 3840x2160 at 60, 40 Mbit/s, nothing installed, no input, no socket): `win/host/speed.ps1`, taking turns with
+0.2.0's `hostproof`. It works. Medians of each run in ms, on a computer that was busy with other work (26 to 100% of the processor):
+
+| | 0.2.0, shown to encoded | New, shown to encoded | New, shown to in Net's hands |
+|---|---|---|---|
+| Desktop, HEVC 4:4:4, 20 s | 13.8, 17.8, 13.7 | 15.2, 15.0, 13.4 | 15.9, 17.7, 14.4 |
+| Test pictures, HEVC 4:4:4, 15 s | 14.0, 14.0, 15.5 | 15.1, 13.9, 14.3 | 16.1, 14.6, 15.2 |
+| Test pictures, H.264 4:2:0, 12 s | 11.4, 12.0 | 12.4, 10.5 | 13.5, 11.6 |
+
+Encoding is as fast as before. The way from Screen to Net costs 0.6 to 1.1 ms more, 1.7 ms in one run at 100%; its worst single frame was 17 ms. 0.2.0 needed 0.1 ms for that step.
+Every new test picture arrived. Raising the priority of the two threads on that way made no difference and was left out.
+
+**Not proven, because neither can show it:**
+- **NVENC on the lock screen, the sign-in screen and the administrator's question.** As SYSTEM on the ordinary desktop it works.
 - **Tailscale before sign-in.** The machine has no network. The AI PC's Tailscale is set to run unattended (read, not changed); that it answers SYSTEM
   before anybody signs in follows from its design and was not seen. The stand-in can't show whether setup reads the real setting rightly either.
 - The Mac's viewer against this host, and a real network.
@@ -246,7 +273,7 @@ They leave the first two points of "not proven" open.
 | | `r6/win` in `blood-remote-lockwin` | `r6/app` in `blood-remote-lockapp` |
 |---|---|---|
 | Owns | `win/*`, `pkg/inner` (new), `pkg/who`, `scripts/build-setup.cmd`, `docs/RUNNING.md`, this page | `pkg/wire`, `pkg/session`, `pkg/seams`, `pkg/sim`, `apps/*`, `mac/*`, `README.md`, `SECURITY.md`, `PLAN.md`, `docs/CONTRACTS.md`, release notes, `pkg/product` (version) |
-| Makes | Service, Net, Screen, Icon, setup, stand-ins, trials in the machine | "Locked" beside the picture, connecting and reconnecting while the PC restarts, patience for `Starting`, words |
+| Makes | Service, Net, Screen, Icon, setup, stand-ins, trials in the machine | The words for each status, "Locked" only without a picture, connecting and reconnecting while the PC restarts, patience for `Starting`, words |
 
 Who needs a change in the other's files asks for it. **Agreed and already on `main`:** wire version 3 with `HostStatus.LockScreen`, `said_to`, the mapping in `Host.status`,
 and a picture that isn't covered. `HostSource`, `HostInput`, `Door` and `Home` stay as they are.
