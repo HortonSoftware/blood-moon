@@ -1,0 +1,243 @@
+/// What the capture thread, the encoder thread and the caller share. It lies outside Blood's memory, because Windows makes
+/// the threads and hands them one number.
+namespace remote.win.encode
+
+/// Textures that go round: one being filled, one waiting, one being encoded and kept for repeats, and one to spare.
+priv const POOL: u64 = 4
+/// Places in the queue to the caller, and how many of them pictures may fill. When a slow caller leaves them full, the
+/// encoder waits, and the screen's newest picture replaces older ones before it is encoded. So nothing is lost after encoding.
+priv const PLACES: u64 = 8
+priv const MOST_FRAMES: u32 = 3
+
+/// A `Stream` or a `Frame` on its way to the caller.
+@derive(Copy) @repr(C)
+pub struct Out {
+    /// 0 for a stream, 1 for a frame.
+    is_frame: u32,
+    config: u32,
+    codec: u32,
+    width: u32,
+    height: u32,
+    rate: u32,
+    frame: u32,
+    base: u32,
+    shown_us: u64,
+    data: u64,
+    len: u64,
+    step: FrameTimes,
+}
+
+/// When each step of one frame was done, on the host's clock. For measuring only.
+@derive(Copy) @repr(C)
+pub struct FrameTimes {
+    /// When Windows showed the picture. For a repeat, when the repeat began.
+    pub shown_us: u64,
+    /// Copied into a texture of our own.
+    pub captured_us: u64,
+    /// The encoder took it.
+    pub taken_us: u64,
+    /// NVENC accepted it.
+    pub submitted_us: u64,
+    /// Its bytes were in main memory.
+    pub encoded_us: u64,
+    /// NVENC's average quantizer: small is fine, 51 is coarse.
+    pub qp: u32,
+    /// 1 when the screen had nothing new and the last picture was encoded again.
+    pub repeated: u32,
+}
+
+/// Pictures counted by the capture thread. For measuring only.
+@derive(Copy) @repr(C)
+pub struct Counts {
+    /// New pictures.
+    pub captured: u64,
+    /// New pictures replaced by a newer one before the encoder was free.
+    pub replaced: u64,
+    /// Changes that Windows itself had joined into a later picture.
+    pub joined: u64,
+    /// Times that capture or the encoder had to be opened.
+    pub opened: u64,
+}
+
+@derive(Copy) @repr(C)
+pub struct Desk {
+    /// What the caller wants.
+    codecs: u32,
+    max_width: u32,
+    max_height: u32,
+    bits_per_second: u32,
+    content: u32,
+    test_rate: u32,
+    stop: u32,
+    /// The next frame must be complete.
+    renew: u32,
+    /// 0 while it starts, 1 when it has once worked, 2 when it has given up with `step` and `code`.
+    state: u32,
+    step: remote.win.capture.Step,
+    code: i64,
+    /// Capture and encoder of this round must end.
+    over: u32,
+    config: u32,
+    next_frame: u32,
+    /// Texture + 1 of the picture that waits for the encoder, or 0.
+    waiting: u32,
+    waiting_shown_us: u64,
+    waiting_captured_us: u64,
+    /// 1 for each texture in use.
+    used: [u32; 4],
+    /// 0 for nothing new, else a `HostStatus` + 1.
+    status: u32,
+    status_now: u32,
+    place_new: u32,
+    place_shape: u32,
+    place_x: i32,
+    place_y: i32,
+    /// A pointer image for the caller, or 0.
+    shape: u64,
+    shape_number: u32,
+    shape_blend: u32,
+    shape_width: u32,
+    shape_height: u32,
+    shape_hot_x: u32,
+    shape_hot_y: u32,
+    first: u64,
+    count: u64,
+    frames: u32,
+    counts: Counts,
+    queue: [Out; 8],
+}
+
+/// Addresses of the shared memory, its lock and its events.
+@derive(Copy) @repr(C)
+pub struct Room {
+    lock: u64,
+    desk: u64,
+    /// Something for the encoder.
+    work: u64,
+    /// Something for the caller.
+    ready: u64,
+    /// A texture is free, or the capture thread must stop.
+    free: u64,
+}
+
+/// What `WinSource` needs from Windows. Provide it inside `std.Unsafe`.
+pub bundle Native = { remote.win.capture.Win, remote.win.capture.Call, Entries }
+
+/// The address of a new room, or 0.
+priv fn open_room() -> u64 needs { remote.win.capture.Win, std.Unsafe } {
+    let at = remote.win.capture.block(std.mem.size_of<Room>() + 8 + std.mem.size_of<Desk>())
+    if at == 0 { return 0 }
+    let lock = at + std.mem.size_of<Room>()
+    std.ffi.MutPtr.from_raw<Room>(at).write(Room { lock, desk: lock + 8, work: new_event(), ready: new_event(), free: new_event() })
+    at
+}
+/// An event that lets one waiting thread go and then closes itself again.
+priv fn new_event() -> u64 needs { remote.win.capture.Win } { remote.win.capture.Win.create_event(0, 0, 0, 0) }
+priv fn close_room(at: u64) needs { remote.win.capture.Win, std.Unsafe } {
+    if at == 0 { return }
+    let r = read_room(at)
+    r.empty()
+    for event in [r.work, r.ready, r.free] { let _ = remote.win.capture.Win.close(event) }
+    remote.win.capture.give_back(at)
+}
+priv fn read_room(at: u64) -> Room needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Room>(at).read() }
+
+/// Runs `f` on the shared state while no other thread can touch it. `f` must be short.
+pub fn Room.with<R>(r: Room, f: (mut Desk) -> R) -> R needs { remote.win.capture.Win, std.Unsafe } {
+    let at = std.ffi.MutPtr.from_raw<Desk>(r.desk)
+    remote.win.capture.Win.lock(r.lock)
+    let d = at.read()
+    let out = f(mut d)
+    at.write(d)
+    remote.win.capture.Win.unlock(r.lock)
+    out
+}
+
+/// Throws away what the caller didn't take. No thread may be running.
+pub fn Room.empty(r: Room) needs { remote.win.capture.Win, std.Unsafe } {
+    while true {
+        let o = r.with<Option<Out>>() { mut d => d.pop() }
+        let .Some(old) = o else { break }
+        remote.win.capture.give_back(old.data)
+    }
+    let shape = r.with<u64>() { mut d => std.mem.replace(mut d.shape, 0) }
+    remote.win.capture.give_back(shape)
+}
+
+/// Adds to the queue. There is always a place: pictures stop at `MOST_FRAMES`, and a stream comes only once a round.
+pub fn Desk.push(mut d: Desk, o: Out) -> bool {
+    if d.count >= PLACES { return false }
+    d.queue[(d.first + d.count) % PLACES] = o
+    d.count += 1
+    d.frames += o.is_frame
+    true
+}
+pub fn Desk.pop(mut d: Desk) -> Option<Out> {
+    if d.count == 0 { return .None }
+    let o = d.queue[d.first]
+    d.first = (d.first + 1) % PLACES
+    d.count -= 1
+    d.frames -= o.is_frame
+    .Some(o)
+}
+
+/// A texture that nobody uses, now in use.
+pub fn Desk.claim(mut d: Desk) -> Option<u64> {
+    for i in 0..POOL {
+        if d.used[i] == 0 {
+            d.used[i] = 1
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Hands a new picture to the encoder. One that still waits there is older, so it goes.
+pub fn Desk.offer(mut d: Desk, texture: u64, shown_us: u64, captured_us: u64) {
+    if d.waiting != 0 {
+        d.used[(d.waiting - 1).to_u64()] = 0
+        d.counts.replaced += 1
+    }
+    d.waiting = texture.to_u32() + 1
+    d.waiting_shown_us = shown_us
+    d.waiting_captured_us = captured_us
+    d.counts.captured += 1
+}
+
+/// What the encoder does next.
+@derive(Copy, Eq, Show)
+pub enum Job {
+    End,
+    /// Nothing yet.
+    Rest,
+    New { texture: u64, shown_us: u64, captured_us: u64, complete: bool },
+    /// The kept picture once more, because the viewer needs a complete one, or because it isn't sharp yet.
+    Again { complete: bool },
+}
+
+/// Chooses it. `kept` says that an encoded picture is still there, and `again` that it is time to encode it again.
+priv fn next_job(mut d: Desk, kept: bool, again: bool) -> Job {
+    if d.over != 0 || d.stop != 0 { return .End }
+    if d.frames >= MOST_FRAMES || d.count >= PLACES { return .Rest }
+    let complete = d.renew != 0
+    if d.waiting != 0 {
+        let texture = (d.waiting - 1).to_u64()
+        d.waiting = 0
+        d.renew = 0
+        return .New { texture, shown_us: d.waiting_shown_us, captured_us: d.waiting_captured_us, complete }
+    }
+    if kept && (complete || again) {
+        d.renew = 0
+        return .Again { complete }
+    }
+    .Rest
+}
+
+/// Notes a change of the host's state for the caller.
+pub fn Desk.tell(mut d: Desk, now: remote.wire.HostStatus) {
+    let code: u32 = match now { .Showing => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3 }
+    if d.status_now != code {
+        d.status_now = code
+        d.status = code + 1
+    }
+}

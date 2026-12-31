@@ -1,0 +1,79 @@
+/// The pointer's image, from the three forms that Windows gives into the one form of the wire.
+namespace remote.win.capture
+
+/// A pointer image as Windows gives it.
+@derive(Copy)
+pub struct RawShape {
+    pub kind: ShapeKind,
+    pub width: u32,
+    /// Rows in `data`: twice the image for `.Monochrome`.
+    pub rows: u32,
+    /// Bytes from one row to the next.
+    pub pitch: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    pub data: [u8],
+}
+
+@derive(Copy, Eq, Show)
+pub enum ShapeKind {
+    /// Two one-bit pictures below each other: "keep the screen", then "invert".
+    Monochrome,
+    /// Straight alpha.
+    Color,
+    /// Alpha 0 replaces and 255 inverts, as `remote.wire.Blend.Invert` says.
+    MaskedColor,
+}
+
+/// The image for the wire, or `.None` when the sizes don't fit together. Larger ones than the wire takes are shrunk.
+pub fn RawShape.image(s: RawShape, number: u32) -> Option<remote.wire.PointerImage> {
+    let mono = s.kind == .Monochrome
+    let width = s.width.to_u64()
+    let height = if mono { (s.rows / 2).to_u64() } else { s.rows.to_u64() }
+    let pitch = s.pitch.to_u64()
+    if width == 0 || height == 0 || width > 4096 || height > 4096 { return .None }
+    if pitch < (if mono { (width + 7) / 8 } else { width * 4 }) || s.data.len() < pitch * s.rows.to_u64() { return .None }
+    let most = remote.wire.MAX_POINTER_SIDE.to_u64()
+    // Every `step`th pixel of every `step`th row.
+    let step = (std.num.max(width, height) + most - 1) / most
+    let out_w = (width + step - 1) / step
+    let out_h = (height + step - 1) / step
+    let data: Vec<u8> = Vec.with_capacity(out_w * out_h * 4)
+    let inverts = false
+    for row in 0..out_h {
+        let y = row * step
+        for column in 0..out_w {
+            let x = column * step
+            if mono {
+                let bit = 0x80u8 >> (x % 8).to_u8()
+                let keep = (s.data[y * pitch + x / 8] & bit) != 0
+                let flip = (s.data[(y + height) * pitch + x / 8] & bit) != 0
+                if keep && flip { inverts = true }
+                let c: u8 = if flip { 255 } else { 0 }
+                data.push(c)
+                data.push(c)
+                data.push(c)
+                data.push(if keep { 255u8 } else { 0u8 })
+            } else {
+                let at = y * pitch + x * 4
+                data.push_bytes(s.data[at..at + 4])
+            }
+        }
+    }
+    // Most one-bit pointers invert nothing, and then plain alpha is simpler to draw: "keep" becomes see-through.
+    if mono && !inverts {
+        for i in 0..out_w * out_h {
+            let keep = data[i * 4 + 3] != 0
+            data[i * 4 + 3] = if keep { 0u8 } else { 255u8 }
+        }
+    }
+    .Some(remote.wire.PointerImage {
+        shape: number,
+        blend: if s.kind == .Color || (mono && !inverts) { .Alpha } else { .Invert },
+        width: out_w.to_u16(),
+        height: out_h.to_u16(),
+        hot_x: std.num.min(s.hot_x.to_u64() / step, out_w - 1).to_u16(),
+        hot_y: std.num.min(s.hot_y.to_u64() / step, out_h - 1).to_u16(),
+        data,
+    })
+}

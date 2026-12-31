@@ -1,0 +1,132 @@
+/// Test pictures drawn on the card, for measuring without showing anything on the screen.
+namespace remote.win.capture
+
+@derive(Copy, Eq, Show)
+pub enum TestPicture {
+    /// Small tiles from random places of a noisy picture. Nothing in it can be predicted from the picture before.
+    Shuffle,
+    /// A page like small text that scrolls by 24 rows each time.
+    Scroll,
+    /// Coloured fields, and one-pixel lines in red, green and blue on black, white and grey. It never changes.
+    Card,
+}
+
+/// Draws a `TestPicture` as often as asked. One thread at a time.
+@derive(Copy)
+pub struct Painter {
+    priv what: TestPicture,
+    priv size: remote.picture.Size,
+    priv sheet: u64,
+    priv area: u64,
+    priv turn: u64,
+}
+
+priv const TILE: u32 = 128
+
+pub fn Painter.open(d: Desktop, what: TestPicture) -> Painter needs { Win, Call, std.Unsafe } fails { Fault } {
+    let pixels = sheet(what, d.size.width.to_u64(), d.size.height.to_u64())
+    let at = block(pixels.len())
+    let area = block(BOX_SIZE)
+    if at == 0 || area == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    let _ = Win.copy_in(at, pixels, pixels.len())
+    Painter { what, size: d.size, sheet: make_texture(d.device, d.size, at, 0)?, area, turn: 0 }
+}
+
+pub fn Painter.close(p: Painter) needs { Win, Call, std.Unsafe } {
+    release(p.sheet)
+    give_back(p.area)
+}
+
+/// Draws the next picture into `into`.
+pub fn Painter.draw(mut p: Painter, d: Desktop, slot: Slot) needs { Call, std.Unsafe } fails { Fault } {
+    lock_side(slot.screen_lock)?
+    defer unlock_side(slot.screen_lock)
+    let into = slot.screen
+    let w = p.size.width
+    let h = p.size.height
+    p.turn += 1
+    match p.what {
+        .Card => { let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, into, p.sheet) }
+        .Scroll => {
+            let from = (p.turn * 24 % h.to_u64()).to_u32()
+            p.part(d, into, 0, 0, 0, from, w, h - from)
+            if from != 0 { p.part(d, into, 0, h - from, 0, 0, w, from) }
+        }
+        .Shuffle => {
+            let random = p.turn * 0x9E37_79B9 + 1
+            let y: u32 = 0
+            while y < h {
+                let x: u32 = 0
+                while x < w {
+                    random = next_random(random)
+                    let tw = std.num.min(TILE, w - x)
+                    let th = std.num.min(TILE, h - y)
+                    p.part(d, into, x, y, (random % (w - tw + 1).to_u64()).to_u32(), (random / 65_536 % (h - th + 1).to_u64()).to_u32(), tw, th)
+                    x += TILE
+                }
+                y += TILE
+            }
+        }
+    }
+}
+
+/// Copies `w` by `h` pixels of the sheet.
+priv fn Painter.part(p: Painter, d: Desktop, into: u64, x: u32, y: u32, from_x: u32, from_y: u32, w: u32, h: u32) needs { Call, std.Unsafe } {
+    put32(p.area, from_x)
+    put32(p.area + 4, from_y)
+    put32(p.area + 8, 0)
+    put32(p.area + 12, from_x + w)
+    put32(p.area + 16, from_y + h)
+    put32(p.area + 20, 1)
+    let _ = Call.c9(method(d.context, CONTEXT_COPY_REGION), d.context, into, 0, x.to_u64(), y.to_u64(), 0, p.sheet, 0, p.area)
+}
+
+/// Knuth's 32-bit generator with a shift. Good enough for noise.
+priv fn next_random(r: u64) -> u64 {
+    let x = (r % 4_294_967_296 * 1_664_525 + 1_013_904_223) % 4_294_967_296
+    x ^ (x / 65_536)
+}
+
+/// The whole sheet: blue, green, red, alpha.
+priv fn sheet(what: TestPicture, w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let random: u64 = 7
+    for y in 0..h {
+        for x in 0..w {
+            let (b, g, r): (u8, u8, u8) = match what {
+                .Shuffle => {
+                    random = next_random(random)
+                    // Soft colour from the place, and noise of a quarter of the range on top.
+                    ((x / 8 % 192 + random % 64).to_u8(), (y / 6 % 192 + random / 64 % 64).to_u8(), ((x + y) / 11 % 192 + random / 4096 % 64).to_u8())
+                }
+                .Scroll => {
+                    // Letters of 8 by 12 dots in rows of 20, dark on white, with gaps like words.
+                    let letter = next_random(x / 9 * 7919 + y / 20 * 104_729)
+                    let dot = next_random(letter + x % 9 / 2 * 31 + y % 20 / 2 * 37)
+                    let ink = y % 20 < 12 && x % 9 < 7 && letter % 6 != 0 && dot % 5 < 2
+                    if ink { (40u8, 30u8, 30u8) } else { (255u8, 255u8, 255u8) }
+                }
+                .Card => card(x, y)
+            }
+            out.push(b)
+            out.push(g)
+            out.push(r)
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// The test card's pixel as blue, green, red. Fields of 128 by 128 in the top row, then three bands of lines, each on another
+/// ground. `docs/proofs/host.md` says how it is read back.
+pub fn card(x: u64, y: u64) -> (u8, u8, u8) {
+    let colors: [(u8, u8, u8); 8] = [(0, 0, 255), (0, 255, 0), (255, 0, 0), (255, 255, 255), (0, 0, 0), (128, 128, 128), (0, 255, 255), (255, 0, 255)]
+    if y < 128 { return if x < 1024 { colors[x / 128] } else { (128, 128, 128) } }
+    let band = (y - 128) / 128
+    if band >= 6 || x >= 1024 { return (128, 128, 128) }
+    let grounds: [(u8, u8, u8); 3] = [(0, 0, 0), (255, 255, 255), (128, 128, 128)]
+    // Upright lines in the first three bands, level ones in the others. One line every 8 pixels: red, green, blue.
+    let along = if band < 3 { x } else { y - 128 }
+    if along % 8 == 3 { colors[along / 8 % 3] } else { grounds[band % 3] }
+}

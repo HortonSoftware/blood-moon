@@ -1,3 +1,264 @@
 /// Windows: the desktop as pictures on the graphics card, and the pointer.
-/// Nothing is here yet.
+/// Desktop Duplication gives a picture when the screen changes. It is copied on the card, and never comes to main memory.
 namespace remote.win.capture
+
+/// The first screen of the first graphics card. One thread at a time.
+///
+/// It has a Direct3D device of its own. Waiting for the screen locks the device it waits on: when the encoder shared it, NVENC
+/// stood still for as long as the wait took (measured, `docs/proofs/host.md`).
+@derive(Copy)
+pub struct Desktop {
+    /// The device for the encoder, on the same card. Only `Slot.encoder` belongs to it.
+    pub encoder_device: u64,
+    priv device: u64,
+    priv context: u64,
+    pub size: remote.picture.Size,
+    /// Pictures a second that the screen shows.
+    pub rate: u16,
+    priv duplication: u64,
+    /// `DXGI_OUTDUPL_FRAME_INFO`, then room for two addresses and an identifier.
+    priv info: u64,
+}
+
+/// The screen can't be captured now: it is locked, or Windows is changing it.
+pub fn Fault.is_no_screen(f: Fault) -> bool {
+    f.step == .Output || f.step == .Duplicate || (f.step == .Acquire && f.code.to_u32() == ACCESS_LOST)
+}
+
+pub fn Desktop.open() -> Desktop needs { Win, Call, std.Unsafe } fails { Fault } {
+    let scratch = block(1024)
+    if scratch == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(scratch)
+    let out = scratch + 512
+    let id = scratch + 600
+    put_guid(id, IID_FACTORY1)
+    need(Call.c2(address(c"dxgi.dll", c"CreateDXGIFactory1")?, id, out), .Factory)?
+    let factory = get64(out)
+    defer release(factory)
+    need(Call.c3(method(factory, FACTORY_ENUM_ADAPTERS1), factory, 0, out), .Adapter)?
+    let adapter = get64(out)
+    defer release(adapter)
+    need(Call.c2(method(adapter, ADAPTER_GET_DESC1), adapter, scratch), .Adapter)?
+    if get32(scratch + ADAPTER_VENDOR) != 0x10de { fail Fault { step: .NotNvidia, code: get32(scratch + ADAPTER_VENDOR).to_i64() } }
+    need(Call.c3(method(adapter, ADAPTER_ENUM_OUTPUTS), adapter, 0, out), .Output)?
+    let output = get64(out)
+    defer release(output)
+    put_guid(id, IID_OUTPUT1)
+    need(Call.c3(method(output, QUERY_INTERFACE), output, id, out), .Output)?
+    let output1 = get64(out)
+    defer release(output1)
+
+    let (device, context) = open_device(adapter)?
+    errdefer release(device)
+    errdefer release(context)
+    let (encoder_device, unused) = open_device(adapter)?
+    errdefer release(encoder_device)
+    release(unused)
+
+    need(Call.c3(method(output1, OUTPUT_DUPLICATE), output1, device, out), .Duplicate)?
+    let duplication = get64(out)
+    errdefer release(duplication)
+    // It returns nothing, so there is no number to look at.
+    let _ = Call.c2(method(duplication, DUPL_GET_DESC), duplication, scratch)
+    let size = remote.picture.Size { width: get32(scratch + DUPL_DESC_WIDTH), height: get32(scratch + DUPL_DESC_HEIGHT) }
+    // 0 and 1 both mean "not turned".
+    if get32(scratch + DUPL_DESC_FORMAT) != FORMAT_BGRA8 || get32(scratch + DUPL_DESC_ROTATION) > 1 || !size.is_usable() {
+        fail Fault { step: .DesktopFormat, code: get32(scratch + DUPL_DESC_FORMAT).to_i64() }
+    }
+    let per = std.num.max(get32(scratch + DUPL_DESC_RATE_DEN), 1)
+    let rate = std.num.clamp((get32(scratch + DUPL_DESC_RATE_NUM) + per / 2) / per, 1, 240).to_u16()
+    let info = block(FRAME_INFO_SIZE + 32)
+    if info == 0 { fail Fault { step: .Memory, code: 0 } }
+    put_guid(info + FRAME_INFO_SIZE + 16, IID_TEXTURE2D)
+    Desktop { encoder_device, device, context, size, rate, duplication, info }
+}
+
+/// A Direct3D device on `adapter`, and its context.
+priv fn open_device(adapter: u64) -> (u64, u64) needs { Win, Call, std.Unsafe } fails { Fault } {
+    let create = address(c"d3d11.dll", c"D3D11CreateDevice")?
+    let at = block(40)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    need(Call.c10(create, adapter, 0, 0, BGRA_SUPPORT.to_u64(), 0, 0, SDK_VERSION.to_u64(), at, 0, at + 8), .Device)?
+    let device = get64(at)
+    // Ahead of other programs on a busy card. Windows may refuse, and then it stays ordinary.
+    put_guid(at + 24, IID_DXGI_DEVICE)
+    if Call.c3(method(device, QUERY_INTERFACE), device, at + 24, at + 16) == 0 {
+        let dxgi = get64(at + 16)
+        let _ = Call.c2(method(dxgi, DXGI_DEVICE_PRIORITY), dxgi, 7)
+        release(dxgi)
+    }
+    (device, get64(at + 8))
+}
+
+/// Gives everything back. Nothing of it may be used after.
+pub fn Desktop.close(d: Desktop) needs { Win, Call, std.Unsafe } {
+    release(d.duplication)
+    release(d.context)
+    release(d.device)
+    release(d.encoder_device)
+    give_back(d.info)
+}
+
+/// One texture on the card as both devices see it, each with its side of the lock that keeps them apart. All zero is none.
+@derive(Copy) @repr(C)
+pub struct Slot {
+    /// The texture for the encoder.
+    pub encoder: u64,
+    priv encoder_lock: u64,
+    priv screen: u64,
+    priv screen_lock: u64,
+}
+
+pub const NO_SLOT: Slot = Slot { encoder: 0, encoder_lock: 0, screen: 0, screen_lock: 0 }
+
+/// A slot for pictures of this screen. End it with `Slot.close`.
+pub fn Desktop.slot(d: Desktop) -> Slot needs { Win, Call, std.Unsafe } fails { Fault } {
+    let screen = make_texture(d.device, d.size, 0, MISC_KEYED_MUTEX)?
+    errdefer release(screen)
+    let resource = query(screen, IID_DXGI_RESOURCE)?
+    defer release(resource)
+    let at = block(24)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    need(Call.c2(method(resource, RESOURCE_SHARED_HANDLE), resource, at), .Texture)?
+    put_guid(at + 8, IID_TEXTURE2D)
+    let handle = get64(at)
+    need(Call.c4(method(d.encoder_device, DEVICE_OPEN_SHARED), d.encoder_device, handle, at + 8, at), .Texture)?
+    let encoder = get64(at)
+    errdefer release(encoder)
+    let screen_lock = query(screen, IID_KEYED_MUTEX)?
+    errdefer release(screen_lock)
+    Slot { encoder, encoder_lock: query(encoder, IID_KEYED_MUTEX)?, screen, screen_lock }
+}
+pub fn Slot.close(s: Slot) needs { Call, std.Unsafe } { for one in [s.encoder_lock, s.encoder, s.screen_lock, s.screen] { release(one) } }
+
+/// The encoder may read the texture from here on, after the card has finished writing it, until `unlock`.
+pub fn Slot.lock(s: Slot) needs { Call, std.Unsafe } fails { Fault } { lock_side(s.encoder_lock)? }
+pub fn Slot.unlock(s: Slot) needs { Call, std.Unsafe } { unlock_side(s.encoder_lock) }
+
+/// A tenth of a second is far more than it ever takes: the threads never use the same slot at once.
+priv fn lock_side(mutex: u64) needs { Call, std.Unsafe } fails { Fault } { need(Call.c3(method(mutex, MUTEX_ACQUIRE), mutex, 0, 100), .Texture)? }
+priv fn unlock_side(mutex: u64) needs { Call, std.Unsafe } { let _ = Call.c2(method(mutex, MUTEX_RELEASE), mutex, 0) }
+
+/// Another interface of `object`, with a reference of its own.
+priv fn query(object: u64, id: Guid) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+    let at = block(24)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    put_guid(at + 8, id)
+    need(Call.c3(method(object, QUERY_INTERFACE), object, at + 8, at), .Texture)?
+    get64(at)
+}
+
+/// `data` is 0, or the address of its first pixels, with no gaps between rows.
+priv fn make_texture(device: u64, size: remote.picture.Size, data: u64, misc: u32) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+    let t = block(TEXTURE_DESC_SIZE + TEXTURE_DATA_SIZE + 16)
+    if t == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(t)
+    // The next address after the description that is a multiple of 8.
+    let first = t + (TEXTURE_DESC_SIZE + 7) / 8 * 8
+    let out = first + TEXTURE_DATA_SIZE
+    put32(t + TEXTURE_WIDTH, size.width)
+    put32(t + TEXTURE_HEIGHT, size.height)
+    put32(t + TEXTURE_MIPS, 1)
+    put32(t + TEXTURE_ARRAY, 1)
+    put32(t + TEXTURE_FORMAT, FORMAT_BGRA8)
+    put32(t + TEXTURE_SAMPLES, 1)
+    put32(t + TEXTURE_BIND, BIND_RENDER_TARGET)
+    put32(t + TEXTURE_MISC, misc)
+    put64(first + TEXTURE_DATA_FROM, data)
+    put32(first + TEXTURE_DATA_PITCH, size.width * 4)
+    need(Call.c4(method(device, DEVICE_CREATE_TEXTURE2D), device, t, if data == 0 { 0u64 } else { first }, out), .Texture)?
+    get64(out)
+}
+
+/// What one wait brought.
+pub struct Seen {
+    /// A new picture is in the texture. `shown_us` is when Windows showed it.
+    pub picture: Option<u64>,
+    /// How many changes Windows had joined into that picture.
+    pub joined: u32,
+    /// The top left corner of the pointer image and whether it shows, when that changed.
+    pub pointer: Option<PointerSeen>,
+    /// A new pointer image.
+    pub shape: Option<ShapeSeen>,
+}
+
+/// `hot_x` and `hot_y` are in pixels of the screen, also when the image was shrunk. Its number is always 1: whoever keeps
+/// the images gives them their own.
+pub struct ShapeSeen { pub image: remote.wire.PointerImage, pub hot_x: i32, pub hot_y: i32 }
+
+@derive(Copy)
+pub struct PointerSeen { pub x: i32, pub y: i32, pub visible: bool }
+
+/// Waits for a change, for at most `wait_ms`, and copies a new picture into `into`. With `any` it takes the picture even when
+/// Windows says that nothing changed, which is so for the first one after `open`.
+pub fn Desktop.next(d: Desktop, into: Slot, wait_ms: u32, any: bool) -> Seen needs { Win, Call, std.Unsafe } fails { Fault } {
+    let seen = Seen { picture: .None, joined: 0, pointer: .None, shape: .None }
+    let out = d.info + FRAME_INFO_SIZE
+    let code = Call.c4(method(d.duplication, DUPL_ACQUIRE), d.duplication, wait_ms.to_u64(), d.info, out)
+    if code.to_u32() == WAIT_TIMEOUT_CODE { return seen }
+    need(code, .Acquire)?
+    let resource = get64(out)
+    defer release(resource)
+    let present = get64(d.info + FRAME_INFO_PRESENT)
+    if present != 0 || any {
+        let got = out + 8
+        if Call.c3(method(resource, QUERY_INTERFACE), resource, out + 16, got) == 0 {
+            let desktop = get64(got)
+            defer release(desktop)
+            lock_side(into.screen_lock)?
+            let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, into.screen, desktop)
+            // This also sends the copy to the card at once.
+            unlock_side(into.screen_lock)
+            seen.picture = .Some(if present != 0 { counter_us(present) } else { now_us() })
+            seen.joined = get32(d.info + FRAME_INFO_COUNT)
+        }
+    }
+    if get64(d.info + FRAME_INFO_MOUSE) != 0 {
+        seen.pointer = .Some(PointerSeen {
+            x: get32(d.info + FRAME_INFO_X).to_i32(),
+            y: get32(d.info + FRAME_INFO_Y).to_i32(),
+            visible: get32(d.info + FRAME_INFO_VISIBLE) != 0,
+        })
+    }
+    let shape_len = get32(d.info + FRAME_INFO_SHAPE_LEN)
+    if shape_len != 0 { seen.shape = d.take_shape(shape_len) }
+    need(Call.c1(method(d.duplication, DUPL_RELEASE_FRAME), d.duplication), .Acquire)?
+    move seen
+}
+
+/// The new pointer image, or `.None` when Windows gives one that we can't read. The old one then stays.
+priv fn Desktop.take_shape(d: Desktop, len: u32) -> Option<ShapeSeen> needs { Win, Call, std.Unsafe } {
+    // More than any pointer needs: 1024 by 1024.
+    if len > 4_194_304 { return .None }
+    // The needed length, then the description, then the pixels.
+    let at = block(8 + SHAPE_INFO_SIZE + len.to_u64())
+    if at == 0 { return .None }
+    defer give_back(at)
+    let info = at + 8
+    let pixels = info + SHAPE_INFO_SIZE
+    if Call.c5(method(d.duplication, DUPL_SHAPE), d.duplication, len.to_u64(), pixels, at, info) != 0 { return .None }
+    let kind: ShapeKind = match get32(info + SHAPE_INFO_TYPE) {
+        1 => .Monochrome
+        2 => .Color
+        4 => .MaskedColor
+        _ => return .None
+    }
+    let data: Vec<u8> = Vec.filled(len.to_u64(), 0u8)
+    let _ = Win.copy_out(mut data, pixels, len.to_u64())
+    let raw = RawShape {
+        kind,
+        width: get32(info + SHAPE_INFO_WIDTH),
+        rows: get32(info + SHAPE_INFO_HEIGHT),
+        pitch: get32(info + SHAPE_INFO_PITCH),
+        hot_x: get32(info + SHAPE_INFO_HOT_X),
+        hot_y: get32(info + SHAPE_INFO_HOT_Y),
+        data: data.view_of(),
+    }
+    match raw.image(1) {
+        .Some(image) => .Some(ShapeSeen { image: move image, hot_x: raw.hot_x.to_i32(), hot_y: raw.hot_y.to_i32() })
+        .None => .None
+    }
+}
