@@ -1,0 +1,304 @@
+/// Draws a decoded picture, and the host's pointer over it, into any target on the card. One triangle and one shader.
+namespace remote.win.show
+
+/// Direct3D compiles this when the window opens. It obeys the announced colour and guesses nothing.
+/// Colour in 4:2:0 lies on every second pixel of a row and between two rows, as H.264 and HEVC have it by default.
+priv const SHADER: str = r#"
+cbuffer Look : register(b0) {
+    float4 red, green, blue;
+    float2 size, coded;
+    float4 place;
+    uint sharp, pointer, spare0, spare1;
+};
+Texture2DArray<float4> first : register(t0);
+Texture2DArray<float2> second : register(t1);
+Texture2DArray<float4> image : register(t2);
+SamplerState smooth : register(s0);
+struct Corner { float4 at : SV_Position; float2 part : PART; };
+
+Corner corner(uint n : SV_VertexID) {
+    Corner c;
+    c.part = float2((n << 1) & 2, n & 2);
+    c.at = float4(c.part.x * 2 - 1, 1 - c.part.y * 2, 0, 1);
+    return c;
+}
+
+float4 pixel(Corner c) : SV_Target {
+    float2 p = c.part * size;
+    float2 q = clamp(p, 0.5, size - 0.5);
+    float3 yuv;
+    if (sharp) {
+        yuv = first.SampleLevel(smooth, float3(q / coded, 0), 0).bgr;
+    } else {
+        yuv.x = first.SampleLevel(smooth, float3(q / coded, 0), 0).r;
+        float2 h = clamp(float2(p.x + 0.5, p.y) / 2, 0.5, size / 2 - 0.5);
+        yuv.yz = second.SampleLevel(smooth, float3(h * 2 / coded, 0), 0);
+    }
+    float4 v = float4(yuv, 1);
+    float3 rgb = saturate(float3(dot(red, v), dot(green, v), dot(blue, v)));
+    float2 at = (p - place.xy) / place.zw;
+    if (pointer != 0 && all(at >= 0) && all(at < 1)) {
+        if (pointer == 1) {
+            float4 i = image.SampleLevel(smooth, float3(at, 0), 0);
+            rgb = lerp(rgb, i.rgb, i.a);
+        } else {
+            float4 i = image.Load(int4(at * place.zw, 0, 0));
+            uint3 under = uint3(rgb * 255 + 0.5), over = uint3(i.rgb * 255 + 0.5);
+            rgb = i.a < 0.5 ? i.rgb : float3(under ^ over) / 255;
+        }
+    }
+    return float4(rgb, 1);
+}
+"#
+priv const LOOK_SIZE: u64 = 96
+
+/// The texture views of one slice.
+@derive(Copy)
+priv struct Views {
+    slice: u32,
+    first: u64,
+    second: u64,
+}
+
+/// One pointer image on the card.
+@derive(Copy)
+pub struct Pointer {
+    priv view: u64,
+    pub shape: u32,
+    pub blend: remote.wire.Blend,
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
+}
+/// A pointer image and where its hot spot is, in pixels of the host's picture.
+@derive(Copy)
+pub struct Placed {
+    pub image: Pointer,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// The fixed objects for drawing, and the views of the decoder's pictures that were drawn so far.
+pub struct Painter {
+    priv corner: u64,
+    priv pixel: u64,
+    priv smooth: u64,
+    priv look: u64,
+    priv texture: u64,
+    priv views: Vec<Views>,
+}
+
+priv fn make(card: remote.win.decode.Card, slot: u64, desc: u64, what: str) -> u64
+    needs { std.Unsafe, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    remote.win.decode.put64(card.out, 0)
+    remote.win.decode.good(remote.win.decode.Com.c3(remote.win.decode.method(card.device, slot), card.device, desc, card.out), what)?
+    remote.win.decode.get64(card.out)
+}
+
+/// Compiles one function of the shader and makes the card's object from it.
+priv fn shader(card: remote.win.decode.Card, compile: u64, name: str, target: str, slot: u64) -> u64
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let length = std.bytes.of_str(SHADER).len()
+    let room = remote.win.decode.memory(length + 64)?
+    remote.win.decode.put_bytes(room, std.bytes.of_str(name))
+    remote.win.decode.put_bytes(room + 32, std.bytes.of_str(target))
+    remote.win.decode.put_bytes(room + 64, std.bytes.of_str(SHADER))
+    remote.win.decode.put64(card.out, 0)
+    let code = remote.win.decode.Com.c11(compile, room + 64, length, 0, 0, 0, room, room + 32, 0, 0, card.out, 0)
+    remote.win.decode.give_back(room)
+    remote.win.decode.good(code, "D3DCompile of $name")?
+    let blob = remote.win.decode.get64(card.out)
+    let at = remote.win.decode.Com.whole(remote.win.decode.method(blob, remote.win.decode.M_BLOB_POINTER), blob)
+    let size = remote.win.decode.Com.whole(remote.win.decode.method(blob, remote.win.decode.M_BLOB_SIZE), blob)
+    remote.win.decode.put64(card.out, 0)
+    let made = remote.win.decode.Com.c5(remote.win.decode.method(card.device, slot), card.device, at, size, 0, card.out)
+    remote.win.decode.release(blob)
+    remote.win.decode.good(made, "the shader $name")?
+    remote.win.decode.get64(card.out)
+}
+
+/// One that has nothing and can't draw.
+pub fn Painter.empty() -> Painter { Painter { corner: 0, pixel: 0, smooth: 0, look: 0, texture: 0, views: [] } }
+
+pub fn Painter.open(card: remote.win.decode.Card) -> Painter
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let p = Painter.empty()
+    try { fill_painter(card, mut p)? } catch { remote.win.decode.WinError { what, code } => {
+        p.close()
+        fail remote.win.decode.WinError { what, code }
+    } }
+    p
+}
+
+priv fn fill_painter(card: remote.win.decode.Card, mut p: Painter)
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let compile = remote.win.decode.function(c"d3dcompiler_47.dll", c"D3DCompile", "D3DCompile")?
+    p.corner = shader(card, compile, "corner", "vs_4_0", remote.win.decode.M_VERTEX_SHADER)?
+    p.pixel = shader(card, compile, "pixel", "ps_4_0", remote.win.decode.M_PIXEL_SHADER)?
+    let s = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_SAMPLER)
+    remote.win.decode.put32(s + remote.win.decode.P_SAMPLER_FILTER, remote.win.decode.D3D11_FILTER_MIN_MAG_MIP_LINEAR)
+    for at in [remote.win.decode.P_SAMPLER_U, remote.win.decode.P_SAMPLER_V, remote.win.decode.P_SAMPLER_W] {
+        remote.win.decode.put32(s + at, remote.win.decode.D3D11_TEXTURE_ADDRESS_CLAMP)
+    }
+    remote.win.decode.put32(s + remote.win.decode.P_SAMPLER_COMPARE, remote.win.decode.D3D11_COMPARISON_NEVER)
+    p.smooth = make(card, remote.win.decode.M_SAMPLER, s, "CreateSamplerState")?
+    let b = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_BUF)
+    remote.win.decode.put32(b + remote.win.decode.P_BUF_BYTES, LOOK_SIZE.to_u32())
+    remote.win.decode.put32(b + remote.win.decode.P_BUF_BIND, remote.win.decode.D3D11_BIND_CONSTANT_BUFFER)
+    remote.win.decode.put64(card.out, 0)
+    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_BUFFER), card.device, b, 0, card.out)
+    remote.win.decode.good(made, "CreateBuffer")?
+    p.look = remote.win.decode.get64(card.out)
+}
+
+priv fn forget_views(mut p: Painter) needs { std.Unsafe, remote.win.decode.Com } {
+    for v in p.views {
+        remote.win.decode.release(v.first)
+        remote.win.decode.release(v.second)
+    }
+    p.views = []
+    p.texture = 0
+}
+pub fn Painter.close(mut p: Painter) needs { std.Unsafe, remote.win.decode.Com } {
+    forget_views(mut p)
+    for object in [p.corner, p.pixel, p.smooth, p.look] { remote.win.decode.release(object) }
+    p = Painter.empty()
+}
+
+/// A view of one slice, read in `format`.
+priv fn view_of(card: remote.win.decode.Card, texture: u64, slice: u32, format: u32) -> u64
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let v = remote.win.decode.blank(card.desc, remote.win.decode.SIZE_SRV)
+    remote.win.decode.put32(v + remote.win.decode.P_SRV_FORMAT, format)
+    remote.win.decode.put32(v + remote.win.decode.P_SRV_KIND, remote.win.decode.D3D11_SRV_DIMENSION_TEXTURE2DARRAY)
+    remote.win.decode.put32(v + remote.win.decode.P_SRV_MIPS, 1)
+    remote.win.decode.put32(v + remote.win.decode.P_SRV_SLICE, slice)
+    remote.win.decode.put32(v + remote.win.decode.P_SRV_SLICES, 1)
+    remote.win.decode.put64(card.out, 0)
+    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_SHADER_VIEW), card.device, texture, v, card.out)
+    remote.win.decode.good(made, "CreateShaderResourceView")?
+    remote.win.decode.get64(card.out)
+}
+
+/// The views of a decoded picture, made once. They keep the texture alive, so its address can't come back as another one.
+priv fn views_for(card: remote.win.decode.Card, mut p: Painter, texture: u64, slice: u32, sharp: bool) -> Views
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    if p.texture != texture {
+        forget_views(mut p)
+        p.texture = texture
+    }
+    for v in p.views {
+        if v.slice == slice { return v }
+    }
+    let made = Views { slice, first: 0, second: 0 }
+    if sharp {
+        made.first = view_of(card, texture, slice, remote.win.decode.DXGI_FORMAT_R8G8B8A8_UNORM)?
+    } else {
+        let first = view_of(card, texture, slice, remote.win.decode.DXGI_FORMAT_R8_UNORM)?
+        errdefer remote.win.decode.release(first)
+        made.first = first
+        made.second = view_of(card, texture, slice, remote.win.decode.DXGI_FORMAT_R8G8_UNORM)?
+    }
+    p.views.push(made)
+    made
+}
+
+/// Puts a pointer image on the card.
+pub fn Pointer.load(card: remote.win.decode.Card, image: remote.wire.PointerImage) -> Pointer
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let length = remote.wire.shape_len(image.width, image.height)
+    if length == 0 || image.data.len() != length { fail remote.win.decode.WinError { what: "a pointer image of this size", code: 0 } }
+    let room = remote.win.decode.memory(length)?
+    defer remote.win.decode.give_back(room)
+    remote.win.decode.put_bytes(room, image.data)
+    let t = remote.win.decode.blank(card.desc, 256)
+    let d = t + 128
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_WIDTH, image.width.to_u32())
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_HEIGHT, image.height.to_u32())
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_MIPS, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_SLICES, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_FORMAT, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_SAMPLES, 1)
+    remote.win.decode.put32(t + remote.win.decode.P_TEX_BIND, remote.win.decode.D3D11_BIND_SHADER_RESOURCE)
+    remote.win.decode.put64(d + remote.win.decode.P_DATA_AT, room)
+    remote.win.decode.put32(d + remote.win.decode.P_DATA_PITCH, image.width.to_u32() * 4)
+    remote.win.decode.put64(card.out, 0)
+    let made = remote.win.decode.Com.c4(remote.win.decode.method(card.device, remote.win.decode.M_TEXTURE), card.device, t, d, card.out)
+    remote.win.decode.good(made, "CreateTexture2D for the pointer")?
+    let texture = remote.win.decode.get64(card.out)
+    defer remote.win.decode.release(texture)
+    let view = view_of(card, texture, 0, remote.win.decode.DXGI_FORMAT_B8G8R8A8_UNORM)?
+    Pointer {
+        view, shape: image.shape, blend: image.blend, width: image.width, height: image.height, hot_x: image.hot_x, hot_y: image.hot_y,
+    }
+}
+pub fn Pointer.close(p: Pointer) needs { std.Unsafe, remote.win.decode.Com } { remote.win.decode.release(p.view) }
+
+priv fn put_real(at: u64, v: f32) needs { std.Unsafe } { remote.win.decode.put32(at, std.f32.to_bits(v)) }
+
+/// Clears `target`, a render target view, and draws the picture into `area` of it. The card does it later, in order with the
+/// decoding.
+pub fn Painter.draw(mut p: Painter, card: remote.win.decode.Card, target: u64, area: Area, handle: remote.picture.Handle,
+    about: remote.picture.About, pointer: Option<Placed>)
+    needs { std.Unsafe, remote.win.decode.Win, remote.win.decode.Com } fails { remote.win.decode.WinError } {
+    let .D3d11 { texture, slice } = handle else { fail remote.win.decode.WinError { what: "a picture of Direct3D", code: 0 } }
+    let sharp = about.layout == .Ayuv
+    if !sharp && about.layout != .Nv12 { fail remote.win.decode.WinError { what: "a layout that we draw", code: 0 } }
+    let views = views_for(card, mut p, texture, slice, sharp)?
+    let c = card.context
+
+    let look = remote.win.decode.blank(card.desc, LOOK_SIZE)
+    let lines = mixes(about.color)
+    for i in 0u64..3 {
+        put_real(look + i * 16, lines[i].y)
+        put_real(look + i * 16 + 4, lines[i].u)
+        put_real(look + i * 16 + 8, lines[i].v)
+        put_real(look + i * 16 + 12, lines[i].add)
+    }
+    put_real(look + 48, about.size.width.to_f32())
+    put_real(look + 52, about.size.height.to_f32())
+    put_real(look + 56, about.coded.width.to_f32())
+    put_real(look + 60, about.coded.height.to_f32())
+    let image: u64 = 0
+    if pointer is .Some(m) {
+        image = m.image.view
+        put_real(look + 64, (m.x - m.image.hot_x.to_i32()).to_f32())
+        put_real(look + 68, (m.y - m.image.hot_y.to_i32()).to_f32())
+        put_real(look + 72, m.image.width.to_f32())
+        put_real(look + 76, m.image.height.to_f32())
+        remote.win.decode.put32(look + 84, if m.image.blend == .Invert { 2u32 } else { 1u32 })
+    }
+    remote.win.decode.put32(look + 80, if sharp { 1u32 } else { 0u32 })
+    let _ = remote.win.decode.Com.c7(remote.win.decode.method(c, remote.win.decode.M_UPDATE), c, p.look, 0, 0, look, 0, 0)
+
+    // One list of addresses after the other in the room for descriptions; Direct3D copies each at once.
+    let list = remote.win.decode.blank(card.desc, 64)
+    remote.win.decode.put64(list, target)
+    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_TARGETS), c, 1, list, 0)
+    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_CLEAR_TARGET), c, target, list + 16)
+    let v = remote.win.decode.blank(list, 64)
+    put_real(v, area.left.to_f32())
+    put_real(v + 4, area.top.to_f32())
+    put_real(v + remote.win.decode.P_VIEWPORT_WIDTH, area.width.to_f32())
+    put_real(v + remote.win.decode.P_VIEWPORT_HEIGHT, area.height.to_f32())
+    put_real(v + remote.win.decode.P_VIEWPORT_FAR, 1.0)
+    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_VIEWPORTS), c, 1, v)
+    let _ = remote.win.decode.Com.c2(remote.win.decode.method(c, remote.win.decode.M_TOPOLOGY), c, remote.win.decode.D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST.to_u64())
+    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_VS_SET), c, p.corner, 0, 0)
+    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_PS_SET), c, p.pixel, 0, 0)
+    remote.win.decode.put64(list, p.smooth)
+    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_PS_SAMPLERS), c, 0, 1, list)
+    remote.win.decode.put64(list, p.look)
+    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_PS_CONSTANTS), c, 0, 1, list)
+    remote.win.decode.put64(list, views.first)
+    remote.win.decode.put64(list + 8, views.second)
+    remote.win.decode.put64(list + 16, image)
+    let set_views = remote.win.decode.method(c, remote.win.decode.M_PS_VIEWS)
+    let _ = remote.win.decode.Com.c4(set_views, c, 0, 3, list)
+    let _ = remote.win.decode.Com.c3(remote.win.decode.method(c, remote.win.decode.M_DRAW), c, 3, 0)
+    // The decoder can't write to a texture that is still set for reading.
+    let _ = remote.win.decode.blank(list, 64)
+    let _ = remote.win.decode.Com.c4(set_views, c, 0, 3, list)
+    let _ = remote.win.decode.Com.c4(remote.win.decode.method(c, remote.win.decode.M_TARGETS), c, 1, list, 0)
+}

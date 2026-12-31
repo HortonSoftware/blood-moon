@@ -1,3 +1,0 @@
-/// Reads HEVC and H.264 headers and groups slices into pictures.
-/// Nothing is here yet.
-namespace remote.stream

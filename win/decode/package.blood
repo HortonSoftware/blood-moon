@@ -1,5 +1,13 @@
-/// Windows: frames into pictures on the graphics card.
+/// Windows: frames into pictures on the graphics card, through Direct3D 11's video decoder.
 Package {
     name: "remote.win.decode"
-    deps: [Dep { name: "remote.picture" }, Dep { name: "remote.wire" }, Dep { name: "remote.seams" }, Dep { name: "remote.stream" }]
+    deps: [
+        Dep { name: "remote.picture" }
+        Dep { name: "remote.wire" }
+        Dep { name: "remote.seams" }
+        Dep { name: "remote.stream" }
+    ]
+    ffi: Ffi {
+        symbols: ["GetProcessHeap", "HeapAlloc", "HeapFree", "LoadLibraryExA", "GetProcAddress", "Sleep", "memcpy", "memset", "@indirect"]
+    }
 }

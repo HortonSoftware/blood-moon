@@ -1,0 +1,362 @@
+/// One stream's decoder: it tells the card what `remote.stream` read, and hands out the pictures.
+namespace remote.win.decode
+
+/// Why a frame gave no picture.
+@derive(Eq, Show)
+pub enum DecodeError {
+    /// This frame is no good, or builds on one that isn't here. The next complete picture helps.
+    Broken(remote.stream.StreamError),
+    /// The video isn't what the host announced in its `StreamConfig`: a fault in the host.
+    NotAsAnnounced,
+    /// This card has no decoder for it.
+    NoDecoder,
+    System(WinError),
+}
+
+/// The decoder and its pictures on the card.
+priv struct Engine {
+    sps: remote.stream.Sps,
+    slots: u32,
+    coded: remote.picture.Size,
+    decoder: u64,
+    texture: u64,
+    views: Vec<u64>,
+}
+
+/// All its calls come from the thread that uses the card.
+pub struct Decoder {
+    priv stream: remote.wire.StreamConfig,
+    priv hevc: remote.stream.Hevc,
+    priv engine: Option<Engine>,
+    priv number: u32,
+}
+
+/// A decoder for `stream`. The card's own part opens with the first frame, which says what it needs.
+pub fn Decoder.new(card: Card, stream: remote.wire.StreamConfig) -> Decoder needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    let (profile, format) = match stream.codec {
+        .Hevc420 => (PROFILE_HEVC_MAIN, DXGI_FORMAT_NV12)
+        .Hevc444 => (PROFILE_HEVC_MAIN_444, DXGI_FORMAT_AYUV)
+        _ => fail .NoDecoder
+    }
+    if !card.decodes(profile, format) { fail .NoDecoder }
+    Decoder { stream, hevc: remote.stream.Hevc.new(), engine: .None, number: 0 }
+}
+
+/// Gives the card's part back. Pictures already handed out stay good until they are given back too.
+pub fn Decoder.close(mut d: Decoder) needs { std.Unsafe, Com } {
+    if std.mem.replace(mut d.engine, .None) is .Some(e) { close_engine(e) }
+}
+priv fn close_engine(e: Engine) needs { std.Unsafe, Com } {
+    for v in e.views { release(v) }
+    release(e.decoder)
+    release(e.texture)
+}
+
+/// Decodes a whole frame. It returns when the card has the work, not when the card is done: whatever uses the picture on
+/// this device afterwards waits for it on the card. `ready_us` in the picture is `now_us`.
+pub fn Decoder.decode(mut d: Decoder, card: Card, frame: remote.wire.Frame, now_us: u64) -> remote.picture.Picture
+    needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    let plan = try { d.hevc.plan(frame.data)? } catch { e => fail .Broken(e) }
+    try { run(mut d, card, frame, plan, now_us)? } catch { e => {
+        d.hevc.lost(plan.slot)
+        fail e
+    } }
+}
+
+/// Takes back what `Picture.into_handle` gave, once the picture isn't shown any more. Its place can then be used again.
+pub fn Decoder.give_back(mut d: Decoder, handle: remote.picture.Handle) needs { std.Unsafe, Com } {
+    if handle is .D3d11 { texture, slice } {
+        let ours = if d.engine is .Some(e) { e.texture == texture } else { false }
+        if ours { d.hevc.let_go(slice) }
+        release(texture)
+    }
+}
+
+priv fn run(mut d: Decoder, card: Card, frame: remote.wire.Frame, plan: remote.stream.Plan, now_us: u64) -> remote.picture.Picture
+    needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    if !as_announced(d.stream, plan.sps) { fail .NotAsAnnounced }
+    let same = if d.engine is .Some(e) { e.slots == plan.slots && e.sps == plan.sps } else { false }
+    if !same {
+        // Only a frame that forgets everything before it may change the format.
+        if !plan.refs.is_empty() || !plan.entry { fail .Broken(.Damaged) }
+        d.close()
+        d.engine = .Some(open_engine(card, d.stream, plan)?)
+    }
+    d.number = if d.number == std.u32.MAX { 1u32 } else { d.number + 1 }
+    let .Some(e) = d.engine else { fail .NoDecoder }
+    try { submit(card, e, d.number, frame.data, plan)? } catch { w => fail .System(w) }
+    let about = remote.picture.About {
+        size: d.stream.size,
+        coded: e.coded,
+        layout: if plan.sps.chroma == 3 { .Ayuv } else { .Nv12 },
+        color: d.stream.color,
+    }
+    let stamps = remote.picture.Stamps { frame: frame.frame, shown_us: frame.shown_us, ready_us: now_us }
+    let texture = e.texture
+    add_ref(texture)
+    let p = try { remote.picture.Picture.new(.D3d11 { texture, slice: plan.slot }, about, stamps)? } catch { _ => {
+        release(texture)
+        fail .NotAsAnnounced
+    } }
+    d.hevc.hold(plan.slot)
+    p
+}
+
+/// Size, layout and colour must be what the host said. A stream that states no colour passes: the host's word counts.
+priv fn as_announced(want: remote.wire.StreamConfig, sps: remote.stream.Sps) -> bool {
+    let chroma: u32 = if want.codec == .Hevc444 { 3 } else { 1 }
+    if sps.chroma != chroma || sps.luma_bits != 8 || sps.chroma_bits != 8 { return false }
+    if sps.shown != want.size || sps.left != 0 || sps.top != 0 { return false }
+    let .Some(c) = sps.color else { return true }
+    let matrix = match want.color.matrix {
+        .Bt709 => c.matrix == 1
+        .Bt601 => c.matrix == 5 || c.matrix == 6
+        .Rgb => false
+    }
+    // 1, 6, 14 and 15 are the same curve under different names. 2 means "not said".
+    let transfer = match want.color.transfer {
+        .Bt709 => c.transfer == 1 || c.transfer == 6 || c.transfer == 14 || c.transfer == 15 || c.transfer == 2
+        .Srgb => c.transfer == 13 || c.transfer == 2
+    }
+    (matrix || c.matrix == 2) && transfer && c.full == (want.color.range == .Full)
+}
+
+/// Decoders want sides that are a multiple of this.
+priv const ROUND: u32 = 128
+priv fn round_up(n: u32) -> u32 { (n + ROUND - 1) / ROUND * ROUND }
+
+priv fn open_engine(card: Card, stream: remote.wire.StreamConfig, plan: remote.stream.Plan) -> Engine
+    needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    let sharp = stream.codec == .Hevc444
+    let e = Engine {
+        sps: plan.sps.clone(), slots: plan.slots, decoder: 0, texture: 0, views: [],
+        coded: remote.picture.Size { width: round_up(plan.sps.width), height: round_up(plan.sps.height) },
+    }
+    let profile = if sharp { PROFILE_HEVC_MAIN_444 } else { PROFILE_HEVC_MAIN }
+    let format = if sharp { DXGI_FORMAT_AYUV } else { DXGI_FORMAT_NV12 }
+    try { fill_engine(card, mut e, profile, format)? } catch { w => {
+        close_engine(e)
+        fail .System(w)
+    } }
+    e
+}
+
+priv fn fill_engine(card: Card, mut e: Engine, profile: Guid, format: u32) needs { std.Unsafe, Win, Com } fails { WinError } {
+    // The description and the chosen settings lie side by side in the card's room for descriptions.
+    let desc = blank(card.desc, 512)
+    let config = desc + 256
+    put_guid(desc + P_DECODER_GUID, profile)
+    put32(desc + P_DECODER_WIDTH, e.sps.width)
+    put32(desc + P_DECODER_HEIGHT, e.sps.height)
+    put32(desc + P_DECODER_FORMAT, format)
+    put64(card.out, 0)
+    good(Com.c3(method(card.video, M_CONFIG_COUNT), card.video, desc, card.out), "GetVideoDecoderConfigCount")?
+    let found = for i in 0..get32(card.out).to_u64() {
+        good(Com.c4(method(card.video, M_CONFIG), card.video, desc, i, config), "GetVideoDecoderConfig")?
+        // 1: whole slices with short descriptions, the only form that HEVC has.
+        if get32(config + P_CONFIG_RAW) == 1 { break true }
+    } else { false }
+    if !found { fail WinError { what: "a decoder that reads whole slices", code: 0 } }
+    put64(card.out, 0)
+    good(Com.c4(method(card.video, M_MAKE_DECODER), card.video, desc, config, card.out), "CreateVideoDecoder")?
+    e.decoder = get64(card.out)
+
+    let t = blank(card.desc, SIZE_TEX)
+    put32(t + P_TEX_WIDTH, e.coded.width)
+    put32(t + P_TEX_HEIGHT, e.coded.height)
+    put32(t + P_TEX_MIPS, 1)
+    put32(t + P_TEX_SLICES, e.slots)
+    put32(t + P_TEX_FORMAT, format)
+    put32(t + P_TEX_SAMPLES, 1)
+    put32(t + P_TEX_BIND, D3D11_BIND_DECODER + D3D11_BIND_SHADER_RESOURCE)
+    put64(card.out, 0)
+    good(Com.c4(method(card.device, M_TEXTURE), card.device, t, 0, card.out), "CreateTexture2D for decoded pictures")?
+    e.texture = get64(card.out)
+    for i in 0..e.slots {
+        let v = blank(card.desc, SIZE_OUTPUT)
+        put_guid(v + P_OUTPUT_GUID, profile)
+        put32(v + P_OUTPUT_KIND, D3D11_VDOV_DIMENSION_TEXTURE2D)
+        put32(v + P_OUTPUT_SLICE, i)
+        put64(card.out, 0)
+        good(Com.c4(method(card.video, M_OUTPUT_VIEW), card.video, e.texture, v, card.out), "CreateVideoDecoderOutputView")?
+        e.views.push(get64(card.out))
+    }
+}
+
+/// Lends one of the decoder's own buffers and checks that `size` bytes fit.
+priv fn lend(card: Card, e: Engine, kind: u32, size: u64) -> (u64, u64) needs { std.Unsafe, Win, Com } fails { WinError } {
+    put64(card.out, 0)
+    put64(card.out + 8, 0)
+    good(Com.c5(method(card.video_context, M_GET_BUFFER), card.video_context, e.decoder, kind.to_u64(), card.out, card.out + 8), "GetDecoderBuffer")?
+    let room = get32(card.out).to_u64()
+    if room < size {
+        let _ = Com.c3(method(card.video_context, M_RELEASE_BUFFER), card.video_context, e.decoder, kind.to_u64())
+        fail WinError { what: "a decoder buffer of ${size} bytes, it has ${room}", code: 0 }
+    }
+    (get64(card.out + 8), room)
+}
+priv fn unlend(card: Card, e: Engine, kind: u32) needs { std.Unsafe, Com } fails { WinError } {
+    good(Com.c3(method(card.video_context, M_RELEASE_BUFFER), card.video_context, e.decoder, kind.to_u64()), "ReleaseDecoderBuffer")?
+}
+
+/// How long to wait for the card to take a frame, in tries of a millisecond.
+priv const PATIENCE: u32 = 100
+
+priv fn submit(card: Card, e: Engine, number: u32, data: [u8], plan: remote.stream.Plan) needs { std.Unsafe, Win, Com } fails { WinError } {
+    let vc = card.video_context
+    let view = e.views[plan.slot.to_u64()]
+    let tries: u32 = 0
+    while true {
+        let code = Com.c5(method(vc, M_BEGIN_FRAME), vc, e.decoder, view, 0, 0)
+        if code.to_u32() != E_PENDING || tries == PATIENCE {
+            good(code, "DecoderBeginFrame")?
+            break
+        }
+        tries += 1
+        Win.sleep(1)
+    }
+    try { hand_over(card, e, number, data, plan)? } catch { WinError { what, code } => {
+        let _ = Com.c2(method(vc, M_END_FRAME), vc, e.decoder)
+        fail WinError { what, code }
+    } }
+    good(Com.c2(method(vc, M_END_FRAME), vc, e.decoder), "DecoderEndFrame")?
+}
+
+priv fn hand_over(card: Card, e: Engine, number: u32, data: [u8], plan: remote.stream.Plan) needs { std.Unsafe, Win, Com } fails { WinError } {
+    let vc = card.video_context
+    let sharp = plan.sps.chroma == 3
+    let pic_size = if sharp { SIZE_PIC_EXT } else { SIZE_PIC }
+    let (pic, _) = lend(card, e, D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS, pic_size)?
+    put_picture(blank(pic, pic_size), number, plan)
+    if sharp { put_range(pic, plan) }
+    unlend(card, e, D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS)?
+
+    // Each slice goes in with its three-byte start code. Zeros fill the end up to a multiple of 128.
+    let total: u64 = 0
+    for s in plan.slices { total += s.to - s.from + 3 }
+    let (stream, room) = lend(card, e, D3D11_VIDEO_DECODER_BUFFER_BITSTREAM, total)?
+    let padding = std.num.min((128 - total % 128) % 128, room - total)
+    let starts: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    for s in plan.slices {
+        let n = s.to - s.from + 3
+        put_bytes(stream + at, data[s.from - 3..s.to])
+        starts.push((at, n))
+        at += n
+    }
+    if padding > 0 { let _ = blank(stream + at, padding) }
+    unlend(card, e, D3D11_VIDEO_DECODER_BUFFER_BITSTREAM)?
+
+    let table_size = plan.slices.len() * SIZE_SLICE
+    let (table, _) = lend(card, e, D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, table_size)?
+    for i in 0..starts.len() {
+        let row = blank(table + i * SIZE_SLICE, SIZE_SLICE)
+        let last = i + 1 == starts.len()
+        put32(row + P_SLICE_AT, starts[i].0.to_u32())
+        put32(row + P_SLICE_BYTES, (starts[i].1 + if last { padding } else { 0u64 }).to_u32())
+    }
+    unlend(card, e, D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL)?
+
+    let parts = blank(card.desc, 3 * SIZE_PART)
+    let list = [
+        (D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS, pic_size),
+        (D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, table_size),
+        (D3D11_VIDEO_DECODER_BUFFER_BITSTREAM, total + padding),
+    ]
+    for i in 0u64..3 {
+        put32(parts + i * SIZE_PART + P_PART_TYPE, list[i].0)
+        put32(parts + i * SIZE_PART + P_PART_BYTES, list[i].1.to_u32())
+    }
+    good(Com.c4(method(vc, M_SUBMIT), vc, e.decoder, 3, parts), "SubmitDecoderBuffers")?
+}
+
+/// `on` as a bit in place `at`.
+priv fn bit(on: bool, at: u32) -> u32 { if on { 1u32 << at } else { 0 } }
+
+/// Writes a `DXVA_PicParams_HEVC` at `p`, where zeros are.
+priv fn put_picture(p: u64, number: u32, plan: remote.stream.Plan) needs { std.Unsafe } {
+    let s = plan.sps
+    let q = plan.pps
+    put16(p + P_PIC_WIDTH, (s.width >> s.log2_min_cb).to_u16())
+    put16(p + P_PIC_HEIGHT, (s.height >> s.log2_min_cb).to_u16())
+    let format = s.chroma + ((s.luma_bits - 8) << 3) + ((s.chroma_bits - 8) << 6) + ((s.log2_poc - 4) << 9)
+    put16(p + P_PIC_FORMAT, format.to_u16())
+    put8(p + P_PIC_CURRENT, plan.slot.to_u8())
+    put8(p + P_PIC_DPB, (s.keep - 1).to_u8())
+    put8(p + P_PIC_MIN_CB, (s.log2_min_cb - 3).to_u8())
+    put8(p + P_PIC_DIFF_CB, s.log2_diff_cb.to_u8())
+    put8(p + P_PIC_MIN_TB, (s.log2_min_tb - 2).to_u8())
+    put8(p + P_PIC_DIFF_TB, s.log2_diff_tb.to_u8())
+    put8(p + P_PIC_DEPTH_INTER, s.depth_inter.to_u8())
+    put8(p + P_PIC_DEPTH_INTRA, s.depth_intra.to_u8())
+    put8(p + P_PIC_SHORT_SETS, s.short_sets.len().to_u8())
+    put8(p + P_PIC_LONG_REFS, s.long_lsb.len().to_u8())
+    put8(p + P_PIC_L0, q.l0.to_u8())
+    put8(p + P_PIC_L1, q.l1.to_u8())
+    put8(p + P_PIC_QP, low8(q.qp))
+    put8(p + P_PIC_DELTAS, plan.deltas.to_u8())
+    put16(p + P_PIC_SET_BITS, plan.set_bits.to_u16())
+    let tools = bit(s.amp, 1) + bit(s.sao, 2) + bit(s.long_allowed, 17) + bit(s.motion_from_before, 18)
+        + bit(s.strong_smoothing, 19) + bit(q.dependent_slices, 20) + bit(q.output_flag, 21) + (q.extra_bits << 22)
+        + bit(q.sign_hiding, 25) + bit(q.cabac_init, 26)
+    if s.pcm is .Some(m) {
+        tools += 8 + ((m.luma_bits - 1) << 4) + ((m.chroma_bits - 1) << 8) + ((m.log2_min - 3) << 12) + (m.log2_diff << 14)
+            + bit(m.no_loop_filter, 16)
+    }
+    put32(p + P_PIC_TOOLS, tools)
+    let even = true
+    let across_tiles = true
+    if q.tiles is .Some(t) {
+        even = t.even
+        across_tiles = t.filter_across
+        put8(p + P_PIC_COLUMNS, (t.columns - 1).to_u8())
+        put8(p + P_PIC_ROWS, (t.rows - 1).to_u8())
+        for i in 0..t.widths.len() { put16(p + P_PIC_COLUMN_WIDTHS + i * 2, (t.widths[i] - 1).to_u16()) }
+        for i in 0..t.heights.len() { put16(p + P_PIC_ROW_HEIGHTS + i * 2, (t.heights[i] - 1).to_u16()) }
+    }
+    put32(p + P_PIC_SETTINGS, bit(q.constrained_intra, 0) + bit(q.transform_skip, 1) + bit(q.qp_depth is .Some(_), 2)
+        + bit(q.slice_chroma, 3) + bit(q.weighted, 4) + bit(q.weighted_both, 5) + bit(q.bypass, 6) + bit(q.tiles is .Some(_), 7)
+        + bit(q.rows_in_parallel, 8) + bit(even, 9) + bit(across_tiles, 10) + bit(q.filter_across_slices, 11)
+        + bit(q.deblock_override, 12) + bit(q.no_deblock, 13) + bit(q.list_changes, 14) + bit(q.header_extension, 15)
+        + bit(plan.entry, 16) + bit(plan.instant, 17) + bit(plan.intra, 18))
+    put8(p + P_PIC_CB, low8(q.cb))
+    put8(p + P_PIC_CR, low8(q.cr))
+    put8(p + P_PIC_QP_DEPTH, (q.qp_depth ?? 0).to_u8())
+    put8(p + P_PIC_BETA, low8(q.beta))
+    put8(p + P_PIC_TC, low8(q.tc))
+    put8(p + P_PIC_MERGE, (q.log2_merge - 2).to_u8())
+    put32(p + P_PIC_POC, plan.poc.to_u32())
+    for i in 0u64..15 {
+        if i < plan.refs.len() {
+            let r = plan.refs[i]
+            put8(p + P_PIC_REFS + i, (r.slot + bit(r.long, 7)).to_u8())
+            put32(p + P_PIC_REF_POCS + i * 4, r.poc.to_u32())
+        } else { put8(p + P_PIC_REFS + i, 255) }
+    }
+    for i in 0u64..8 {
+        put8(p + P_PIC_BEFORE + i, if i < plan.before.len() { plan.before[i] } else { 255u8 })
+        put8(p + P_PIC_AFTER + i, if i < plan.after.len() { plan.after[i] } else { 255u8 })
+        put8(p + P_PIC_LONG + i, if i < plan.long.len() { plan.long[i] } else { 255u8 })
+    }
+    put32(p + P_PIC_NUMBER, number)
+}
+
+/// Adds what 4:4:4 needs, a `DXVA_PicParams_HEVC_RangeExt`. The stream has "high precision" before "adaptive Rice", the
+/// structure has them the other way round.
+priv fn put_range(p: u64, plan: remote.stream.Plan) needs { std.Unsafe } {
+    let f = plan.sps.range_flags
+    let q = plan.pps
+    let flags = (f & 0x13f) + ((f & 0x40) << 1) + ((f & 0x80) >> 1) + bit(q.cross_component, 9) + bit(q.chroma_steps is .Some(_), 10)
+    put16(p + P_EXT_FLAGS, flags.to_u16())
+    put8(p + P_EXT_SAO_LUMA, q.sao_luma.to_u8())
+    put8(p + P_EXT_SAO_CHROMA, q.sao_chroma.to_u8())
+    put8(p + P_EXT_SKIP, (q.log2_max_skip - 2).to_u8())
+    if q.chroma_steps is .Some(c) {
+        put8(p + P_EXT_CHROMA_DEPTH, c.depth.to_u8())
+        for i in 0..c.cb.len() {
+            put8(p + P_EXT_CB_LIST + i, low8(c.cb[i]))
+            put8(p + P_EXT_CR_LIST + i, low8(c.cr[i]))
+        }
+        put8(p + P_EXT_LIST_LEN, (c.cb.len() - 1).to_u8())
+    }
+}

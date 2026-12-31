@@ -1,0 +1,99 @@
+/// The process's one Direct3D device. Decoder, drawing and window share it, so a picture never has to change cards.
+namespace remote.win.decode
+
+/// All its calls come from one thread. The fields are addresses of COM objects.
+pub struct Card {
+    pub factory: u64,
+    pub adapter: u64,
+    pub device: u64,
+    pub context: u64,
+    pub video: u64,
+    pub video_context: u64,
+    /// Room for one description at a time, and for one result.
+    pub desc: u64,
+    pub out: u64,
+    pub vendor: u32,
+    /// Undoes the finer timer, or 0.
+    priv coarse: u64,
+}
+
+/// The other interface of `object`. It holds a reference of its own.
+pub fn Card.interface(c: Card, object: u64, id: Guid, what: str) -> u64 needs { std.Unsafe, Win, Com } fails { WinError } {
+    let at = blank(c.desc, 16)
+    put_guid(at, id)
+    put64(c.out, 0)
+    good(Com.c3(method(object, M_QUERY), object, at, c.out), what)?
+    get64(c.out)
+}
+
+/// Opens the first graphics card, the one that Windows prefers.
+pub fn Card.open() -> Card needs { std.Unsafe, Win, Com } fails { WinError } {
+    let c = Card { factory: 0, adapter: 0, device: 0, context: 0, video: 0, video_context: 0, desc: memory(1024)?, out: 0, vendor: 0, coarse: 0 }
+    try { fill_card(mut c)? } catch { WinError { what, code } => {
+        c.close()
+        fail WinError { what, code }
+    } }
+    c
+}
+
+priv fn fill_card(mut c: Card) needs { std.Unsafe, Win, Com } fails { WinError } {
+    c.out = memory(64)?
+    // Something below us waits with Windows' timer between decoding and drawing. With the usual timer a picture took 15 ms
+    // instead of 3.4 on the RTX 2060 SUPER, so ask for a millisecond. See docs/proofs/windecode.md.
+    let fine = function(c"winmm.dll", c"timeBeginPeriod", "timeBeginPeriod")?
+    let coarse = function(c"winmm.dll", c"timeEndPeriod", "timeEndPeriod")?
+    if Com.c1(fine, 1) == 0 { c.coarse = coarse }
+    let make_factory = function(c"dxgi.dll", c"CreateDXGIFactory1", "CreateDXGIFactory1")?
+    put_guid(c.desc, ID_FACTORY2)
+    good(Com.c2(make_factory, c.desc, c.out), "CreateDXGIFactory1")?
+    c.factory = get64(c.out)
+    put64(c.out, 0)
+    good(Com.c3(method(c.factory, M_FACTORY_ADAPTERS), c.factory, 0, c.out), "EnumAdapters1")?
+    c.adapter = get64(c.out)
+    let about = blank(c.desc, SIZE_ADAPTER)
+    good(Com.c2(method(c.adapter, M_ADAPTER_DESC), c.adapter, about), "GetDesc1")?
+    c.vendor = get32(about + P_ADAPTER_VENDOR)
+    let make_device = function(c"d3d11.dll", c"D3D11CreateDevice", "D3D11CreateDevice")?
+    let flags = (D3D11_CREATE_DEVICE_BGRA_SUPPORT + D3D11_CREATE_DEVICE_VIDEO_SUPPORT).to_u64()
+    put64(c.out, 0)
+    put64(c.out + 8, 0)
+    good(Com.c10(make_device, c.adapter, 0, 0, flags, 0, 0, D3D11_SDK_VERSION.to_u64(), c.out, 0, c.out + 8), "D3D11CreateDevice")?
+    c.device = get64(c.out)
+    c.context = get64(c.out + 8)
+    c.video = c.interface(c.device, ID_VIDEO_DEVICE, "ID3D11VideoDevice")?
+    c.video_context = c.interface(c.context, ID_VIDEO_CONTEXT, "ID3D11VideoContext")?
+}
+
+/// Gives everything back. Nothing made on the card may be used afterwards.
+pub fn Card.close(mut c: Card) needs { std.Unsafe, Win, Com } {
+    if c.context != 0 {
+        let _ = Com.c1(method(c.context, M_CLEAR_STATE), c.context)
+        let _ = Com.c1(method(c.context, M_FLUSH), c.context)
+    }
+    for object in [c.video_context, c.video, c.context, c.device, c.adapter, c.factory] { release(object) }
+    if c.coarse != 0 { let _ = Com.c1(c.coarse, 1) }
+    give_back(c.desc)
+    give_back(c.out)
+    c = Card { factory: 0, adapter: 0, device: 0, context: 0, video: 0, video_context: 0, desc: 0, out: 0, vendor: 0, coarse: 0 }
+}
+
+/// The decoding modes that the driver offers.
+pub fn Card.profiles(c: Card) -> Vec<Guid> needs { std.Unsafe, Win, Com } fails { WinError } {
+    let out: Vec<Guid> = []
+    let n = Com.c1(method(c.video, M_PROFILE_COUNT), c.video)
+    for i in 0..std.num.max(n, 0).to_u64() {
+        let at = blank(c.desc, 16)
+        good(Com.c3(method(c.video, M_PROFILE), c.video, i, at), "GetVideoDecoderProfile")?
+        out.push(Guid { low: get64(at), high: get64(at + 8) })
+    }
+    out
+}
+
+/// Whether the driver decodes `profile` into `format`.
+pub fn Card.decodes(c: Card, profile: Guid, format: u32) -> bool needs { std.Unsafe, Win, Com } {
+    let at = blank(c.desc, 16)
+    put_guid(at, profile)
+    put64(c.out, 0)
+    let code = Com.c4(method(c.video, M_PROFILE_FORMAT), c.video, at, format.to_u64(), c.out)
+    code >= 0 && get32(c.out) != 0
+}

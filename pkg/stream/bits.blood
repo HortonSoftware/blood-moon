@@ -1,0 +1,142 @@
+/// Reads HEVC (ITU-T H.265) for a hardware decoder: what the headers say, where the slices are and which pictures a frame
+/// builds on. Plain Blood, no system calls. Every value from the stream is checked before use.
+namespace remote.stream
+
+/// Why a frame can't be decoded.
+@derive(Copy, Eq, Show)
+pub enum StreamError {
+    /// It ends too early, or a value is outside what the standard allows.
+    Damaged,
+    /// Good HEVC that isn't made by our hosts and isn't handled here.
+    Unsupported(Feature),
+    /// The parameter sets that it names never came.
+    NoParameters,
+    /// It builds on a picture that isn't here.
+    NoReference,
+    /// All places for pictures are in use.
+    NoRoom,
+}
+
+/// What we don't handle.
+@derive(Copy, Eq, Show)
+pub enum Feature {
+    ScalingLists,
+    SeparatePlanes,
+    /// Layers, 3D or screen content coding.
+    Extension,
+}
+
+/// Bytes `from` up to `to` of a frame.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// Reads bits, the highest of each byte first.
+@derive(Copy)
+priv struct Bits {
+    data: [u8],
+    at: u64,
+}
+
+priv fn need(good: bool) fails { StreamError } {
+    if !good { fail .Damaged }
+}
+
+/// The next `n` bits as a number, at most 32.
+priv fn bits(mut b: Bits, n: u64) -> u32 fails { StreamError } {
+    need(n <= 32 && b.at + n <= b.data.len() * 8)?
+    let v: u64 = 0
+    for i in b.at..b.at + n {
+        let one = (b.data[i / 8].to_u64() >> (7 - i % 8)) & 1
+        v = v * 2 + one
+    }
+    b.at += n
+    v.to_u32()
+}
+priv fn flag(mut b: Bits) -> bool fails { StreamError } { bits(mut b, 1)? == 1 }
+
+/// An Exp-Golomb number, at most `most`.
+priv fn ue(mut b: Bits, most: u32) -> u32 fails { StreamError } {
+    let zeros: u64 = 0
+    while !flag(mut b)? {
+        zeros += 1
+        need(zeros <= 31)?
+    }
+    let rest = bits(mut b, zeros)?.to_u64()
+    let v = (1u64 << zeros) - 1 + rest
+    need(v <= most.to_u64())?
+    v.to_u32()
+}
+
+/// A signed Exp-Golomb number between `-most` and `most`.
+priv fn se(mut b: Bits, most: u32) -> i32 fails { StreamError } {
+    let v = ue(mut b, most * 2)?
+    let half = ((v + 1) / 2).to_i32()
+    if v % 2 == 1 { half } else { 0 - half }
+}
+
+/// The bits needed to tell `n` things apart.
+priv fn bits_for(n: u32) -> u64 {
+    let k: u64 = 0
+    while (1u64 << k) < n.to_u64() { k += 1 }
+    k
+}
+
+/// At most `most` bytes of a unit's content, without the bytes that only keep start codes apart.
+priv fn content(unit: [u8], most: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(std.num.min(unit.len(), most))
+    let zeros: u64 = 0
+    for x in unit {
+        if out.len() >= most { break }
+        if zeros >= 2 && x == 3 {
+            zeros = 0
+        } else {
+            zeros = if x == 0 { zeros + 1 } else { 0u64 }
+            out.push(x)
+        }
+    }
+    out
+}
+
+/// The units of an Annex B stream, without their start codes and without zeros behind them.
+pub fn units(data: [u8]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let end = data.len()
+    let at = std.bytes.find(data, 0, end, b"\x00\x00\x01")
+    while at < end {
+        let from = at + 3
+        let next = std.bytes.find(data, from, end, b"\x00\x00\x01")
+        let to = next
+        while to > from && data[to - 1] == 0 { to -= 1 }
+        if to >= from + 2 { out.push(Span { from, to }) }
+        at = next
+    }
+    out
+}
+
+/// The kind of a unit, from 0 to 63.
+priv fn kind_of(data: [u8], s: Span) -> u8 { (data[s.from] >> 1) & 63 }
+
+/// Cuts a file into frames. Frames from the network are already whole.
+pub fn frames(data: [u8]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let start: u64 = 0
+    let has_picture = false
+    for s in units(data) {
+        let kind = kind_of(data, s)
+        let picture = kind < 32
+        let begins = if picture { s.to > s.from + 2 && data[s.from + 2] >= 128 } else {
+            kind <= 35 || kind == 39 || (kind >= 41 && kind <= 44) || kind >= 48 && kind <= 55
+        }
+        if begins && has_picture {
+            out.push(Span { from: start, to: s.from - 3 })
+            start = s.from - 3
+            has_picture = false
+        }
+        if picture { has_picture = true }
+    }
+    if has_picture { out.push(Span { from: start, to: data.len() }) }
+    out
+}

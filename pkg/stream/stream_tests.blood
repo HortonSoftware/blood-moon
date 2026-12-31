@@ -1,0 +1,171 @@
+namespace remote.stream
+
+// Real headers. The expected numbers come from ffmpeg's own dump (`-bsf:v trace_headers`), not from this reader.
+
+priv fn bytes(hex: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(hex)? }
+
+/// Puts a start code before each unit.
+priv fn stream(units: Vec<str>) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    for u in units {
+        out.push_bytes(b"\x00\x00\x00\x01")
+        out.push_bytes(bytes(u)?)
+    }
+    out
+}
+
+// NVENC, 3840x2160, 4:4:4, a complete picture. It states the matrix but not the primaries and the curve (2). Its slice is cut short.
+priv const NV_SPS: str = "4201012408000003009e0800000300009990003c0400440f8472cba52108c8baa180b502020104000003000400000300f18017794400002faf0800000302faf08040"
+priv const NV_PPS: str = "4401c0f718300cc9"
+priv const NV_IDR: str = "2601af1b8029a69d1f7599c39f61c8f993ff7bace986443fd56c3b96c7739d8eddae"
+
+// x265, 128x64, up to 3 earlier pictures, 9 frames, the seventh a clean random access picture. Slices are cut short.
+priv const X_SPS: str = "42010101600000030090000003000003001ea01020416592a4932bc05a020000030002000003007810"
+priv const X_PPS: str = "4401c171a112"
+priv fn small() -> Vec<Vec<u8>> fails { std.Malformed } {
+    [
+        stream([X_SPS, X_PPS, "2801af04d8df57bca53105261798283feb91e014"])?,
+        stream(["0201d0097e10c60b30feeeb36ee5b313b98b0b25"])?,
+        stream(["0201d011ffd443060b10f7e1076168"])?,
+        stream(["0201d0189ffdc430182c40fb2480"])?,
+        stream(["0201d0209ffdc430182cc0feff64027a402084a3"])?,
+        stream(["0201d0289ffdc430182c40fb6e54"])?,
+        stream([X_SPS, X_PPS, "2a01ac184d5c1360df57bb198a2d726179829339"])?,
+        stream(["0201d0397e11182c40feeeb99498b2947cdf4c24"])?,
+        stream(["0201d041ffd443060b10fb6e54"])?,
+    ]
+}
+
+test "NVIDIA's 4:4:4 headers read as ffmpeg reads them" {
+    let h = Hevc.new()
+    let p = h.plan(stream([NV_SPS, NV_PPS, NV_IDR])?)?
+    let s = p.sps
+    assert s.chroma == 3
+    assert s.width == 3840 && s.height == 2176
+    assert s.shown == remote.picture.Size { width: 3840, height: 2160 }
+    assert s.left == 0 && s.top == 0
+    assert s.luma_bits == 8 && s.chroma_bits == 8
+    assert s.log2_poc == 8 && s.keep == 5
+    assert s.log2_min_cb == 4 && s.log2_diff_cb == 1
+    assert s.log2_min_tb == 2 && s.log2_diff_tb == 3
+    assert s.amp && s.sao && !s.long_allowed
+    assert s.short_sets.len() == 1
+    assert s.color == Option.Some(StatedColor { primaries: 2, transfer: 2, matrix: 1, full: false })
+    assert s.range_flags == 0
+    assert p.pps.qp == 0 && p.pps.transform_skip && p.pps.qp_depth is .Some(_)
+    assert p.pps.cb == 6
+    assert p.entry && p.instant && p.intra && p.poc == 0 && p.refs.is_empty()
+    assert p.slots == 5 + SPARE_SLOTS
+}
+
+test "each frame names the pictures it builds on" {
+    let h = Hevc.new()
+    let where: Vec<u32> = []
+    let bits = [0u32, 6, 8, 12, 12, 12, 12, 6, 8]
+    let i: u64 = 0
+    for f in small()? {
+        let p = h.plan(f)?
+        assert p.poc == i.to_i32()
+        assert p.slices.len() == 1
+        // Frame 7 keeps older pictures without using them, but as the first of its kind it isn't fresh here.
+        let kept = if i <= 3 { i } else if i <= 6 { 3u64 } else { i - 6 }
+        assert p.refs.len() == kept
+        assert p.before.len() == if i == 6 { 0u64 } else { kept }
+        assert p.after.is_empty() && p.long.is_empty()
+        for r in p.refs {
+            assert where[r.poc.to_u64()] == r.slot
+            assert r.slot != p.slot
+        }
+        assert p.set_bits == bits[i]
+        assert p.intra == (i == 0 || i == 6) && p.entry == p.intra
+        assert p.instant == (i == 0)
+        where.push(p.slot)
+        i += 1
+    }
+    assert i == 9
+}
+
+test "a lost frame stops what builds on it until a picture that needs nothing" {
+    let h = Hevc.new()
+    let good: Vec<bool> = []
+    let frames = small()?
+    for i in 0..frames.len() {
+        if i == 2 { continue }
+        good.push(try { let _ = h.plan(frames[i])?; true } catch { e => { assert e == .NoReference; false } })
+    }
+    assert good == [true, true, false, false, false, true, true, true]
+}
+
+test "decoding can begin at a clean random access picture, not before" {
+    let h = Hevc.new()
+    let frames = small()?
+    let early = try { let _ = h.plan(frames[1])?; false } catch { e => e == .NoParameters }
+    assert early
+    let p = h.plan(frames[6])?
+    assert p.poc == 6 && p.refs.is_empty()
+    assert h.plan(frames[7])?.poc == 7
+}
+
+test "a picture on the screen is never decoded over" {
+    let h = Hevc.new()
+    let frames = small()?
+    let shown = h.plan(frames[0])?.slot
+    h.hold(shown)
+    for _ in 0..4 {
+        for f in frames {
+            assert h.plan(f)?.slot != shown
+        }
+    }
+    h.let_go(shown)
+    let again = false
+    for f in frames { again = again || h.plan(f)?.slot == shown }
+    assert again
+}
+
+test "nothing builds on a picture that the card failed to decode" {
+    let h = Hevc.new()
+    let frames = small()?
+    let p = h.plan(frames[0])?
+    h.lost(p.slot)
+    let refused = try { let _ = h.plan(frames[1])?; false } catch { e => e == .NoReference }
+    assert refused
+}
+
+test "a file is cut into its frames" {
+    let all: Vec<u8> = []
+    let lengths: Vec<u64> = []
+    for f in small()? {
+        all.push_bytes(f)
+        lengths.push(f.len())
+    }
+    let cut = frames(all)
+    assert cut.len() == 9
+    let h = Hevc.new()
+    for i in 0..9 { assert h.plan(all[cut[i].from..cut[i].to])?.poc == i.to_i32() }
+}
+
+test "start codes and the bytes that keep them apart" {
+    assert units(b"\x00\x00\x01\x40\x01\x05\x00\x00\x00\x01\x42\x01\x06") == [Span { from: 3, to: 6 }, Span { from: 10, to: 13 }]
+    assert units(b"").is_empty() && units(b"\x00\x00\x01").is_empty() && units(b"\x00\x00\x01\x40").is_empty()
+    assert content(b"\x01\x00\x00\x03\x01\x00\x00\x03\x00\x00\x03\x03", 100) == [1u8, 0, 0, 1, 0, 0, 0, 0, 3]
+    assert content(b"\x01\x02\x03", 2) == [1u8, 2]
+}
+
+test "damaged frames are refused and never stop the program" (seed: u64, mut t: std.Tape) {
+    let good = small()?
+    good.push(stream([NV_SPS, NV_PPS, NV_IDR])?)
+    let h = Hevc.new()
+    for _ in 0..400 {
+        let f = good[t.pick(good.len())].clone()
+        for _ in 0..t.pick(4) {
+            let at = t.pick(f.len())
+            f[at] = t.pick(256).to_u8()
+        }
+        if t.pick(4) == 0 { f.truncate(t.pick(f.len())) }
+        let _ = try { let p = h.plan(f)?; p.slices.len() } catch {
+            StreamError.Damaged | StreamError.NoParameters | StreamError.NoReference | StreamError.NoRoom => 0u64
+            StreamError.Unsupported(_) => 0u64
+        }
+        let _ = frames(f).len()
+    }
+}

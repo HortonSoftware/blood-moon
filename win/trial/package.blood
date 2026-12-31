@@ -1,0 +1,19 @@
+/// Windows, development only: proof G. Decodes synthetic clips on the card and compares them with a software decode.
+/// It opens no window and prints numbers only.
+Package {
+    name: "remote.win.trial"
+    entry: "remote.win.trial.main"
+    deps: [
+        Dep { name: "remote.picture" }
+        Dep { name: "remote.wire" }
+        Dep { name: "remote.stream" }
+        Dep { name: "remote.seams" }
+        Dep { name: "remote.win.decode", allow_ffi: true }
+        Dep { name: "remote.win.show", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["@indirect"]
+        // No console window when a task starts it in the signed-in session.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}
