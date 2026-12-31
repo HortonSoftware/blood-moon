@@ -181,6 +181,65 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - A frame is handed over whole. Sending slices before the frame is finished would need another form of `Frame`; nobody needs it yet.
 - No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
 
+## 4. The app's window on Windows, from 0.4.0 on
+
+What was tried, and what came out: [proofs/winapp.md](proofs/winapp.md).
+
+**One drawing, two programs.** `apps/app` draws and decides, `apps/desk` holds what both programs do around it. `mac/app` and `win/app` only connect
+that to their system. A rule about the list, a setting or a word on the screen belongs in `apps/app`, never in `win/app`.
+
+| Part | What it needs from the system | Mac | Windows |
+|---|---|---|---|
+| `desk.Bell` | wake the window's thread | `SocketBell` | `WindowBell`: `blood_win_wake_ui`, then the loop reads the mail itself |
+| `desk.Tailnet` | what `tailscale status` says | `Command` | `Pipe`: Tailscale's own pipe, `/localapi/v0/status` |
+| `desk.Keep` | three small files | `Kept` | `Files`: `picture.txt`, `removed.txt`, `update.txt` in `%LOCALAPPDATA%\bloodmoon` |
+| `desk.Showing` | whether the picture's place is closed | `OnBoard` | in `win/view` |
+| `hands.Pointer`, `hands.WindowInput` | pointer places and buttons | `mac/input` | `win/view` |
+
+### The program
+- **`bloodmoon.exe` is a program of its own** (`win/app`), beside `bloodmoon-host.exe`. It runs with the person's ordinary rights and asks for no more.
+  The service, its worker and the icon load nothing of `ui`. The name comes from `win.door.window_file()`, its two fonts from
+  `PLAIN_FONT` and `BOLD_FONT`. They lie beside it.
+- **Never start it with an administrator's rights.** Setup's part that runs as an administrator doesn't start it. The person's part does, after the last page.
+  When that part is an administrator's too (`Windows.is_admin()`), it starts nothing and the page has only "Close".
+- **One for each signed-in person's session.** The first one holds `Local\bloodmoon-window` and has a message-only window of the class `BloodMoonWindow`. A second start
+  finds that window, calls `AllowSetForegroundWindow` for its process, sends it the registered message `BloodMoonShow` with a time limit, and ends with 0. The
+  first one then restores its window and comes to the front. The message carries nothing, and nothing else is accepted.
+- **Closing the window ends this program and nothing else.** Sharing goes on, because the service does it.
+- **Who opens it:** the Start menu (no arguments), a click on the icon and "Open" in its menu, and the first button of setup's last page. `bloodmoon-host.exe open` stays
+  for shortcuts of older versions, and starts the window too. The box "is running. Its icon is next to the clock" goes.
+- **An update** asks open windows to end through the event `Global\bloodmoon-window-stop`, beside the host's own, before it moves files. A window that doesn't end
+  mustn't stop the update: Windows lets the file of a running program be renamed, and a leftover `.old` is removed the next time.
+
+### Sharing this computer
+- `State.sharing` is `.None` where nobody can say or change it: always on the Mac, and on Windows when `ask_host(.State)` has no answer. Then no switch is drawn.
+- `Msg.Share { on }` → `Act.Share { on }` → the program asks the host → `Note.Sharing(facts)`. **The switch moves when the host has done it, not before.**
+- `win/app` uses `win.door.ask_host`, the pipe of the icon, with `.State`, `.On`, `.Off` and `.Open`, and nothing else. The pipe's rules stay as they are: the service answers only
+  the person whose computer it is. **No new pipe, no new question, no way to the list of blocked devices.** It asks on a thread, because an answer can take a second.
+- The line is `win.tray.status`, so that the icon and the window say the same.
+- **After "Quit" at the icon, opening the window doesn't share again.** The switch is off then (`win.tray.has_quit`). Turning it on forgets the quit, says `.Open`, says `.On`, and
+  runs the icon's task. Up to 0.3.0 opening from the Start menu shared again. Now that it opens a window for other computers, that would be a surprise.
+
+### The other computer's picture
+- `ui` draws through DirectComposition, on top of everything in its window. The picture is a **child window of `ui`'s window**, `win.show.Window.inside`, with the
+  usual Direct3D 11 swap chain, below the strip. `ui` leaves those places clear, as on the Mac, and draws settings and messages over it.
+- The child is disabled, so all of the mouse goes to `ui`'s window. `win/view` takes it there.
+- `win.view.Viewer` is all that `win/app` knows of it, always on the window's thread: `new`, `set_window`, `begin(session, address)`, `end`, `round(mut state) -> bool`,
+  `next_wish() -> Option<Msg>`, `close`. A session's thread gets a `desk.Job` and reports through `desk.Reporter`.
+- Keys go to the other computer only while its picture is live, this window is in front, settings are closed and `how` is `CONTROL`. The low-level keyboard hook is there only for
+  that time. When any of it ends, all keys and buttons are let go. Keys are never logged. Ctrl+Alt+Del and Win+L always stay with this computer.
+- `how` is `LOOK`, `MEASURE` or `MEASURE_420` in checks: then no hook is set, and no key and no pointer is sent.
+
+### Who changes what
+
+| Branch | Files |
+|---|---|
+| `r7/list` | `win/app`, `apps/app` (the switch and what Windows' strip needs), `win/tray`, `win/host/icon.blood`, `win/door`, `win/setup`, `win/pack`, `scripts/build-setup.cmd`, notices |
+| `r7/view` | `win/view`, `win/show`, `win/decode`, `pkg/hands`, `pkg/keys` |
+| Neither without asking | `apps/desk`, `apps/view`, `pkg/session`, `pkg/wire`, `pkg/seams`, `pkg/who`, `mac/*`. Another branch, `r8/screens`, works in some of them |
+
+`win/app/main.blood` calls `win/view` already, so the two branches meet only there. `r7/view` changes nothing in `win/app`; if `Viewer` needs something new, it goes into `Viewer.new`.
+
 ## Chosen here, not in the design
 
 - `Input` uses USB HID numbers, because a Mac viewer and a phone don't have Windows' scan codes.
