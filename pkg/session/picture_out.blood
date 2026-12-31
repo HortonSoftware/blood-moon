@@ -1,0 +1,211 @@
+/// The host's side of the picture: keeps the last frames for sending parts again, spreads packets over time, and stops
+/// sending what the viewer can't use.
+namespace remote.session
+
+/// Spreads packets so that they never leave faster than the set rate, apart from a short burst.
+@derive(Copy)
+priv struct Pace { bits_per_second: u64, free_ns: u64 = 0 }
+
+/// The longest burst, in time at the set rate. Timers are not exact, so a wait that ends late is made up for.
+pub const BURST_US: u64 = 4000
+
+priv fn pace_wake(p: Pace) -> u64 { (p.free_ns + 999) / 1000 }
+priv fn pace_spend(mut p: Pace, bytes: u64, now_us: u64) {
+    let from = std.num.max(p.free_ns, since(now_us, BURST_US) * 1000)
+    p.free_ns = from + bytes * 8_000_000_000 / p.bits_per_second
+}
+
+/// Frames that wait longer than this are dropped, and the encoder builds on what was sent.
+priv const MAX_WAIT_US: u64 = 250_000
+/// How long, how many and how much is kept for sending again.
+priv const KEEP_US: u64 = 1_000_000
+priv const KEEP_FRAMES: u64 = 90
+priv const KEEP_BYTES: u64 = 24 * 1024 * 1024
+
+priv struct Kept {
+    frame: remote.wire.Frame,
+    /// When each part went out last. 0: not yet.
+    sent_us: Vec<u64>,
+    /// Each part that waits to go out again.
+    again: Vec<bool>,
+    /// The first part that never went out.
+    next: u64 = 0,
+    given_us: u64,
+}
+
+/// Which part a packet held.
+@derive(Copy)
+priv struct Logged { number: u64, frame: u32, index: u16, sent_us: u64 }
+
+priv struct PictureOut {
+    /// Rising by frame number.
+    kept: Vec<Kept>,
+    again: std.VecDeque<(u32, u16)>,
+    log: Vec<Logged>,
+    /// Until a frame that builds on this one, an older one or nothing: drop all frames.
+    cut: Option<u32>,
+    cut_us: u64 = 0,
+    /// The newest frame that the source gave, and the first one since it was started.
+    newest: u32 = 0,
+    first: u32 = 0,
+    skipped: u64 = 0,
+    repeated: u64 = 0,
+}
+
+priv fn pout_new() -> PictureOut { PictureOut { kept: [], again: std.VecDeque.new(), log: [], cut: .None } }
+
+/// The source starts over with a complete picture.
+priv fn pout_restart(mut p: PictureOut) {
+    p.kept = []
+    p.again = std.VecDeque.new()
+    p.log = []
+    p.cut = .Some(0)
+    p.cut_us = 0
+    p.first = 0
+}
+
+priv fn pout_find(p: PictureOut, frame: u32) -> Option<u64> { p.kept.find_index({ k => k.frame.frame == frame }) }
+
+priv fn is_out(k: Kept) -> bool { k.next >= k.sent_us.len() }
+
+/// Forgets what is too old or too much. What still has to go out stays.
+priv fn forget_old(mut p: PictureOut, now_us: u64) {
+    let bytes: u64 = 0
+    for k in p.kept { bytes += k.frame.data.len() }
+    let gone: u64 = 0
+    for k in p.kept {
+        let too_much = p.kept.len() - gone > KEEP_FRAMES || bytes > KEEP_BYTES || since(now_us, k.given_us) > KEEP_US
+        if !is_out(k) || !too_much { break }
+        bytes -= k.frame.data.len()
+        gone += 1
+    }
+    if gone > 0 { p.kept.drop_front(gone) }
+}
+
+/// Takes a new frame from the source. Gives the frame to build on when the source should start again from there.
+priv fn pout_frame(mut p: PictureOut, move f: remote.wire.Frame, bits_per_second: u64, now_us: u64) -> Option<u32> {
+    if f.frame <= p.newest || f.base >= f.frame { return .None }
+    p.newest = f.frame
+    if p.cut is .Some(good) {
+        if f.base > good { p.skipped += 1; return .None }
+        p.cut = .None
+    }
+    if p.first == 0 { p.first = f.frame }
+    let usable = f.config != 0 && f.data.len() >= 1 && f.data.len() <= remote.wire.MAX_FRAME && f.encoded_us >= f.shown_us
+    if !usable {
+        p.skipped += 1
+        let good = if p.kept.is_empty() { 0u32 } else { p.kept[p.kept.len() - 1].frame.frame }
+        return .Some(pout_cut(mut p, good, now_us))
+    }
+    let parts = remote.wire.frame_parts(f.data.len())
+    p.kept.push(Kept { frame: move f, sent_us: Vec.filled(parts, 0), again: Vec.filled(parts, false), given_us: now_us })
+    forget_old(mut p, now_us)
+    // The oldest unfinished frame always goes on, or a large one would never arrive. The ones behind it can be dropped.
+    let .Some(at) = p.kept.find_index({ k => !is_out(k) }) else { return .None }
+    let waiting: u64 = 0
+    for i in at + 1..p.kept.len() { waiting += p.kept[i].frame.data.len() }
+    if waiting * 8_000_000 / bits_per_second <= MAX_WAIT_US { return .None }
+    let good = p.kept[at].frame.frame
+    .Some(pout_cut(mut p, good, now_us))
+}
+
+/// Drops everything after `good`, and frames to come that build on it.
+priv fn pout_cut(mut p: PictureOut, good: u32, now_us: u64) -> u32 {
+    let before = p.kept.len()
+    p.kept.retain { k => k.frame.frame <= good }
+    p.skipped += before - p.kept.len()
+    p.cut = .Some(good)
+    p.cut_us = now_us
+    good
+}
+
+/// The viewer gave up on `lost`. Gives the frame to build on when the source should be told.
+priv fn pout_refresh(mut p: PictureOut, r: remote.wire.Refresh, rtt_us: u64, now_us: u64) -> Option<u32> {
+    if r.last_good > p.newest || p.first == 0 { return .None }
+    // The encoder forgot everything from before it was started.
+    let good = if r.last_good < p.first { 0u32 } else { r.last_good }
+    // Perhaps the answer is on its way already.
+    for i in 0..p.kept.len() {
+        let n = p.kept[i].frame.frame
+        if n <= r.lost || p.kept[i].frame.base > good { continue }
+        if is_out(p.kept[i]) {
+            // It should have been there by now: all of it was lost, so the viewer doesn't know about it.
+            for part in 0..p.kept[i].sent_us.len() { pout_ask(mut p, i, part, rtt_us + 40_000, now_us) }
+        }
+        return .None
+    }
+    if p.cut is .Some(asked) {
+        // Told already. Tell again now and then, in case that the source had nothing new to show.
+        if asked <= good && since(now_us, p.cut_us) < 200_000 { return .None }
+        return .Some(pout_cut(mut p, std.num.min(asked, good), now_us))
+    }
+    .Some(pout_cut(mut p, good, now_us))
+}
+
+/// Sends a part again, unless it hasn't gone out yet or went out less than `hold_us` ago.
+priv fn pout_ask(mut p: PictureOut, at: u64, part: u64, hold_us: u64, now_us: u64) {
+    let sent = p.kept[at].sent_us[part]
+    if sent == 0 || p.kept[at].again[part] || since(now_us, sent) < hold_us { return }
+    p.kept[at].again[part] = true
+    let frame = p.kept[at].frame.frame
+    p.again.push_back((frame, part.to_u16()))
+}
+
+priv fn pout_resend(mut p: PictureOut, frame: u32, ranges: Vec<remote.wire.Parts>, rtt_us: u64, now_us: u64) {
+    let .Some(at) = pout_find(p, frame) else { return }
+    let parts = p.kept[at].sent_us.len()
+    for r in ranges {
+        let end = std.num.min(r.first.to_u64() + r.count.to_u64(), parts)
+        for part in r.first.to_u64()..end { pout_ask(mut p, at, part, rtt_us * 3 / 4, now_us) }
+    }
+}
+
+/// Goes through what arrived. The viewer asks by itself for what it knows is missing, so only parts that are late by more
+/// than its question takes go out again. That repairs the last packets before the screen comes to rest.
+priv fn pout_report(mut p: PictureOut, r: remote.wire.Report, rtt_us: u64, now_us: u64) {
+    let late: Vec<(u32, u16)> = []
+    let end = r.first + r.ages.len()
+    p.log.retain { l =>
+        if l.number < r.first || l.number >= end { return true }
+        if r.ages[l.number - r.first] != remote.wire.MISSING { return false }
+        if since(now_us, l.sent_us) < rtt_us + 20_000 { return true }
+        late.push((l.frame, l.index))
+        false
+    }
+    for l in late {
+        if pout_find(p, l.0) is .Some(at) { pout_ask(mut p, at, l.1.to_u64(), rtt_us, now_us) }
+    }
+}
+
+/// Whether a part waits to go out.
+priv fn pout_waits(p: PictureOut) -> bool {
+    if !p.again.is_empty() { return true }
+    for k in p.kept { if !is_out(k) { return true } }
+    false
+}
+
+/// The next part, as the frame's place in `kept` and the part's number. Lost ones come first. Notes it as sent in packet
+/// `number`.
+priv fn pout_next(mut p: PictureOut, number: u64, now_us: u64) -> Option<(u64, u64)> {
+    let found: Option<(u64, u64)> = .None
+    while p.again.pop_front() is .Some(a) {
+        let .Some(at) = pout_find(p, a.0) else { continue }
+        p.kept[at].again[a.1.to_u64()] = false
+        p.repeated += 1
+        found = .Some((at, a.1.to_u64()))
+        break
+    }
+    if found is .None {
+        for i in 0..p.kept.len() {
+            if is_out(p.kept[i]) { continue }
+            found = .Some((i, p.kept[i].next))
+            p.kept[i].next += 1
+            break
+        }
+    }
+    let .Some(f) = found else { return .None }
+    p.kept[f.0].sent_us[f.1] = std.num.max(now_us, 1)
+    if p.log.len() >= 4096 { p.log.drop_front(1024) }
+    p.log.push(Logged { number, frame: p.kept[f.0].frame.frame, index: f.1.to_u16(), sent_us: now_us })
+    .Some(f)
+}

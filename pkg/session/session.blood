@@ -1,3 +1,233 @@
-/// Sessions as a pure state machine: channels, resend, reconnect and bitrate. Time and packets are handed in.
-/// Nothing is here yet.
+/// One viewer and one host, as two state machines without any system call: `Viewer` and `Host`. Time and packets are handed
+/// in, so a test can run hours of bad network in a moment.
+///
+/// Use both in the same way, from one thread:
+///
+/// 1. Hand in what happened: a packet, a key, a frame.
+/// 2. Call `next_packet` until it gives nothing more, and send each packet.
+/// 3. Call `next_event` until it gives nothing more, and do what each says. If anything was done, go back to 2.
+/// 4. Wait for a packet or for the time in `wake_at`, whichever comes first.
+///
+/// All times are microseconds of `PacketClock` on the computer that the code runs on. It should go on counting while the
+/// computer sleeps. If it doesn't, waking up is noticed `LOST_US` later.
+///
+/// The seeds must come from the system's random numbers: session numbers are made from them.
 namespace remote.session
+
+/// Silence for this long is a lost connection. The host then lets go of all keys.
+pub const LOST_US: u64 = 2_000_000
+/// Each side asks for a sign of life this often.
+pub const PING_US: u64 = 250_000
+/// A round trip to go by before one was measured.
+priv const FIRST_RTT_US: u64 = 50_000
+/// The room for items in a `Control` or `Input` packet, after its number and count.
+priv const BATCH_ROOM: u64 = remote.wire.MAX_BODY - 5
+/// Packet numbers beyond this are refused, so that sums with them never run over.
+priv const MAX_NUMBER: u64 = 1u64 << 62
+
+/// The next random number, never 0.
+@overflow(wrap)
+priv fn draw(mut state: u64) -> u64 {
+    loop {
+        state += 0x9E3779B97F4A7C15
+        let z = state
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+        z = z ^ (z >> 31)
+        if z != 0 { return z }
+    }
+}
+
+/// `now` minus `before`, or 0.
+priv fn since(now_us: u64, before_us: u64) -> u64 { std.u64.saturating_sub(now_us, before_us) }
+
+/// One way of a reliable stream, on the sending side.
+priv struct Outbox<T> {
+    /// The number of `items[0]`. Everything before it is confirmed.
+    first: u32 = 1,
+    items: Vec<T>,
+    /// The item to send next.
+    cursor: u64 = 0,
+    /// How many of `items` were sent at least once.
+    sent: u64 = 0,
+    /// When to send everything again.
+    due_us: u64 = 0,
+    tries: u64 = 0,
+}
+
+priv fn out_new<T>() -> Outbox<T> { Outbox { items: [] } }
+
+/// Adds an item. A few unconfirmed items go along in front of it, so that a lost packet is made good by the next one.
+priv fn out_push<T>(mut o: Outbox<T>, move x: T) {
+    o.items.push(move x)
+    o.cursor = if o.items.len() <= 16 { 0 } else { std.num.min(o.cursor, o.sent) }
+}
+
+/// The other side has everything before `next`.
+priv fn out_confirm<T>(mut o: Outbox<T>, next: u32, now_us: u64, rto_us: u64) {
+    if next <= o.first { return }
+    let gone = (next - o.first).to_u64()
+    if gone > o.sent { return }
+    o.items.drop_front(gone)
+    o.first = next
+    o.sent -= gone
+    o.cursor = std.u64.saturating_sub(o.cursor, gone)
+    o.tries = 0
+    o.due_us = now_us + rto_us
+}
+
+/// When it has something to send, or never.
+priv fn out_wake<T>(o: Outbox<T>) -> u64 {
+    if o.items.is_empty() { std.u64.MAX } else if o.cursor < o.items.len() { 0 } else { o.due_us }
+}
+
+/// The items to send now, with the number of the first one. `cost` gives an item's bytes.
+priv fn out_batch<T: std.Clone>(mut o: Outbox<T>, now_us: u64, rto_us: u64, cost: (T) -> u64) -> Option<(u32, Vec<T>)> {
+    if now_us < out_wake(o) { return .None }
+    let count = o.items.len()
+    if count == 0 { return .None }
+    if o.cursor >= count {
+        o.cursor = 0
+        o.tries += 1
+    }
+    let at = o.cursor
+    let room = BATCH_ROOM
+    let picked: Vec<T> = []
+    while o.cursor < count && picked.len() < remote.wire.MAX_BATCH {
+        let bytes = cost(o.items[o.cursor])
+        if bytes > room { break }
+        room -= bytes
+        picked.push(o.items[o.cursor].clone())
+        o.cursor += 1
+    }
+    o.sent = std.num.max(o.sent, o.cursor)
+    if o.cursor >= count { o.due_us = now_us + std.num.min(rto_us << std.num.min(o.tries, 3), 300_000) }
+    .Some((o.first + at.to_u32(), move picked))
+}
+
+/// The receiving side of a reliable stream.
+@derive(Copy)
+priv struct Inbox { next: u32 = 1, confirm: bool = false }
+
+/// `count` items from `first` on arrived. Gives how many of them to skip because they were here before, or `.None` when
+/// there is nothing new or some before them are missing.
+priv fn in_accept(mut i: Inbox, first: u32, count: u64) -> Option<u64> {
+    i.confirm = true
+    if first > i.next { return .None }
+    let skip = (i.next - first).to_u64()
+    if skip >= count { return .None }
+    i.next = first + count.to_u32()
+    .Some(skip)
+}
+
+/// A value of which only the newest counts. Nobody would notice that the last one was lost, so after the last change it is
+/// sent `NEWEST_TIMES` in all, twice soon and then for a little longer than `LOST_US`. So either one of them arrives or the
+/// connection counts as lost.
+@derive(Copy)
+priv struct Newest<T> { value: Option<T>, left: u64 = 0, due_us: u64 = 0, sent_us: u64 = 0 }
+
+priv const NEWEST_TIMES: u64 = 8
+/// The shortest time between two changes.
+priv const NEWEST_GAP_US: u64 = 4000
+
+priv fn newest_new<T>() -> Newest<T> { Newest { value: .None } }
+priv fn newest_set<T>(mut n: Newest<T>, move value: T, now_us: u64) {
+    n.value = .Some(move value)
+    n.due_us = std.num.max(now_us, n.sent_us + NEWEST_GAP_US)
+    n.left = NEWEST_TIMES
+}
+priv fn newest_wake<T>(n: Newest<T>) -> u64 { if n.left == 0 { std.u64.MAX } else { n.due_us } }
+priv fn newest_take<T: std.Copy>(mut n: Newest<T>, now_us: u64) -> Option<T> {
+    if n.left == 0 || now_us < n.due_us { return .None }
+    n.left -= 1
+    n.sent_us = now_us
+    n.due_us = now_us + match n.left { 7 => 25_000u64, 6 => 75_000u64, _ => 400_000u64 }
+    n.value
+}
+
+/// The round trip, and how far the other clock is ahead.
+priv struct Timing {
+    /// `sent_us` of the pings that have no answer yet.
+    asked: Vec<u64>,
+    due_us: u64 = 0,
+    /// 0 before the first answer.
+    rtt_us: u64 = 0,
+    var_us: u64 = 0,
+    /// Round trips and clock differences of the last pings.
+    samples: Vec<(u64, i64)>,
+    /// Pings to answer: their `sent_us` and when they came.
+    answers: Vec<(u64, u64)>,
+}
+
+priv fn time_new() -> Timing { Timing { asked: [], samples: [], answers: [] } }
+priv fn time_rtt(t: Timing) -> u64 { if t.rtt_us == 0 { FIRST_RTT_US } else { t.rtt_us } }
+/// How long to wait for an answer before asking again.
+priv fn time_rto(t: Timing) -> u64 { std.num.clamp(time_rtt(t) + 4 * t.var_us, 20_000, 300_000) }
+
+/// Starts over with asking, for example on a new way there. What was measured stays until there is something better.
+priv fn time_restart(mut t: Timing, now_us: u64) {
+    t.asked = []
+    t.answers = []
+    t.due_us = now_us
+}
+
+priv fn time_asked(mut t: Timing, ping: remote.wire.Ping, now_us: u64) {
+    if t.answers.len() < 8 { t.answers.push((ping.sent_us, now_us)) }
+}
+
+priv fn time_ping(mut t: Timing, now_us: u64) -> Option<remote.wire.Ping> {
+    if now_us < t.due_us { return .None }
+    t.due_us = now_us + PING_US
+    if t.asked.len() >= 16 { t.asked.drop_front(1) }
+    t.asked.push(now_us)
+    .Some(remote.wire.Ping { sent_us: now_us })
+}
+
+priv fn time_pong(mut t: Timing, pong: remote.wire.Pong, now_us: u64) {
+    let .Some(i) = t.asked.find_index({ at => at == pong.asked_us }) else { return }
+    let _ = t.asked.try_remove(i)
+    let whole = since(now_us, pong.asked_us)
+    let held = pong.answered_us - pong.received_us
+    if held > whole { return }
+    let rtt = std.num.max(whole - held, 1)
+    if t.rtt_us == 0 {
+        t.rtt_us = rtt
+        t.var_us = rtt / 4
+    } else {
+        let off = if rtt > t.rtt_us { rtt - t.rtt_us } else { t.rtt_us - rtt }
+        t.var_us = (3 * t.var_us + off) / 4
+        t.rtt_us = std.num.max((7 * t.rtt_us + rtt) / 8, 1)
+    }
+    if t.samples.len() >= 16 { t.samples.drop_front(1) }
+    t.samples.push((rtt, clock_ahead(pong, now_us)))
+}
+
+/// How far the other clock is ahead of ours, if both ways take the same time.
+@overflow(wrap)
+priv fn clock_ahead(pong: remote.wire.Pong, now_us: u64) -> i64 {
+    (pong.received_us - pong.asked_us).to_i64() / 2 + (pong.answered_us - now_us).to_i64() / 2
+}
+
+/// A time of the other clock on ours, by the quickest of the last pings. `.None` before the first answer.
+@overflow(wrap)
+priv fn time_local(t: Timing, other_us: u64) -> Option<u64> {
+    let best: Option<(u64, i64)> = .None
+    for s in t.samples {
+        let better = match best { .None => true, .Some(b) => s.0 < b.0 }
+        if better { best = .Some(s) }
+    }
+    let .Some(b) = best else { return .None }
+    .Some(other_us - b.1.to_u64())
+}
+
+/// The bytes of an item on the wire.
+priv fn control_cost(_c: remote.wire.Control) -> u64 { 17 }
+priv fn input_cost(e: remote.wire.InputEvent) -> u64 {
+    match e { .Text(s) => 3 + s.len(), _ => 7 }
+}
+
+/// Whether the wire takes this event or item, so that a bad one never blocks a stream.
+priv fn can_send(from: remote.wire.Side, move message: remote.wire.Message) -> bool {
+    let out: Vec<u8> = []
+    (try remote.wire.write(mut out, from, remote.wire.Packet { session: 1, number: 1, message })) is .Ok(_)
+}

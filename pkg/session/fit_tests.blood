@@ -1,0 +1,103 @@
+/// The session between the simulated source and sink of `remote.sim`, through the interfaces that the real ones have; and
+/// what it costs in time on several networks.
+namespace remote.session
+
+test "a simulated source and sink work through the session" (seed: u64) {
+    provide { remote.sim.ManualClock, remote.sim.SimSource, remote.sim.SimSink } {
+        let host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, seed + 1)
+        let viewer = Viewer.new(ViewerSettings { codecs: codecs(), largest: big() }, seed + 2, 0)
+        let shape = remote.sim.LinkShape { jitter_us: 3000, loss_permille: 20, twice_permille: 10 }
+        let up = remote.sim.Link.new(shape, seed + 3)
+        let down = remote.sim.Link.new(shape, seed + 4)
+        let packet: Vec<u8> = []
+        let running = false
+        for _ in 0..10_000u64 {
+            let now = remote.seams.PacketClock.now_us()
+            while up.receive(now) is .Some(p) { host.receive(address(1), p, now) }
+            if running {
+                while remote.seams.HostSource.next(0)? is .Some(event) {
+                    match event {
+                        .Stream(c) => { assert host.stream(c) }
+                        .Frame(f) => host.frame(f.clone(), now)
+                        .Pointer(at) => host.pointer(at, now)
+                        .Shape(image) => { assert host.shape(image.clone()) }
+                        .Status(s) => host.status(s)
+                    }
+                }
+            }
+            while host.next_event() is .Some(e) {
+                match e {
+                    .Ask { caller } => host.answer(caller, .Allowed { device: "mac" }, now)
+                    .Start(wanted) => { remote.seams.HostSource.start(wanted)?; running = true }
+                    .Stop => { remote.seams.HostSource.stop(); running = false }
+                    .BuildOn(n) => remote.seams.HostSource.build_on(n)
+                    _ => ()
+                }
+            }
+            while host.next_packet(now, mut packet) is .Some(_) { down.send(now, packet) }
+            while down.receive(now) is .Some(p) { viewer.receive(p, now) }
+            while viewer.next_event() is .Some(e) {
+                match move e {
+                    .Stream(c) => remote.seams.ViewerSink.open(c)?
+                    .Frame(f) => remote.seams.ViewerSink.show(move f)?
+                    _ => ()
+                }
+            }
+            while remote.seams.ViewerSink.poll() is .Some(e) {
+                assert e is .Shown { .. }
+            }
+            while viewer.next_packet(now, mut packet) { up.send(now, packet) }
+            remote.sim.ClockControl.advance(1000)
+        }
+        // Ten seconds at 60 a second, less the time to connect.
+        assert remote.sim.SinkControl.decoded().len() > 550
+    }
+}
+
+/// `blood test remote.session -k "measured" --show-output` prints the table of `docs/proofs/session.md`.
+@timeout(ms: 60_000)
+test "measured: delays and stops on five networks" {
+    let nets: Vec<(str, remote.sim.LinkShape)> = [
+        ("quiet     6 ms, +0..1, no loss", remote.sim.LinkShape { jitter_us: 1000 }),
+        ("home      6 ms, +0..8, 0.5%", remote.sim.LinkShape { jitter_us: 8000, loss_permille: 5, twice_permille: 2 }),
+        ("bad       6 ms, +0..8, 3%", remote.sim.LinkShape { jitter_us: 8000, loss_permille: 30, twice_permille: 30 }),
+        ("very bad  6 ms, +0..20, 10%", remote.sim.LinkShape { jitter_us: 20_000, loss_permille: 100, twice_permille: 30 }),
+        ("far      40 ms, +0..10, 1%", remote.sim.LinkShape { delay_us: 40_000, jitter_us: 10_000, loss_permille: 10 }),
+    ]
+    for net in nets {
+        let delays: Vec<u64> = []
+        let keys: Vec<u64> = []
+        let shown: u64 = 0
+        let made: u64 = 0
+        let freeze: u64 = 0
+        let complete: u64 = 0
+        let repeated: u64 = 0
+        for seed in 0..4u64 {
+            let w = pair(net.1, seed)
+            // The mean of a 40 Mbit/s stream.
+            w.screen.small_len = 80_000
+            let first = w.screen.frame.to_u64()
+            let before = w.seats[0].decoded.len()
+            w.seats[0].delays = []
+            w.seats[0].last_us = w.now
+            for i in 0..60u64 {
+                let from = w.now
+                let count = w.applied.len()
+                assert press(mut w, 0, 4, i % 2 == 0)
+                while w.applied.len() == count { run(mut w, 250) }
+                keys.push(w.now - from)
+                run(mut w, 100_000)
+            }
+            let s = w.seats[0]
+            assert s.wrong == 0 && s.log.len() == 1
+            for d in s.delays { delays.push(d) }
+            made += w.screen.frame.to_u64() - first
+            shown += s.decoded.len() - before
+            freeze = std.num.max(freeze, s.freeze_us)
+            complete += w.screen.complete - 1
+            repeated += w.host.numbers().repeated
+        }
+        let _ = dbg("${net.0}: frames $shown of $made, picture ${share(delays, 50)} / ${share(delays, 95)} / ${share(delays, 99)} us, longest stop $freeze us, key ${share(keys, 50)} / ${share(keys, 95)} / ${share(keys, 100)} us, parts again $repeated, complete again $complete")
+        assert shown * 100 >= made * 90
+    }
+}

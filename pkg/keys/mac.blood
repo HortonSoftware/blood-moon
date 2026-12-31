@@ -1,0 +1,163 @@
+/// A Mac's keyboard, as a Windows computer should feel it.
+///
+/// - Command with C, V, X, A, Z, F or S arrives as Ctrl.
+/// - Command with any other key, and Command pressed alone, is the Windows key.
+/// - Command-Tab stays on the Mac. Command-Q asks to leave. Command-L does nothing yet, because it would lock the host.
+/// - The number pad always means digits, because a Mac has no Num Lock. Its Clear key isn't sent.
+///
+/// Letters go by their place on a US keyboard.
+namespace remote.keys
+
+/// What to do about a key.
+@derive(Eq, Show)
+pub enum MacAct {
+    Send(remote.wire.InputEvent),
+    /// Command-Q: leave the session.
+    Leave,
+}
+
+@derive(Copy, Eq)
+priv enum Sent { Key(u8), Pad(remote.wire.PadKey), Nothing }
+
+/// A key that is down, what the host was told, and whether Command was down with it.
+@derive(Copy)
+priv struct Press { code: u16, sent: Sent, command: bool }
+
+/// What Command stands for while it is down.
+@derive(Copy, Eq)
+priv enum Command { Undecided, Ctrl, Windows }
+
+pub struct MacKeyboard {
+    priv iso: bool,
+    /// The keys that aren't modifiers.
+    priv presses: Vec<Press>,
+    /// The modifiers that a finger is on, and the ones that are down on the host, from `LEFT_CTRL` on.
+    priv fingers: [bool; 8],
+    priv host: [bool; 8],
+    priv command: Command,
+    /// Command is down and nothing else has happened since.
+    priv alone: bool,
+}
+
+/// `iso`: see `from_mac`.
+pub fn MacKeyboard.new(iso: bool) -> MacKeyboard {
+    MacKeyboard {
+        iso,
+        presses: [],
+        fingers: [false, false, false, false, false, false, false, false],
+        host: [false, false, false, false, false, false, false, false],
+        command: .Undecided,
+        alone: false,
+    }
+}
+
+priv fn command_down(m: MacKeyboard) -> bool { m.fingers[3] || m.fingers[7] }
+
+priv fn send_key(mut out: Vec<MacAct>, sent: Sent, down: bool) {
+    match sent {
+        .Key(usage) => out.push(.Send(.Key { usage, down }))
+        .Pad(key) => out.push(.Send(.Pad { key, down }))
+        .Nothing => ()
+    }
+}
+
+/// Makes the host's modifiers what they should be. Ups go first.
+priv fn match_modifiers(mut m: MacKeyboard, mut out: Vec<MacAct>) {
+    for down in [false, true] {
+        for i in 0..8u64 {
+            let want = match i {
+                0 => m.fingers[0] || m.command == .Ctrl
+                3 => m.command == .Windows
+                7 => false
+                _ => m.fingers[i]
+            }
+            if want == down && m.host[i] != want {
+                m.host[i] = want
+                send_key(mut out, .Key(LEFT_CTRL + i.to_u8()), want)
+            }
+        }
+    }
+}
+
+/// Lets go of every key that was pressed with Command: macOS often doesn't tell when those come up.
+priv fn drop_command_keys(mut m: MacKeyboard, mut out: Vec<MacAct>) {
+    for p in m.presses { if p.command { send_key(mut out, p.sent, false) } }
+    m.presses.retain { p => !p.command }
+}
+
+priv fn is_shortcut(usage: u8) -> bool { usage is 0x06 | 0x19 | 0x1B | 0x04 | 0x1D | 0x09 | 0x16 }
+
+/// A key went down or up. A held key may come down again and again. Adds what to do to `out`.
+pub fn MacKeyboard.key(mut m: MacKeyboard, code: u16, down: bool, mut out: Vec<MacAct>) {
+    let .Some(usage) = from_mac(code, m.iso) else { return }
+    if usage == CAPS_LOCK || usage == NUM_LOCK { return }
+    if is_modifier(usage) { modifier(mut m, usage, down, mut out); return }
+    let held = m.presses.find_index({ p => p.code == code })
+    if !down {
+        let .Some(i) = held else { return }
+        send_key(mut out, m.presses[i].sent, false)
+        let _ = m.presses.try_remove(i)
+        return
+    }
+    m.alone = false
+    if held is .Some(i) {
+        match_modifiers(mut m, mut out)
+        send_key(mut out, m.presses[i].sent, true)
+        return
+    }
+    let command = command_down(m)
+    let sent: Sent = match pad_key(usage) { .Some(key) => .Pad(key), .None => .Key(usage) }
+    if command {
+        drop_command_keys(mut m, mut out)
+        match usage {
+            // Q, L and Tab.
+            0x14 => { out.push(.Leave); sent = .Nothing }
+            0x0F | 0x2B => sent = .Nothing
+            _ => m.command = if is_shortcut(usage) { .Ctrl } else { .Windows }
+        }
+    }
+    match_modifiers(mut m, mut out)
+    m.presses.push(Press { code, sent, command })
+    send_key(mut out, sent, true)
+}
+
+priv fn modifier(mut m: MacKeyboard, usage: u8, down: bool, mut out: Vec<MacAct>) {
+    let i = (usage - LEFT_CTRL).to_u64()
+    if m.fingers[i] == down { return }
+    let before = command_down(m)
+    m.fingers[i] = down
+    let after = command_down(m)
+    if before == after {
+        m.alone = false
+    } else if after {
+        m.alone = true
+        for f in [0u64, 1, 2, 4, 5, 6] { if m.fingers[f] { m.alone = false } }
+    } else {
+        drop_command_keys(mut m, mut out)
+        if m.alone {
+            m.command = .Windows
+            match_modifiers(mut m, mut out)
+        }
+        m.command = .Undecided
+        m.alone = false
+    }
+    match_modifiers(mut m, mut out)
+}
+
+/// The pointer was used, so a Command that is down isn't pressed alone.
+pub fn MacKeyboard.pointer_used(mut m: MacKeyboard) { m.alone = false }
+
+/// The picture lost the keyboard. Everything is let go, here and on the host.
+pub fn MacKeyboard.lost_focus(mut m: MacKeyboard, mut out: Vec<MacAct>) {
+    m = MacKeyboard.new(m.iso)
+    out.push(.Send(.ReleaseAll))
+}
+
+/// The connection broke, so the host let go of everything by itself. The modifiers that fingers are still on go down again
+/// with the next key.
+pub fn MacKeyboard.host_released(mut m: MacKeyboard) {
+    m.presses = []
+    m.host = [false, false, false, false, false, false, false, false]
+    m.command = .Undecided
+    m.alone = false
+}

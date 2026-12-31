@@ -1,0 +1,630 @@
+/// What a session promises, over networks that lose, delay, repeat and reorder packets.
+namespace remote.session
+
+priv const GOOD: remote.sim.LinkShape = remote.sim.LinkShape { delay_us: 6000, jitter_us: 1000 }
+priv const BAD: remote.sim.LinkShape = remote.sim.LinkShape { delay_us: 6000, jitter_us: 8000, loss_permille: 30, twice_permille: 30 }
+priv const DEAD: remote.sim.LinkShape = remote.sim.LinkShape { loss_permille: 1000 }
+
+test "a viewer connects and sees every frame in order" (seed: u64) {
+    let w = pair(GOOD, seed)
+    run(mut w, 4_000_000)
+    let s = w.seats[0]
+    assert s.wrong == 0
+    assert s.log[0] == .Connected { resumed: false }
+    assert s.streams == [1u16]
+    assert s.decoded.len() >= 298
+    for i in 0..s.decoded.len() { assert s.decoded[i].to_u64() == i + 1 }
+    assert share(s.delays, 50) < 10_000
+    assert w.screen.complete == 1 && w.screen.orders == 0
+    assert w.log[1] == .ReleaseAll
+    assert w.log[2] == .Joined { device: "mac", resumed: false }
+    assert s.viewer.numbers().rtt_us > 11_000 && s.viewer.numbers().rtt_us < 16_000
+}
+
+test "loss, overtaking and copies are repaired" (seed: u64) {
+    let w = pair(BAD, seed)
+    run(mut w, 10_000_000)
+    let s = w.seats[0]
+    assert s.wrong == 0
+    assert s.log.len() == 1
+    // Nearly all frames, and never a long stop.
+    assert s.decoded.len() * 100 > w.screen.frame.to_u64() * 90
+    assert s.freeze_us < 300_000
+    assert share(s.delays, 95) < 120_000
+}
+
+test "keys arrive once and in order through a very bad network" (seed: u64) {
+    let shape = remote.sim.LinkShape { delay_us: 10_000, jitter_us: 20_000, loss_permille: 200, twice_permille: 100 }
+    let w = pair(shape, seed)
+    let want: Vec<remote.wire.InputEvent> = []
+    for i in 0..200u64 {
+        let usage = (4 + i % 26).to_u8()
+        assert press(mut w, 0, usage, true)
+        run(mut w, 7000)
+        assert press(mut w, 0, usage, false)
+        run(mut w, 9000)
+        want.push(.Key { usage, down: true })
+        want.push(.Key { usage, down: false })
+    }
+    run(mut w, 1_500_000)
+    assert w.applied == want
+    assert w.held.is_empty()
+}
+
+test "the last frame before the screen rests arrives, whatever got lost" (seed: u64) {
+    let w = pair(remote.sim.LinkShape { jitter_us: 2000, loss_permille: 100 }, seed)
+    // Small changes in one packet each, then nothing for a while.
+    w.screen.small_len = 600
+    for _ in 0..20u64 {
+        run(mut w, 90_000)
+        w.screen.rests = true
+        run(mut w, 1_000_000)
+        let s = w.seats[0]
+        assert s.decoded[s.decoded.len() - 1] == w.screen.frame
+        w.screen.rests = false
+    }
+    assert w.seats[0].wrong == 0
+}
+
+test "after a burst of loss the encoder builds on a frame the viewer has" (seed: u64) {
+    let w = pair(GOOD, seed)
+    for _ in 0..5u64 {
+        set_net(mut w, 0, DEAD)
+        run(mut w, 800_000)
+        set_net(mut w, 0, GOOD)
+        run(mut w, 700_000)
+        let s = w.seats[0]
+        assert s.wrong == 0
+        assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 2
+    }
+    assert w.seats[0].log.len() == 1
+    // Never a complete picture again.
+    assert w.screen.complete == 1 && w.screen.orders >= 5
+}
+
+test "a frame that the decoder refuses is replaced" {
+    let w = pair(GOOD, 3)
+    let bad = w.seats[0].decoded[w.seats[0].decoded.len() - 1]
+    w.seats[0].viewer.broken(bad)
+    run(mut w, 200_000)
+    let s = w.seats[0]
+    assert w.screen.orders == 1
+    assert w.log[w.log.len() - 1] == .BuildOn(bad - 1)
+    assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 2
+    // The next one shown after it doesn't build on it.
+    assert s.wrong == 0
+}
+
+test "a held key is let go when the connection breaks, and nothing old is typed later" (seed: u64) {
+    let w = pair(GOOD, seed)
+    assert press(mut w, 0, 0xE1, true)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 50_000)
+    assert !w.held.is_empty()
+    set_net(mut w, 0, DEAD)
+    // Typed before anyone can know, and while it is known.
+    assert press(mut w, 0, 5, true)
+    run(mut w, 2_100_000)
+    assert w.held.is_empty()
+    assert w.seats[0].viewer.stage() == .Reconnecting
+    assert !press(mut w, 0, 6, true)
+    run(mut w, 5_000_000)
+    let before = w.applied.len()
+    set_net(mut w, 0, GOOD)
+    run(mut w, 1_500_000)
+    let s = w.seats[0]
+    assert s.viewer.stage() == .Connected
+    assert s.log == [ViewerEvent.Connected { resumed: false }, .Lost, .Connected { resumed: true }]
+    assert w.applied.len() == before
+    assert w.held.is_empty()
+    // It works again, and the picture is back.
+    assert press(mut w, 0, 7, true)
+    assert press(mut w, 0, 7, false)
+    run(mut w, 100_000)
+    assert w.applied.len() == before + 2 && w.held.is_empty()
+    assert w.screen.frame - w.seats[0].decoded[w.seats[0].decoded.len() - 1] <= 2
+    assert w.seats[0].wrong == 0
+}
+
+test "a packet that was stuck in the network for seconds types nothing" {
+    let w = pair(GOOD, 4)
+    // The next key takes three seconds to arrive.
+    w.seats[0].up.set_shape(remote.sim.LinkShape { delay_us: 3_000_000 })
+    assert press(mut w, 0, 4, true)
+    run(mut w, 1000)
+    set_net(mut w, 0, DEAD)
+    run(mut w, 2_500_000)
+    set_net(mut w, 0, GOOD)
+    run(mut w, 3_000_000)
+    assert w.seats[0].viewer.stage() == .Connected
+    assert w.applied.is_empty() && w.held.is_empty()
+}
+
+test "a packet from before the break that comes just after it types nothing" {
+    let w = pair(GOOD, 19)
+    assert press(mut w, 0, 4, true)
+    let old: Vec<u8> = []
+    assert w.seats[0].viewer.next_packet(w.now, mut old)
+    assert remote.wire.parse(old, .Viewer)?.message is .Input(_)
+    w.seats[0].asleep = true
+    run(mut w, 3_000_000)
+    w.seats[0].asleep = false
+    while count_host(w, .Joined { device: "mac", resumed: true }) == 0 { run(mut w, 100) }
+    // The host is ready again, and the viewer doesn't know it yet.
+    w.host.receive(address(0), old, w.now + AHEAD_US)
+    run(mut w, 500_000)
+    assert w.applied.is_empty() && w.held.is_empty()
+}
+
+test "one lost packet before the screen rests is made good within 80 ms" {
+    let w = pair(GOOD, 20)
+    w.screen.rests = true
+    w.screen.small_len = 600
+    for i in 0..20u64 {
+        run(mut w, 300_000 + i * 13_000)
+        w.seats[0].down.set_shape(DEAD)
+        give_frame(mut w)
+        turn(mut w)
+        w.seats[0].down.set_shape(GOOD)
+        run(mut w, 80_000)
+        let s = w.seats[0]
+        assert s.decoded[s.decoded.len() - 1] == w.screen.frame
+    }
+}
+
+test "a session survives a new address" {
+    let w = pair(GOOD, 5)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 50_000)
+    w.seats[0].address = address(50)
+    // The host doesn't listen to the new address before it has asked who that is.
+    run(mut w, 4_000_000)
+    assert w.asked == 2
+    assert w.seats[0].viewer.stage() == .Connected
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+    assert w.held.is_empty()
+}
+
+test "the viewer sleeps for ten minutes and comes back at once" (seed: u64) {
+    let w = pair(GOOD, seed)
+    assert press(mut w, 0, 0xE3, true)
+    run(mut w, 50_000)
+    w.seats[0].asleep = true
+    run(mut w, 600_000_000)
+    assert w.held.is_empty()
+    assert !w.screen.on
+    w.seats[0].asleep = false
+    w.seats[0].last_us = w.now
+    run(mut w, 200_000)
+    let s = w.seats[0]
+    assert s.log == [ViewerEvent.Connected { resumed: false }, .Lost, .Connected { resumed: true }]
+    assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 2
+    assert s.wrong == 0
+}
+
+test "a clock that stops while the computer sleeps costs two seconds more" {
+    let w = pair(GOOD, 6)
+    w.seats[0].asleep = true
+    run(mut w, 600_000_000)
+    w.seats[0].asleep = false
+    w.seats[0].behind_us = 600_000_000
+    run(mut w, 2_300_000)
+    let s = w.seats[0]
+    assert count_viewer(s, .Connected { resumed: true }) == 1
+    assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 2
+    assert s.wrong == 0
+}
+
+test "the host sleeps with a key held, and lets go of it before anything else" {
+    let w = pair(GOOD, 7)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 50_000)
+    w.host_asleep = true
+    run(mut w, 1_000_000)
+    // Still connected, as far as the viewer knows.
+    assert press(mut w, 0, 5, true)
+    run(mut w, 60_000_000)
+    let before = w.applied.len()
+    w.host_asleep = false
+    run(mut w, 1_500_000)
+    assert w.held.is_empty()
+    assert w.applied.len() == before
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+}
+
+test "a second device takes over, and the first one is told" (seed: u64) {
+    let w = pair(BAD, seed)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 300_000)
+    assert !w.held.is_empty()
+    let b = sit(mut w, "phone", BAD, seed + 50)
+    run(mut w, 1_500_000)
+    assert w.held.is_empty()
+    assert w.host.viewer() == .Some("phone")
+    assert w.seats[b].viewer.stage() == .Connected
+    assert w.seats[0].viewer.stage() == .Ended
+    assert count_viewer(w.seats[0], .Ended(.TakenOver)) == 1
+    assert count_viewer(w.seats[0], .Lost) == 0
+    assert !press(mut w, 0, 5, true)
+    run(mut w, 1_000_000)
+    let s = w.seats[b]
+    assert s.wrong == 0
+    // Complete pictures for the two starts, and now and then one more when the first got lost.
+    assert w.screen.complete <= 3
+    assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 12
+}
+
+test "a device that wakes up doesn't throw out the one that took over" (seed: u64) {
+    let w = pair(GOOD, seed)
+    w.seats[0].asleep = true
+    run(mut w, 10_000_000)
+    let b = sit(mut w, "phone", GOOD, seed + 50)
+    run(mut w, 10_000_000)
+    w.seats[0].asleep = false
+    run(mut w, 1_000_000)
+    assert w.seats[0].log == [ViewerEvent.Connected { resumed: false }, .Lost, .Ended(.TakenOver)]
+    assert w.host.viewer() == .Some("phone")
+    assert w.seats[b].log == [ViewerEvent.Connected { resumed: false }]
+    // Asking anew is a wish of the person, and does take over.
+    let c = sit(mut w, "mac", GOOD, seed + 60)
+    run(mut w, 1_000_000)
+    assert w.host.viewer() == .Some("mac")
+    assert w.seats[c].viewer.stage() == .Connected
+    assert w.seats[b].viewer.stage() == .Ended
+}
+
+test "after the host restarted, waking up doesn't throw out another device" {
+    let w = pair(GOOD, 8)
+    w.seats[0].asleep = true
+    run(mut w, 1_000_000)
+    w.host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 999)
+    let b = sit(mut w, "phone", GOOD, 9)
+    run(mut w, 5_000_000)
+    w.seats[0].asleep = false
+    run(mut w, 3_000_000)
+    assert w.host.viewer() == .Some("phone")
+    assert w.seats[0].viewer.stage() == .Reconnecting
+    assert count_viewer(w.seats[0], .Refused(.NotReady)) >= 2
+    // It gets in when the place is free.
+    w.seats[b].viewer.close(w.now)
+    run(mut w, 2_500_000)
+    assert w.host.viewer() == .Some("mac")
+    assert count_viewer(w.seats[0], .Connected { resumed: false }) == 2
+    assert w.seats[0].wrong == 0
+}
+
+test "whoever isn't allowed in hears nothing" {
+    let w = world(1)
+    let _ = sit(mut w, "stranger", GOOD, 1)
+    run(mut w, 5_000_000)
+    assert w.asked >= 5
+    assert w.sent.is_empty()
+    assert w.seats[0].viewer.stage() == .Connecting
+    // And a stranger with the right session number but the wrong address does nothing either.
+    let v = pair(GOOD, 1)
+    let packet: Vec<u8> = []
+    let key = remote.wire.Message.Input(remote.wire.InputBatch { first: 1, items: [.Key { usage: 4, down: true }] })
+    remote.wire.write(mut packet, .Viewer, remote.wire.Packet { session: v.host.guest.session, number: 5000, message: key })?
+    v.host.receive(address(77), packet, v.now + AHEAD_US)
+    assert v.host.next_event() is .None
+    assert v.host.numbers().strange_packets == 1
+}
+
+test "late copies of an old hello change nothing" {
+    let w = world(2)
+    let _ = sit(mut w, "mac", GOOD, 2)
+    let hello: Vec<u8> = []
+    assert w.seats[0].viewer.next_packet(w.now, mut hello)
+    w.seats[0].up.send(w.now, hello)
+    run(mut w, 1_000_000)
+    let session = w.host.guest.session
+    let sent = w.seats[0].decoded.len()
+    w.host.receive(address(0), hello, w.now + AHEAD_US)
+    run(mut w, 500_000)
+    assert w.host.guest.session == session
+    assert w.asked == 1 && w.seats[0].decoded.len() > sent + 25
+    // Also after another device came.
+    let _ = sit(mut w, "phone", GOOD, 3)
+    run(mut w, 1_000_000)
+    w.host.receive(address(0), hello, w.now + AHEAD_US)
+    run(mut w, 500_000)
+    assert w.host.viewer() == .Some("phone")
+}
+
+test "packets leave no faster than the pace" (seed: u64) {
+    let w = pair(BAD, seed)
+    w.screen.complete_len = 1_500_000
+    w.screen.small_len = 80_000
+    w.host.events.push_back(.BuildOn(0))
+    run(mut w, 2_000_000)
+    // 60 Mbit/s: 7.5 bytes a microsecond. Over every stretch of time, with the burst and one packet more.
+    let from: u64 = 0
+    let total: u64 = 0
+    let most: u64 = 0
+    for to in 0..w.sent.len() {
+        total += w.sent[to].1
+        while w.sent[to].0 - w.sent[from].0 > 20_000 { total -= w.sent[from].1; from += 1 }
+        most = std.num.max(most, total)
+    }
+    assert most <= (20_000 + BURST_US) * 75 / 10 + 2 * remote.wire.MAX_PACKET + 2000
+    // And it does use it.
+    assert most >= 20_000 * 75 / 10
+    assert w.seats[0].wrong == 0
+}
+
+test "a source that makes too much loses frames, not the picture" {
+    let w = pair(GOOD, 11)
+    // 96 Mbit/s into 60.
+    w.screen.small_len = 200_000
+    run(mut w, 5_000_000)
+    let s = w.seats[0]
+    assert s.wrong == 0
+    assert w.host.numbers().skipped > 0
+    assert w.screen.complete == 1
+    assert s.decoded.len() > 150
+    assert share(s.delays, 95) < 400_000
+}
+
+test "a complete picture of several megabytes gets through" {
+    let w = pair(BAD, 12)
+    w.screen.complete_len = 4_000_000
+    w.host.events.push_back(.BuildOn(0))
+    run(mut w, 3_000_000)
+    let s = w.seats[0]
+    assert s.wrong == 0
+    assert w.screen.complete == 2
+    assert w.screen.frame - s.decoded[s.decoded.len() - 1] <= 12
+}
+
+test "view only stays so after a reconnect" {
+    let w = pair(GOOD, 13)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 50_000)
+    w.seats[0].viewer.set_view_only(true)
+    run(mut w, 100_000)
+    // The host itself drops input now, whatever a viewer sends.
+    assert w.held.is_empty() && w.host.guest.view_only
+    assert !press(mut w, 0, 5, true)
+    w.seats[0].asleep = true
+    run(mut w, 5_000_000)
+    w.seats[0].asleep = false
+    run(mut w, 500_000)
+    assert w.seats[0].viewer.stage() == .Connected
+    assert w.host.guest.view_only
+    let packet: Vec<u8> = []
+    let next = w.host.guest.input_in.next
+    let key = remote.wire.Message.Input(remote.wire.InputBatch { first: next, items: [.Key { usage: 4, down: true }] })
+    remote.wire.write(mut packet, .Viewer, remote.wire.Packet { session: w.host.guest.session, number: 90_000, message: key })?
+    w.host.receive(address(0), packet, w.now + AHEAD_US)
+    assert w.host.next_event() is .None
+    w.seats[0].viewer.set_view_only(false)
+    run(mut w, 100_000)
+    assert !w.host.guest.view_only
+}
+
+test "the pointer ends where it was put, and no scrolling is lost" (seed: u64) {
+    let w = pair(remote.sim.LinkShape { jitter_us: 9000, loss_permille: 100, twice_permille: 50 }, seed)
+    for i in 1..=300u64 {
+        let at = remote.wire.Spot { x: (i * 100).to_u16(), y: i.to_u16() }
+        let _ = w.seats[0].viewer.motion(remote.wire.Motion { at, scroll_x: 0, scroll_y: i.to_i64() * 120 }, w.now)
+        if i % 50 == 0 {
+            let _ = w.seats[0].viewer.input(.Button { button: .Left, down: true, at }, w.now)
+            let _ = w.seats[0].viewer.input(.Button { button: .Left, down: false, at }, w.now)
+        }
+        run(mut w, 1000)
+    }
+    run(mut w, 1_000_000)
+    let last = w.motions[w.motions.len() - 1]
+    assert last == remote.wire.Motion { at: remote.wire.Spot { x: 30_000, y: 300 }, scroll_x: 0, scroll_y: 36_000 }
+    assert w.wheel == 36_000
+    // Newer places never give way to older ones.
+    for i in 1..w.motions.len() { assert w.motions[i].scroll_y >= w.motions[i - 1].scroll_y }
+    // At most one place every 4 ms.
+    assert w.motions.len() < 100
+    assert w.applied.len() == 12 && w.held.is_empty()
+}
+
+test "scrolling while the connection is away isn't made up for later" {
+    let w = pair(GOOD, 14)
+    let at = remote.wire.Spot { x: 1, y: 1 }
+    assert w.seats[0].viewer.motion(remote.wire.Motion { at, scroll_x: 0, scroll_y: 120 }, w.now)
+    run(mut w, 100_000)
+    set_net(mut w, 0, DEAD)
+    run(mut w, 3_000_000)
+    assert !w.seats[0].viewer.motion(remote.wire.Motion { at, scroll_x: 0, scroll_y: 12_000 }, w.now)
+    set_net(mut w, 0, GOOD)
+    run(mut w, 1_500_000)
+    assert w.seats[0].viewer.motion(remote.wire.Motion { at, scroll_x: 0, scroll_y: 12_120 }, w.now)
+    run(mut w, 100_000)
+    // One notch before and one after.
+    assert w.wheel == 240
+    // Losing the keyboard's focus doesn't scroll again either.
+    assert w.seats[0].viewer.input(.ReleaseAll, w.now)
+    run(mut w, 100_000)
+    assert w.seats[0].viewer.motion(remote.wire.Motion { at, scroll_x: 0, scroll_y: 12_000 }, w.now)
+    run(mut w, 100_000)
+    assert w.wheel == 120
+}
+
+test "a pointer image arrives whole, and the pointer keeps moving meanwhile" (seed: u64) {
+    let w = pair(remote.sim.LinkShape { jitter_us: 4000, loss_permille: 150 }, seed)
+    for n in 1..=5u32 {
+        let image = remote.wire.PointerImage {
+            shape: n, blend: .Alpha, width: 64, height: 64, hot_x: 1, hot_y: 1, data: remote.sim.pattern(n, 16_384),
+        }
+        assert w.host.shape(image.clone())
+        w.host.pointer(remote.wire.PointerPlace { shape: n, x: n.to_i32(), y: 5 }, w.now + AHEAD_US)
+        run(mut w, 2_200_000)
+        assert count_viewer(w.seats[0], .Shape(image)) == 1
+        let log = w.seats[0].log
+        assert log[log.len() - 1] == .Pointer(remote.wire.PointerPlace { shape: n, x: n.to_i32(), y: 5 })
+    }
+    // Someone new gets the image that is in use.
+    let b = sit(mut w, "phone", GOOD, seed + 9)
+    run(mut w, 1_000_000)
+    let log = w.seats[b].log
+    assert log[log.len() - 1] == .Pointer(remote.wire.PointerPlace { shape: 5, x: 5, y: 5 })
+}
+
+test "either side can end it, and the other one knows why" (seed: u64) {
+    let shape = remote.sim.LinkShape { jitter_us: 5000, loss_permille: 200 }
+    let w = pair(shape, seed)
+    assert press(mut w, 0, 4, true)
+    run(mut w, 400_000)
+    w.seats[0].viewer.close(w.now)
+    run(mut w, 1_500_000)
+    assert w.seats[0].viewer.stage() == .Ended
+    assert count_host(w, .Left { device: "mac", why: .Closed }) == 1
+    assert w.held.is_empty() && !w.screen.on && w.host.is_quiet()
+    let v = pair(shape, seed + 20)
+    v.host.close(v.now + AHEAD_US)
+    // The host gives up after `LEAVE_US`, even when no confirmation gets through.
+    run(mut v, LEAVE_US + 10_000)
+    assert count_viewer(v.seats[0], .Ended(.Stopping)) == 1
+    assert v.host.is_quiet()
+    let u = pair(shape, seed + 40)
+    u.host.block("mac", u.now + AHEAD_US)
+    run(mut u, 2_000_000)
+    assert count_viewer(u.seats[0], .Ended(.Blocked)) == 1
+}
+
+test "the screen's state is told once, and again to someone new" {
+    let w = pair(GOOD, 15)
+    w.host.status(.Locked)
+    run(mut w, 100_000)
+    assert count_viewer(w.seats[0], .Status(.Locked)) == 1
+    let b = sit(mut w, "phone", GOOD, 16)
+    run(mut w, 500_000)
+    assert count_viewer(w.seats[b], .Status(.Locked)) == 1
+}
+
+test "times of the host are understood here" (seed: u64) {
+    let w = pair(remote.sim.LinkShape { jitter_us: 6000 }, seed)
+    run(mut w, 3_000_000)
+    let .Some(here) = w.seats[0].viewer.local_time(w.now + AHEAD_US) else { fail std.NotFound {} }
+    let off = if here > w.now { here - w.now } else { w.now - here }
+    // Half the unevenness at most.
+    assert off <= 3000
+}
+
+test "a host that makes nothing the viewer can decode says so" {
+    let w = world(17)
+    let _ = sit(mut w, "mac", GOOD, 17)
+    let other = ViewerSettings { codecs: remote.wire.CodecSet.new().with(.H264), largest: big() }
+    w.seats[0].viewer = Viewer.new(other, 5, w.now)
+    run(mut w, 1_000_000)
+    assert w.seats[0].viewer.stage() == .Ended
+    assert w.seats[0].log == [ViewerEvent.Refused(.Codec)]
+    assert w.host.viewer() is .None
+}
+
+test "input that the wire can't carry is refused at once" {
+    let w = pair(GOOD, 18)
+    assert !w.seats[0].viewer.input(.Text("a\nb"), w.now)
+    assert !w.seats[0].viewer.input(.Key { usage: 1, down: true }, w.now)
+    assert w.seats[0].viewer.input(.Text("h\u{e9}"), w.now)
+    // More long texts than one packet holds.
+    let long = Vec.filled<u8>(256, 'a').to_str()?
+    for _ in 0..50u64 { assert w.seats[0].viewer.input(.Text(long.clone()), w.now) }
+    run(mut w, 1_000_000)
+    assert w.applied.len() == 51
+}
+
+/// Damages, repeats, drops and swaps what goes to `Host` and `Viewer`, and mixes in valid packets with wild values.
+test "no packet stops the program" (seed: u64) {
+    let state = seed + 1
+    let w = pair(BAD, seed)
+    let old: Vec<Vec<u8>> = []
+    let zeros = Vec.zeroed_u8(remote.wire.PART_LEN)
+    for round in 0..3000u64 {
+        let packet: Vec<u8> = []
+        let session = w.host.guest.session
+        let number = if draw(mut state) % 4 == 0 { edge(mut state) } else { 2000 + round }
+        let up = draw(mut state) % 2 == 0
+        let message = if up { wild_up(mut state) } else { wild_down(mut state, zeros) }
+        let from: remote.wire.Side = if up { .Viewer } else { .Host }
+        if (try remote.wire.write(mut packet, from, remote.wire.Packet { session, number, message })) is .Ok(_) {
+            if draw(mut state) % 3 == 0 {
+                let at = draw(mut state) % packet.len()
+                packet[at] = (draw(mut state) % 256).to_u8()
+            }
+            old.push(packet.clone())
+        }
+        if !old.is_empty() && draw(mut state) % 3 == 0 { packet = old[draw(mut state) % old.len()].clone() }
+        w.host.receive(address(0), packet, w.now + AHEAD_US)
+        w.seats[0].viewer.receive(packet, w.now)
+        // The screen and the hands of `World` check what they get, so only drain here.
+        let out: Vec<u8> = []
+        for _ in 0..50u64 {
+            if w.host.next_packet(w.now + AHEAD_US, mut out) is .None { break }
+            assert remote.wire.parse(out, .Host)?.number > 0
+        }
+        for _ in 0..50u64 {
+            if !w.seats[0].viewer.next_packet(w.now, mut out) { break }
+            assert remote.wire.parse(out, .Viewer)?.number > 0
+        }
+        while w.host.next_event() is .Some(_) { () }
+        if round % 6 == 0 { give_frame(mut w) }
+        while w.seats[0].viewer.next_event() is .Some(_) { () }
+        let _ = w.host.wake_at()
+        let _ = w.seats[0].viewer.wake_at()
+        let _ = w.seats[0].viewer.local_time(draw(mut state))
+        w.now += draw(mut state) % 5000
+    }
+    // All of it went to a live session, not to a closed door.
+    assert w.seats[0].viewer.stage() == .Connected && w.host.viewer() == .Some("mac")
+    assert w.seats[0].viewer.numbers().bad_packets > 100 && w.host.numbers().bad_packets > 100
+}
+
+priv fn edge(mut state: u64) -> u64 {
+    match draw(mut state) % 5 {
+        0 => 1
+        1 => std.u64.MAX
+        2 => std.u32.MAX.to_u64()
+        3 => draw(mut state)
+        _ => draw(mut state) % 100
+    }
+}
+priv fn edge32(mut state: u64) -> u32 { (edge(mut state) & 0xFFFF_FFFF).to_u32() }
+
+priv fn wild_up(mut state: u64) -> remote.wire.Message {
+    match draw(mut state) % 8 {
+        0 => .Refresh(remote.wire.Refresh { lost: edge32(mut state), last_good: edge32(mut state) })
+        1 => {
+            let first = (edge(mut state) % 60_000).to_u16()
+            .Resend(remote.wire.Resend { item: .Frame(edge32(mut state)), ranges: [remote.wire.Parts { first, count: 5000 }] })
+        }
+        2 => .Resend(remote.wire.Resend { item: .Shape(edge32(mut state)), ranges: [remote.wire.Parts { first: 0, count: 65_535 }] })
+        3 => .Report(remote.wire.Report { first: edge(mut state), at_us: edge(mut state), ages: [remote.wire.MISSING, 5, 0] })
+        4 => .Pong(remote.wire.Pong { asked_us: edge(mut state), received_us: 0, answered_us: edge(mut state) })
+        5 => .Confirm(remote.wire.Confirm { stream: .Control, next: edge32(mut state) })
+        6 => .Input(remote.wire.InputBatch { first: edge32(mut state), items: [.CapsLock(true), .ReleaseAll] })
+        _ => .Ping(remote.wire.Ping { sent_us: edge(mut state) })
+    }
+}
+
+priv fn wild_down(mut state: u64, zeros: [u8]) -> remote.wire.Message from { zeros } {
+    match draw(mut state) % 7 {
+        0 | 1 => {
+            let frame = edge32(mut state)
+            let base = edge32(mut state)
+            let len = if draw(mut state) % 3 == 0 { remote.wire.MAX_FRAME } else { 1 + edge(mut state) % 9000 }
+            let index = edge(mut state) % remote.wire.frame_parts(len)
+            .Video(remote.wire.VideoPart {
+                config: 1,
+                frame,
+                base,
+                index: index.to_u16(),
+                frame_len: len.to_u32(),
+                shown_us: 0,
+                encoded_us: edge(mut state),
+                data: zeros[..std.num.min(len - index * remote.wire.PART_LEN, remote.wire.PART_LEN)],
+            })
+        }
+        2 => .Pointer(remote.wire.PointerPlace { shape: edge32(mut state), x: 5, y: -5 })
+        3 => .Pong(remote.wire.Pong { asked_us: edge(mut state), received_us: 0, answered_us: edge(mut state) })
+        4 => .Confirm(remote.wire.Confirm { stream: .Input, next: edge32(mut state) })
+        5 => .Control(remote.wire.ControlBatch { first: edge32(mut state), items: [.Status(.Locked), .Stream(stream_of(9))] })
+        _ => .Ping(remote.wire.Ping { sent_us: edge(mut state) })
+    }
+}

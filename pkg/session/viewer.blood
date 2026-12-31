@@ -1,0 +1,453 @@
+/// The viewer's end of a session.
+namespace remote.session
+
+/// What the viewer says about itself when it connects.
+@derive(Copy)
+pub struct ViewerSettings {
+    pub codecs: remote.wire.CodecSet,
+    pub largest: remote.picture.Size,
+    /// Only look. It stays so after a reconnect.
+    pub view_only: bool = false,
+}
+
+/// What the viewer's app has to know or do.
+@derive(Eq, Show)
+pub enum ViewerEvent {
+    /// The host answered. `resumed` when the old session goes on.
+    Connected { resumed: bool },
+    /// Nothing comes from the host any more. The session tries to get back by itself for as long as it takes.
+    Lost,
+    /// The host doesn't want to. After `NotReady` it goes on asking; the other reasons end it.
+    Refused(remote.wire.RefusedWhy),
+    /// It is over. Nothing comes after this.
+    Ended(remote.wire.ByeWhy),
+    /// Open the sink for this before the frame that follows.
+    Stream(remote.wire.StreamConfig),
+    /// Show it. Its base was given out before.
+    Frame(remote.wire.Frame),
+    Pointer(remote.wire.PointerPlace),
+    Shape(remote.wire.PointerImage),
+    Status(remote.wire.HostStatus),
+}
+
+/// Where a viewer stands.
+@derive(Copy, Eq, Show)
+pub enum ViewerStage { Connecting, Connected, Reconnecting, Closing, Ended }
+
+/// Counts since the viewer was made, and what was measured last.
+@derive(Copy, Eq, Show)
+pub struct ViewerNumbers {
+    pub rtt_us: u64,
+    /// Packets that were refused.
+    pub bad_packets: u64,
+    /// Why the last one was.
+    pub last_bad: Option<remote.wire.WireError>,
+    /// Requests for missing parts.
+    pub asked: u64,
+    /// Frames that were given up.
+    pub given_up: u64,
+}
+
+/// Input that isn't confirmed for this many events means that something is badly wrong. The connection counts as lost then,
+/// because dropping one event could leave a key down.
+priv const MAX_WAITING: u64 = 1024
+/// Which packets came, for `Report`.
+priv const REPORT_GAP_US: u64 = 40_000
+
+priv struct Arrivals {
+    /// Packets up to this one don't count.
+    floor: u64,
+    newest: u64,
+    /// By number % `MAX_REPORTED`.
+    numbers: Vec<u64>,
+    times: Vec<u64>,
+    due_us: u64 = std.u64.MAX,
+    sent_us: u64 = 0,
+    /// Until when reports go out sooner, because something was missing.
+    hurry_us: u64 = 0,
+}
+
+priv fn arrivals_new(number: u64) -> Arrivals {
+    Arrivals {
+        floor: number,
+        newest: number,
+        numbers: Vec.filled(remote.wire.MAX_REPORTED, 0),
+        times: Vec.filled(remote.wire.MAX_REPORTED, 0),
+    }
+}
+priv fn arrived(mut a: Arrivals, number: u64, now_us: u64) {
+    if number > a.newest + 1 { a.hurry_us = now_us + 100_000 }
+    a.newest = std.num.max(a.newest, number)
+    let at = number % remote.wire.MAX_REPORTED
+    if a.numbers[at] >= number { return }
+    a.numbers[at] = number
+    a.times[at] = now_us
+    let soon = now_us + if now_us < a.hurry_us { 10_000u64 } else { REPORT_GAP_US }
+    a.due_us = std.num.min(a.due_us, std.num.max(soon, a.sent_us + REPORT_GAP_US / 2))
+}
+priv fn arrivals_report(mut a: Arrivals, now_us: u64) -> Option<remote.wire.Report> {
+    if now_us < a.due_us { return .None }
+    a.due_us = std.u64.MAX
+    a.sent_us = now_us
+    let first = std.num.max(a.floor + 1, std.u64.saturating_sub(a.newest + 1, remote.wire.MAX_REPORTED))
+    if first > a.newest { return .None }
+    let ages: Vec<u16> = []
+    for n in first..=a.newest {
+        let at = n % remote.wire.MAX_REPORTED
+        ages.push(if a.numbers[at] == n { remote.wire.age_at(now_us, a.times[at]) } else { remote.wire.MISSING })
+    }
+    .Some(remote.wire.Report { first, at_us: now_us, ages })
+}
+
+/// See `remote.session` for how to use it.
+pub struct Viewer {
+    priv settings: ViewerSettings,
+    priv random: u64,
+    priv stage: ViewerStage,
+    priv events: std.VecDeque<ViewerEvent>,
+    /// 0 before the first `Welcome`.
+    priv session: u64,
+    priv number: u64,
+    priv nonce: u64,
+    priv nonce_until_us: u64,
+    priv hello_us: u64,
+    priv hello_gap_us: u64,
+    priv heard_us: u64,
+    priv close_us: u64,
+    priv timing: Timing,
+    priv arrivals: Arrivals,
+    priv control: Outbox<remote.wire.Control>,
+    priv control_in: Inbox,
+    priv input: Outbox<remote.wire.InputEvent>,
+    priv motion: Newest<remote.wire.Motion>,
+    /// The scroll totals of this session, and the last ones that were handed in.
+    priv scroll: (i64, i64),
+    priv scroll_seen: (i64, i64),
+    priv picture: PictureIn,
+    priv shapes: ShapesIn,
+    priv bad: u64,
+    priv last_bad: Option<remote.wire.WireError>,
+}
+
+/// A viewer that starts to connect at `now_us`. `seed` comes from the system's random numbers.
+pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
+    let random = seed
+    let nonce = draw(mut random)
+    Viewer {
+        settings,
+        random,
+        stage: .Connecting,
+        events: std.VecDeque.new(),
+        session: 0,
+        number: 0,
+        nonce,
+        nonce_until_us: now_us + LOST_US,
+        hello_us: now_us,
+        hello_gap_us: 100_000,
+        heard_us: now_us,
+        close_us: 0,
+        timing: time_new(),
+        arrivals: arrivals_new(0),
+        control: out_new(),
+        control_in: Inbox {},
+        input: out_new(),
+        motion: newest_new(),
+        scroll: (0, 0),
+        scroll_seen: (0, 0),
+        picture: pin_new(),
+        shapes: sin_new(),
+        bad: 0,
+        last_bad: .None,
+    }
+}
+
+pub fn Viewer.stage(v: Viewer) -> ViewerStage { v.stage }
+
+pub fn Viewer.numbers(v: Viewer) -> ViewerNumbers {
+    ViewerNumbers {
+        rtt_us: v.timing.rtt_us,
+        bad_packets: v.bad,
+        last_bad: v.last_bad,
+        asked: v.picture.asked,
+        given_up: v.picture.given_up,
+    }
+}
+
+/// A time on the host's clock, such as `Frame.shown_us`, on ours. `.None` before the first answer to a ping. It is wrong by
+/// up to half the difference between the way there and the way back.
+pub fn Viewer.local_time(v: Viewer, host_us: u64) -> Option<u64> { time_local(v.timing, host_us) }
+
+/// The next thing for the app, or `.None`.
+pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_front() }
+
+/// A key, button or text. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
+/// while the connection is away is sent later.
+pub fn Viewer.input(mut v: Viewer, event: remote.wire.InputEvent, now_us: u64) -> bool {
+    watch(mut v, now_us)
+    if v.stage != .Connected || v.settings.view_only { return false }
+    if !can_send(.Viewer, .Input(remote.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
+    if v.input.items.len() >= MAX_WAITING { lose(mut v, now_us); return false }
+    if event is .Button { at, .. } {
+        // A pointer place from before the click must not be sent after it.
+        if v.motion.value is .Some(m) { v.motion.value = .Some(remote.wire.Motion { at, ..m }) }
+    }
+    out_push(mut v.input, event.clone())
+    true
+}
+
+/// Where the pointer is, and how far it has scrolled in all since the app began to count. False as for `input`.
+pub fn Viewer.motion(mut v: Viewer, m: remote.wire.Motion, now_us: u64) -> bool {
+    watch(mut v, now_us)
+    let most = remote.wire.MAX_SCROLL
+    if m.scroll_x < -most || m.scroll_x > most || m.scroll_y < -most || m.scroll_y > most { return false }
+    let x = m.scroll_x - v.scroll_seen.0
+    let y = m.scroll_y - v.scroll_seen.1
+    v.scroll_seen = (m.scroll_x, m.scroll_y)
+    if v.stage != .Connected || v.settings.view_only { return false }
+    v.scroll = (std.num.clamp(v.scroll.0 + x, -most, most), std.num.clamp(v.scroll.1 + y, -most, most))
+    newest_set(mut v.motion, remote.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1 }, now_us)
+    true
+}
+
+/// Only look, or stop doing so.
+pub fn Viewer.set_view_only(mut v: Viewer, on: bool) {
+    if v.settings.view_only == on { return }
+    v.settings.view_only = on
+    if v.stage != .Connected { return }
+    if on { v.motion = newest_new() }
+    out_push(mut v.control, .ViewOnly(on))
+}
+
+/// The sink couldn't decode this frame.
+pub fn Viewer.broken(mut v: Viewer, frame: u32) { pin_broken(mut v.picture, frame) }
+
+/// Leaves. Go on sending until the stage is `Ended`: that takes one round trip, or a second at most.
+pub fn Viewer.close(mut v: Viewer, now_us: u64) {
+    match v.stage {
+        .Connected => {
+            v.stage = .Closing
+            v.close_us = now_us + 1_000_000
+            out_push(mut v.control, .Bye(.Closed))
+        }
+        .Connecting | .Reconnecting => end(mut v, .Closed)
+        .Closing | .Ended => ()
+    }
+}
+
+priv fn end(mut v: Viewer, why: remote.wire.ByeWhy) {
+    v.stage = .Ended
+    v.events.push_back(.Ended(why))
+}
+
+/// The connection is gone. Input that the host didn't confirm must never arrive late, so it is blanked. Its numbers stay,
+/// because the host may have seen some of it.
+priv fn lose(mut v: Viewer, now_us: u64) {
+    v.stage = .Reconnecting
+    v.nonce = draw(mut v.random)
+    v.nonce_until_us = now_us + LOST_US
+    v.hello_us = now_us
+    v.hello_gap_us = 100_000
+    for i in 0..v.input.items.len() { v.input.items[i] = .ReleaseAll }
+    v.motion = newest_new()
+    v.events.push_back(.Lost)
+}
+
+/// Notices silence. Every way in calls this first, so that nothing old is taken for new after a sleep.
+priv fn watch(mut v: Viewer, now_us: u64) {
+    match v.stage {
+        .Connected => if since(now_us, v.heard_us) > LOST_US { lose(mut v, now_us) }
+        .Closing => if now_us >= v.close_us { end(mut v, .Closed) }
+        .Connecting | .Reconnecting | .Ended => ()
+    }
+}
+
+/// Takes a packet that came from the host's address.
+pub fn Viewer.receive(mut v: Viewer, packet: [u8], now_us: u64) {
+    watch(mut v, now_us)
+    let p = remote.wire.parse(packet, .Host) catch { e => { v.bad += 1; v.last_bad = .Some(e); return } }
+    if p.number > MAX_NUMBER { v.bad += 1; return }
+    let waiting = v.stage is .Connecting | .Reconnecting
+    match p.message {
+        .Welcome(m) => if waiting && m.nonce == v.nonce { welcome(mut v, p.session, p.number, m.resumed, now_us); return }
+        .Refused(m) => {
+            if waiting && m.nonce == v.nonce { refused(mut v, m.why, now_us) }
+            return
+        }
+        _ => ()
+    }
+    if v.session == 0 || p.session != v.session || p.number <= v.arrivals.floor { return }
+    if p.message is .Control(b) { control(mut v, b) }
+    if !(v.stage is .Connected | .Closing) { return }
+    v.heard_us = now_us
+    arrived(mut v.arrivals, p.number, now_us)
+    match p.message {
+        .Ping(m) => time_asked(mut v.timing, m, now_us)
+        .Pong(m) => time_pong(mut v.timing, m, now_us)
+        .Confirm(m) => match m.stream {
+            .Control => out_confirm(mut v.control, m.next, now_us, time_rto(v.timing))
+            .Input => out_confirm(mut v.input, m.next, now_us, time_rto(v.timing))
+        }
+        .Video(part) => if !pin_part(mut v.picture, part, v.timing, now_us) { v.bad += 1 }
+        .Pointer(place) => {
+            if sin_place(mut v.shapes, place, p.number, now_us) is .Some(at) { v.events.push_back(.Pointer(at)) }
+        }
+        .Shape(part) => shape(mut v, part, now_us)
+        _ => ()
+    }
+    hand_over(mut v)
+    if v.stage == .Closing && v.control.items.is_empty() { end(mut v, .Closed) }
+}
+
+priv fn hand_over(mut v: Viewer) {
+    while pin_ready(mut v.picture) is .Some(ready) {
+        let (stream, frame) = move ready
+        if stream is .Some(s) { v.events.push_back(.Stream(s)) }
+        v.events.push_back(.Frame(move frame))
+    }
+}
+
+priv fn shape(mut v: Viewer, part: remote.wire.ShapePart, now_us: u64) {
+    let .Some(image) = sin_part(mut v.shapes, part, now_us) else { return }
+    let number = image.shape
+    v.events.push_back(.Shape(move image))
+    if v.shapes.place is .Some(place) && place.shape == number {
+        if sin_draw(mut v.shapes) is .Some(at) { v.events.push_back(.Pointer(at)) }
+    }
+}
+
+priv fn welcome(mut v: Viewer, session: u64, number: u64, resumed: bool, now_us: u64) {
+    let same = resumed && session == v.session
+    v.session = session
+    v.stage = .Connected
+    v.heard_us = now_us
+    v.arrivals = arrivals_new(number)
+    time_restart(mut v.timing, now_us)
+    if same {
+        pin_restart(mut v.picture)
+        v.input.cursor = 0
+        v.control.cursor = 0
+    } else {
+        v.timing = time_new()
+        v.control = out_new()
+        v.control_in = Inbox {}
+        v.input = out_new()
+        v.scroll = (0, 0)
+        v.picture = pin_new()
+        v.shapes = sin_new()
+    }
+    v.events.push_back(.Connected { resumed: same })
+}
+
+priv fn refused(mut v: Viewer, why: remote.wire.RefusedWhy, now_us: u64) {
+    v.events.push_back(.Refused(why))
+    if why == .NotReady {
+        v.nonce = draw(mut v.random)
+        v.nonce_until_us = now_us + 1_000_000 + LOST_US
+        v.hello_us = now_us + 1_000_000
+    } else {
+        v.stage = .Ended
+    }
+}
+
+priv fn control(mut v: Viewer, b: remote.wire.ControlBatch) {
+    let .Some(skip) = in_accept(mut v.control_in, b.first, b.items.len()) else { return }
+    for i in skip..b.items.len() {
+        if v.stage == .Ended { return }
+        match b.items[i] {
+            .Stream(s) => {
+                v.picture.streams.retain { old => old.config != s.config }
+                if v.picture.streams.len() >= 16 { v.picture.streams.drop_front(1) }
+                v.picture.streams.push(s)
+            }
+            .Status(s) => v.events.push_back(.Status(s))
+            .Bye(why) => end(mut v, why)
+            .ViewOnly(_) => ()
+        }
+    }
+}
+
+/// Puts `message` into `out` as the next packet.
+priv fn pack(mut v: Viewer, mut out: Vec<u8>, session: u64, move message: remote.wire.Message) -> bool {
+    v.number += 1
+    (try remote.wire.write(mut out, .Viewer, remote.wire.Packet { session, number: v.number, message })) is .Ok(_)
+}
+
+/// Puts the next packet for the host into `out`. False when there is nothing to send now.
+pub fn Viewer.next_packet(mut v: Viewer, now_us: u64, mut out: Vec<u8>) -> bool {
+    out.clear()
+    watch(mut v, now_us)
+    let s = v.session
+    if v.control_in.confirm && s != 0 {
+        v.control_in.confirm = false
+        return pack(mut v, mut out, s, .Confirm(remote.wire.Confirm { stream: .Control, next: v.control_in.next }))
+    }
+    if v.stage == .Ended { return false }
+    if v.stage is .Connecting | .Reconnecting { return hello(mut v, now_us, mut out) }
+    let rto = time_rto(v.timing)
+    let again = v.input.tries
+    if out_batch(mut v.input, now_us, rto, input_cost) is .Some(b) {
+        // A repeated click puts the pointer back to where it was, so tell where it is now.
+        if v.input.tries > again && v.motion.value is .Some(_) {
+            v.motion.left = std.num.max(v.motion.left, 1)
+            v.motion.due_us = now_us
+        }
+        let (first, items) = move b
+        return pack(mut v, mut out, s, .Input(remote.wire.InputBatch { first, items }))
+    }
+    if out_batch(mut v.control, now_us, rto, control_cost) is .Some(b) {
+        let (first, items) = move b
+        return pack(mut v, mut out, s, .Control(remote.wire.ControlBatch { first, items }))
+    }
+    if newest_take(mut v.motion, now_us) is .Some(m) { return pack(mut v, mut out, s, .Motion(m)) }
+    if v.timing.answers.try_pop() is .Some(a) {
+        return pack(mut v, mut out, s, .Pong(remote.wire.Pong { asked_us: a.0, received_us: a.1, answered_us: now_us }))
+    }
+    pin_expire(mut v.picture, v.timing, now_us)
+    if pin_ask(mut v.picture, v.timing, now_us) is .Some(m) { return pack(mut v, mut out, s, .Resend(m)) }
+    if pin_refresh(mut v.picture, v.timing, now_us) is .Some(m) { return pack(mut v, mut out, s, .Refresh(m)) }
+    if sin_ask(mut v.shapes, v.timing, now_us) is .Some(m) { return pack(mut v, mut out, s, .Resend(m)) }
+    if arrivals_report(mut v.arrivals, now_us) is .Some(m) { return pack(mut v, mut out, s, .Report(m)) }
+    if time_ping(mut v.timing, now_us) is .Some(m) { return pack(mut v, mut out, s, .Ping(m)) }
+    false
+}
+
+priv fn hello(mut v: Viewer, now_us: u64, mut out: Vec<u8>) -> bool {
+    if now_us < v.hello_us { return false }
+    if now_us >= v.nonce_until_us {
+        // A host takes up each nonce only once, so a lost `Welcome` to an old address needs a new one.
+        v.nonce = draw(mut v.random)
+        v.nonce_until_us = now_us + LOST_US
+    }
+    v.hello_us = now_us + v.hello_gap_us
+    v.hello_gap_us = std.num.min(v.hello_gap_us * 5 / 4, 1_000_000)
+    let m = remote.wire.Hello {
+        oldest_version: remote.wire.OLDEST_VERSION,
+        newest_version: remote.wire.VERSION,
+        nonce: v.nonce,
+        resume: v.session,
+        codecs: v.settings.codecs,
+        largest: v.settings.largest,
+        view_only: v.settings.view_only,
+    }
+    pack(mut v, mut out, 0, .Hello(m))
+}
+
+/// When to call `next_packet` again if nothing else happens: a time in the past means at once, and `std.u64.MAX` never.
+pub fn Viewer.wake_at(v: Viewer) -> u64 {
+    if !v.events.is_empty() || (v.control_in.confirm && v.session != 0) { return 0 }
+    if v.stage == .Ended { return std.u64.MAX }
+    if v.stage is .Connecting | .Reconnecting { return v.hello_us }
+    let at = v.heard_us + LOST_US + 1
+    if v.stage == .Closing { at = v.close_us }
+    if !v.timing.answers.is_empty() { at = 0 }
+    for other in [
+        out_wake(v.input),
+        out_wake(v.control),
+        newest_wake(v.motion),
+        pin_wake(v.picture, v.timing),
+        sin_wake(v.shapes),
+        v.arrivals.due_us,
+        v.timing.due_us,
+    ] { at = std.num.min(at, other) }
+    at
+}
