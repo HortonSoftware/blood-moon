@@ -18,7 +18,7 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 | Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. A real keyboard wasn't used, and the window only looks for now |
 | Keys, number pad, buttons, scrolling: into Windows | **missing** | `win/input` with `SendInput` |
 | Pointer drawn by the viewer | **unproven** | Built and tested with made-up images. Nobody has seen it over the real desktop |
-| Lost packets sent again | **unproven** on a real network | Works in simulation. No packet was lost in the real runs, and late ones were asked for needlessly |
+| Lost packets sent again | **unproven** on a real network | Works in simulation. Short runs lost none and asked needlessly for late ones. Two 150 s runs lost 3.6% and 12.9%, with frames given up |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
 | Supervisor and worker as two processes | **unproven** together | `remote.who` has them; the host's program is one process for now |
