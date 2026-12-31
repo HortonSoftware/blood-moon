@@ -1,5 +1,6 @@
 namespace remote.mac.net
 
+@target(os: "macos")
 test "packets cross this computer's loopback, and a wait ends on time" {
     provide { std.sys.Host, Sock } {
         // Two sockets that know each other's port: each is the other's host.
