@@ -14,7 +14,7 @@ Milliseconds as median / 95% / 99% / worst.
 | | Scrolling test picture, 20 s | The same, 50 s | Real desktop, 60 s | HEVC 4:4:4 test card, 80 Mbit/s, 10 s |
 |---|---|---|---|---|
 | Frames whole / drawn | 1102 / 1101 | 2967 / 2960 | 2700 / 2698 | 556 / 553 |
-| Drawn a second | 60.8 | 60.1 | 45.6 (the desktop changed that often) | 61.2 |
+| Drawn a second | 60.8 | 60.1 | 45.6 (repeats included, see below) | 61.2 |
 | Shown to encoded (PC's clock) | 6.3 / 11.0 / 12.5 / 30.6 | 5.9 / 9.4 / 11.4 / 24.1 | 8.2 / 13.8 / 17.0 / 27.7 | 11.5 / 17.6 / 18.6 / 34.8 |
 | Encoded to last part sent (PC's clock) | 1.4 / 2.9 / 11.6 / 46.4 | 1.4 / 2.0 / 5.9 / 57.7 | 0.3 / 0.4 / 0.4 / 14.2 | 0.1 / 0.2 / 0.3 / 0.5 |
 | Encoded to whole on the Mac (compared) | 19.3 / 29.8 / 91.0 / 217 | 17.0 / 113 / 227 / 283 | 15.6 / 678 / 1514 / 1767 | 7.6 / 187 / 266 / 280 |
@@ -27,6 +27,12 @@ Milliseconds as median / 95% / 99% / worst.
 | Parts sent again | 97 | 3565 | 126 | not kept |
 
 "Drawn" is when the Mac's card had finished. A real window adds the wait for the display.
+
+**What the rows don't say.** After a change the PC encodes the same picture up to 12 more times to sharpen it, and these repeats
+count as frames in every row. So 45.6 a second isn't how often the desktop changed, and the delays mix new pictures with repeats,
+whose "shown" is when the repeat began. The host's report counts the repeats, but that count wasn't kept for these runs.
+"Whole on the Mac" is stamped when the viewer's loop gets to the frame. If the loop is still decoding earlier ones, that wait is in
+"encoded to whole", so the row isn't the network alone.
 
 **How the clocks were compared.** They weren't set to each other. The viewer pings four times a second and takes the
 quickest of the last 16 round trips: the PC's time is assumed to be in its middle. The comparison can't be wrong by more than half
