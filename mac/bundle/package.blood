@@ -1,0 +1,6 @@
+/// Mac: puts the app together: the program, its icon, fonts and notices.
+Package {
+    name: "bloodmoon.mac.bundle"
+    entry: "bloodmoon.mac.bundle.main"
+    deps: [Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }]
+}

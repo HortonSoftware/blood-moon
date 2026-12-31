@@ -1,0 +1,135 @@
+/// shots FOLDER FONTS
+///
+/// Draws the app in every state and writes a PNG for each into FOLDER. FONTS is the folder with the website's fonts. The
+/// computers and their screen are invented. No window opens.
+namespace bloodmoon.mac.shots
+
+priv fn computer(n: u8, name: str, can: bloodmoon.app.Can) -> bloodmoon.app.Computer {
+    bloodmoon.app.Computer { id: name.clone(), name: name.clone(), address: std.sys.Ipv4Addr.from_octets([100, 64, 0, n]), can }
+}
+
+/// The app as it is in one picture.
+priv fn state(name: str) -> bloodmoon.app.State {
+    let s = bloodmoon.app.State { tailnet: .Running }
+    let some: Vec<bloodmoon.app.Computer> = [
+        computer(1, "Studio", .Open), computer(2, "Workshop PC", .Open), computer(3, "Living room", .Silent), computer(4, "Old laptop", .Offline),
+    ]
+    if name != "list-empty" && name != "list-off" { s.computers = some.clone() }
+    if name == "list-off" { s.tailnet = .Off }
+    if name == "list-long" {
+        let more = ["Attic", "Garage", "Kitchen", "Library", "Observatory", "Reading corner with a very long name", "Summer house"]
+        for i in 0..more.len() { s.computers.push(computer(10 + i.to_u8(), more[i], if i < 4 { .Silent } else { .Offline })) }
+    }
+    if !name.starts_with("list") { s.target = .Some(some[0].clone()) }
+    match name {
+        "connecting" => s.stage = .Connecting
+        "connecting-later" => { s.stage = .Connecting; s.beats = 22 }
+        "connecting-locked" => { s.stage = .Connecting; s.beats = 60; s.status = .Locked }
+        "connected" => s.stage = .Live { lost: false }
+        "locked" => { s.stage = .Live { lost: false }; s.status = .Locked }
+        "reconnecting" => s.stage = .Live { lost: true }
+        "full-screen" => { s.stage = .Live { lost: false }; s.full = true }
+        "full-screen-top" => { s.stage = .Live { lost: false }; s.full = true; s.top = true }
+        "cannot-connect" => s.stage = .Failed(.NoAnswer)
+        "needs-update" => s.stage = .Failed(.Version)
+        "taken-over" => s.stage = .Taken
+        _ => ()
+    }
+    s
+}
+
+priv const NAMES: [str; 17] = [
+    "list", "list-long", "list-empty", "list-off", "list-pointer", "list-pointer-click", "connecting", "connecting-later", "connecting-locked", "connected", "locked", "reconnecting",
+    "full-screen", "full-screen-top", "cannot-connect", "needs-update", "taken-over",
+]
+
+priv const WIDE: f32 = 960.0
+priv const HIGH: f32 = 640.0
+
+/// An invented desktop: a sky, hills and two windows.
+priv fn screen(wide: u64, high: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(wide * high * 4)
+    let (w, h) = (wide.to_f32(), high.to_f32())
+    for y in 0..high {
+        for x in 0..wide {
+            let (u, v) = (x.to_f32() / w, y.to_f32() / h)
+            let hill = 0.62 + 0.07 * std.f32.sin(u * 7.0) + 0.03 * std.f32.sin(u * 17.0)
+            let c: [f32; 3] = if v > hill { [38.0 + 30.0 * v, 62.0 + 20.0 * v, 74.0] } else { [70.0 + 90.0 * v, 110.0 + 70.0 * v, 150.0 + 40.0 * v] }
+            if v > 0.96 { c = [28.0, 32.0, 38.0] }
+            if u > 0.12 && u < 0.56 && v > 0.14 && v < 0.7 { c = if v < 0.185 { [214.0, 217.0, 222.0] } else { [246.0, 247.0, 249.0] } }
+            if u > 0.16 && u < 0.5 && v > 0.24 && v < 0.62 && (y / 16) % 2 == 0 { c = [205.0, 209.0, 215.0] }
+            if u > 0.48 && u < 0.86 && v > 0.36 && v < 0.86 { c = if v < 0.405 { [52.0, 56.0, 64.0] } else { [32.0, 35.0, 41.0] } }
+            for n in c { out.push(n.to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// A pointer event for a window that nobody sees: 3 moves, 4 presses and 5 lets go.
+priv fn point(mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, kind: u32, x: f32, y: f32) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } })
+}
+
+priv fn upload(mut w: ui.Window, p: bloodmoon.app.Pixels) -> ui.ImageId needs { ui.WindowHost } { w.upload_image(p.rgba, p.wide, p.high) }
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: shots FOLDER FONTS [NAME]"); return 2 }
+    let folder = args[0].clone()
+    let fonts = args[1].clone()
+    let only = if args.len() > 2 { args[2].clone() } else { "" }
+    let ground = moon.ground(moon.SIZE)
+    let failed: u64 = 0
+    provide { ui.WindowHost } {
+        for name in NAMES {
+            if only != "" && only != name { continue }
+            let s = state(name)
+            let r = ui.app.Runner.open_headless<ui.app.Main, bloodmoon.app.Msg>()
+            r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.woff2")
+            r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.woff2")
+            let turns: u64 = 0
+            while turns < 8 && r.next(mut s, { _, mut sh => shell(mut sh) }, { _, s, mut v => bloodmoon.app.draw(s, mut v) }, { mut s, move m, _ => { let _ = bloodmoon.app.step(mut s, m) } }) {
+                turns += 1
+                if turns == 1 {
+                    let art = bloodmoon.app.Art {}
+                    let far = bloodmoon.app.shadow(s)
+                    let live = s.has_screen()
+                    let high = if s.full { HIGH } else { HIGH - bloodmoon.app.STRIP }
+                    let _ = r.with_window(ui.app.MAIN, { mut w =>
+                        art.sky = upload(mut w, bloodmoon.app.sky(ground))
+                        art.moon = upload(mut w, bloodmoon.app.moon_at(ground, far))
+                        art.open = upload(mut w, bloodmoon.app.small(.Open))
+                        art.silent = upload(mut w, bloodmoon.app.small(.Silent))
+                        art.offline = upload(mut w, bloodmoon.app.small(.Offline))
+                        art.fade = upload(mut w, bloodmoon.app.fade())
+                        if live {
+                            art.screen = w.upload_image(screen(WIDE.to_u64() * 2, high.to_u64() * 2), WIDE.to_u64() * 2, high.to_u64() * 2)
+                            art.screen_wide = WIDE
+                            art.screen_high = high
+                        }
+                    })
+                    s.art = art
+                    r.invalidate_all()
+                }
+                if turns == 3 && name.starts_with("list-pointer") { point(mut r, 3, 330.0, 420.0) }
+                if turns == 4 && name == "list-pointer-click" { point(mut r, 4, 330.0, 420.0) }
+                if turns == 5 && name == "list-pointer-click" { point(mut r, 5, 330.0, 420.0) }
+            }
+            let path = "$folder/$name.png"
+            let good = false
+            let _ = r.with_window(ui.app.MAIN, { mut w => good = w.screenshot(path) })
+            // The click reached the second computer.
+            if name == "list-pointer-click" && !(s.stage == .Connecting && s.target is .Some(c) && c.name == "Workshop PC") { good = false }
+            if !good { failed += 1 }
+            std.sys.Stdio.eprintln("$name ${if good { "ok" } else { "FAILED" }}")
+            r.close()
+        }
+    }
+    if failed == 0 { 0 } else { 1 }
+}
+
+priv fn shell(mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
+    sh.window_with(ui.app.MAIN, "Blood Moon", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: WIDE, h: HIGH }, toolbar: .Unified {} } })
+    sh.frame()
+}

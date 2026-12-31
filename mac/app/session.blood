@@ -1,0 +1,48 @@
+/// The thread of one session: network, decoder and drawing. It ends when its board says closed, or when the session is over.
+namespace bloodmoon.mac.app
+
+/// Passes the news on, and looks for the end.
+priv layer Reporter(mail: u64, session: u64, board: u64): bloodmoon.view.Watcher needs { std.Unsafe, bloodmoon.mac.show.Metal, Threads } {
+    fn should_stop() -> bool { bloodmoon.mac.show.Board.look(board).closed != 0 }
+    fn hear(news: bloodmoon.view.News) { post(mail, .News { session, news }) }
+}
+
+priv fn run(j: Job) needs {
+    std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
+    bloodmoon.view.Watcher, Threads
+} {
+    let settings = bloodmoon.session.ViewerSettings {
+        codecs: bloodmoon.wire.CodecSet.new().with(.Hevc444).with(.Hevc420).with(.H264), largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
+    }
+    // A hint: without it a busy Mac lets the picture wait.
+    let _ = Threads.hurry(0x21, 0)
+    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(settings, host_of(j), random(), 1000)
+    if watched is .Err(_) { post(j.mail, .NoNetwork { session: j.session }) }
+}
+
+priv fn host_of(j: Job) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(j.address), bloodmoon.product.PORT) }
+
+@c_fn("bloodmoon_mac_app_session")
+pub fn session_entry(job: std.ffi.MutPtr<Job>) -> u64 {
+    provide { std.Unsafe } {
+        let j = job.read()
+        provide {
+            std.sys.Random.Live, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
+            bloodmoon.mac.show.Metal, bloodmoon.mac.net.Sock, Threads
+        } {
+            try {
+                provide {
+                    bloodmoon.mac.net.MacNet(host_of(j)), bloodmoon.mac.show.MetalSink(.Layer { layer: j.layer, board: j.board })
+                    bloodmoon.mac.input.WindowInput(j.inbox), Reporter(j.mail, j.session, j.board)
+                } { run(j) }
+            } catch {
+                bloodmoon.mac.net.NoSocket { .. } => post(j.mail, .NoNetwork { session: j.session })
+                bloodmoon.seams.SinkError.NoDecoder => post(j.mail, .News { session: j.session, news: .SinkFailed(.NoDecoder) })
+                bloodmoon.seams.SinkError.System { .. } => post(j.mail, .News { session: j.session, news: .SinkFailed(.NoDecoder) })
+            }
+            let bell = in_mail<i32>(j.mail, { mut m => { m.over.push(j.session); m.bell } })
+            ring(bell)
+        }
+    }
+    0
+}

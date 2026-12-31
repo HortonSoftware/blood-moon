@@ -1,0 +1,105 @@
+/// bundle PROGRAM FOLDER COMPILER
+///
+/// Makes `Blood Moon.app` in FOLDER out of PROGRAM, and writes its icon beside it as a picture. Run it in the checkout: the
+/// fonts, licences and notices come from there, and those of Blood's own library from COMPILER, the compiler's folder. What was in the old app is replaced. Signing is the caller's.
+namespace bloodmoon.mac.bundle
+
+priv const FONTS: str = "website/site/files/fonts"
+/// The kinds of an icon file, each with the size of its picture. The two smallest kinds can't hold a PNG, so the Mac makes
+/// them out of the next ones.
+priv const KINDS: [(str, u64); 8] = [
+    ("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024),
+]
+
+priv fn png(p: bloodmoon.app.Pixels) -> Vec<u8> {
+    let rows = Vec.with_capacity<u8>(p.high * (1 + p.wide * 4))
+    for y in 0..p.high {
+        rows.push(0)
+        rows.push_bytes(p.rgba.view_of()[y * p.wide * 4..(y + 1) * p.wide * 4])
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(p.wide.to_u32())
+    head.push_u32_be(p.high.to_u32())
+    // Eight bits each for red, green, blue and how solid.
+    head.push_bytes(b"\x08\x06\x00\x00\x00")
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut file, "IHDR", head)
+    chunk(mut file, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 9))
+    chunk(mut file, "IEND", [])
+    file.into_vec()
+}
+priv fn chunk(mut file: std.bytes.Bytes, name: str, data: [u8]) {
+    file.push_u32_be(data.len().to_u32())
+    let from = file.len()
+    file.push_str(name)
+    file.push_bytes(data)
+    file.push_u32_be(std.hash.crc32(file.view_of()[from..]))
+}
+
+/// The icon in all its sizes, as the Mac wants it in one file.
+pub fn icons() -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for (kind, side) in KINDS {
+        let picture = png(bloodmoon.app.icon(side))
+        body.push_str(kind)
+        body.push_u32_be((picture.len() + 8).to_u32())
+        body.push_bytes(picture)
+    }
+    let file = std.bytes.Bytes.new()
+    file.push_str("icns")
+    file.push_u32_be((body.len() + 8).to_u32())
+    file.push_bytes(body)
+    file.into_vec()
+}
+
+/// What the Mac wants to know about the app.
+pub fn info() -> str {
+    let out = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+
+"""
+    for (key, value) in [
+        ("CFBundleDevelopmentRegion", "en"), ("CFBundleDisplayName", bloodmoon.product.NAME), ("CFBundleExecutable", bloodmoon.product.NAME),
+        ("CFBundleIconFile", "icon"), ("CFBundleIdentifier", bloodmoon.product.BUNDLE_ID), ("CFBundleInfoDictionaryVersion", "6.0"),
+        ("CFBundleName", bloodmoon.product.NAME), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", bloodmoon.product.VERSION),
+        ("CFBundleVersion", bloodmoon.product.VERSION), ("LSApplicationCategoryType", "public.app-category.utilities"), ("LSMinimumSystemVersion", "15.0"),
+        ("NSPrincipalClass", "NSApplication"),
+    ] { out.push("    <key>$key</key>\n    <string>$value</string>\n") }
+    out.push("    <key>NSHighResolutionCapable</key>\n    <true/>\n</dict>\n</plist>\n")
+    out
+}
+
+priv fn make(program: str, folder: str, compiler: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let app = "$folder/${bloodmoon.product.NAME}.app"
+    if std.sys.Fs.exists(app)? { std.sys.Fs.remove_tree(app)? }
+    let inside = "$app/Contents"
+    std.sys.Fs.make_dir_all("$inside/MacOS")?
+    std.sys.Fs.make_dir_all("$inside/Resources/fonts")?
+    std.sys.Fs.make_dir_all("$inside/Resources/notices")?
+    std.sys.Fs.write("$inside/Info.plist", std.bytes.of_str(info()))?
+    std.sys.Fs.write("$inside/PkgInfo", b"APPL????".to_vec())?
+    std.sys.Fs.write("$inside/Resources/icon.icns", icons())?
+    let to = "$inside/MacOS/${bloodmoon.product.NAME}"
+    copy(program, to)?
+    for f in ["openmono-kinky-400.woff2", "openmono-brand-700.woff2"] { copy("$FONTS/$f", "$inside/Resources/fonts/$f")? }
+    for f in ["OpenMono-OFL.txt", "anton-OFL.txt"] { copy("$FONTS/$f", "$inside/Resources/notices/$f")? }
+    copy("THIRD-PARTY-NOTICES.md", "$inside/Resources/notices/THIRD-PARTY-NOTICES.md")?
+    for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { copy("$compiler/$f", "$inside/Resources/notices/Blood-$f")? }
+    std.sys.Fs.write("$folder/icon.png", png(bloodmoon.app.icon(1024)))?
+    std.sys.Fs.write("$folder/icon-small.png", png(bloodmoon.app.icon(32)))?
+}
+priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } { let _ = std.sys.Fs.copy_file(from, to)? }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() != 3 { std.sys.Stdio.eprintln("usage: bundle PROGRAM FOLDER COMPILER"); return 2 }
+    let made: Result<(), std.sys.IoError> = try make(args[0], args[1], args[2])
+    match made {
+        .Ok(_) => 0
+        .Err(e) => { std.sys.Stdio.eprintln("bundle: ${e.kind} at ${e.path}"); 1 }
+    }
+}

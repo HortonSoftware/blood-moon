@@ -9,11 +9,11 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 
 | Item | State | What is so |
 |---|---|---|
-| Open the app, see the AI PC, click it | **missing** | There is one command instead. No app, no list of computers |
+| Open the app, see the AI PC, click it | **unproven** | The app found and opened the PC in a window that is never shown. Nobody has clicked. See [docs/proofs/app.md](docs/proofs/app.md) |
 | No PIN: who may come in | **done** | Tailscale says who calls. The Mac was let in, a program on the PC was not |
 | HEVC 4:2:0 at one fixed bitrate | **done** offscreen | 4K at 60 a second, 0 decode errors |
 | In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
-| Full screen | **unproven** | Compile-checked only |
+| Full screen | **unproven** | In the app, with a strip at the top edge. Compile-checked and drawn as a picture only |
 | Smooth | **unproven** | Median about 30 ms, but stalls of 0.3 to 1.8 seconds. Cause only partly known |
 | Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. A real keyboard wasn't used, and the window only looks for now |
 | Keys, number pad, buttons, scrolling: into Windows | **missing** | `win/input` with `SendInput` |
@@ -32,7 +32,7 @@ The design's checks:
 | 1 | Number pad types 0 to 9 in Notepad with Num Lock off | **missing**, needs `win/input` |
 | 2 | Back after sleep and after a Tailscale restart, no key stuck | **unproven**. Only the 4 second stop was tried; its held key was let go |
 | 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
-| 4 | A second device takes over | **unproven**. A second viewer on the same Mac did |
+| 4 | A second device takes over | **unproven**. A second copy of the app on the same Mac did, and the first one said so |
 | 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 60 seconds. The meter is done |
 | 6 | Its owner uses it for real work | **missing** |
 
@@ -41,7 +41,7 @@ The design's checks:
 1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time the person at that Mac agrees to.
 2. Find the stalls: the same run on a quiet Mac, and one with a cable. Then ask for late parts less eagerly.
 3. `win/input`, tried in a virtual machine or at an agreed time.
-4. The app around it: the list of computers and the click.
+4. Open `out/Blood Moon.app` once and click, at a time the person at that Mac agrees to.
 5. Checks 1 to 5.
 
 ## Later

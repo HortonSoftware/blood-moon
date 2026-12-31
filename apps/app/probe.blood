@@ -1,0 +1,64 @@
+/// Asks a computer whether it shares its screen, without opening a session: a `Hello` in a version that no program speaks.
+/// The host refuses it, but only to a device that it would let in, and before it touches a session that is there. Everybody
+/// else gets silence.
+namespace bloodmoon.app
+
+/// The version number that is never given to a real protocol.
+priv const NEVER: u8 = 255
+
+/// The question. Each needs a fresh `nonce`, because the host answers one only once.
+pub fn question(nonce: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let ask = bloodmoon.wire.Hello {
+        oldest_version: NEVER, newest_version: NEVER, nonce: std.num.max<u64>(nonce, 1), resume: 0, codecs: bloodmoon.wire.CodecSet.new(),
+        largest: bloodmoon.picture.Size { width: 1920, height: 1080 }, view_only: true,
+    }
+    let written: Result<(), bloodmoon.wire.WireError> = try bloodmoon.wire.write(mut out, .Viewer, bloodmoon.wire.Packet { session: 0, number: 1, message: .Hello(ask) })
+    if written is .Err(_) { out.clear() }
+    out
+}
+
+/// True when a packet is the answer to one of these questions.
+pub fn is_answer(packet: [u8], nonces: Vec<u64>) -> bool {
+    let read: Result<bloodmoon.wire.Packet, bloodmoon.wire.WireError> = try bloodmoon.wire.parse(packet, .Host)
+    match read {
+        .Ok(p) => match p.message { .Refused(r) => nonces.contains(r.nonce), _ => false }
+        // A newer program packs its answer differently, but it is there.
+        .Err(.Version { .. }) => true
+        .Err(_) => false
+    }
+}
+
+/// How many rounds without an answer a computer still counts as open. One lost packet must not make the list jump.
+priv const FORGIVEN: u64 = 1
+
+/// Which computers answered lately.
+pub struct Answers { priv seen: Vec<(str, u64)> = [] }
+
+pub fn Answers.new() -> Answers { Answers {} }
+
+/// The list while a round goes on: those that answered so far, and those that did lately, count as open.
+pub fn Answers.so_far(a: Answers, all: Vec<Computer>, answered: Vec<std.sys.Ipv4Addr>) -> Vec<Computer> {
+    let out = all.clone()
+    for i in 0..out.len() {
+        if out[i].can != .Offline && (answered.contains(out[i].address) || a.seen.any({ s => s.0 == out[i].id })) { out[i].can = .Open }
+    }
+    sort(mut out)
+    out
+}
+
+/// One round is over: puts what is known into the list. `answered` holds the addresses that answered in this round.
+pub fn Answers.round(mut a: Answers, mut all: Vec<Computer>, answered: Vec<std.sys.Ipv4Addr>) {
+    let next: Vec<(str, u64)> = []
+    for i in 0..all.len() {
+        if all[i].can == .Offline { continue }
+        let missed: u64 = if answered.contains(all[i].address) { 0 } else {
+            match a.seen.find_index({ s => s.0 == all[i].id }) { .Some(n) => a.seen[n].1 + 1, .None => FORGIVEN + 1 }
+        }
+        if missed > FORGIVEN { continue }
+        all[i].can = .Open
+        next.push((all[i].id.clone(), missed))
+    }
+    a.seen = move next
+    sort(mut all)
+}

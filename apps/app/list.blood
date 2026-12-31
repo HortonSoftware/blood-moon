@@ -1,0 +1,135 @@
+/// The person's own computers, out of what `tailscale status --json` prints.
+namespace bloodmoon.app
+
+/// Whether a computer can be opened.
+@derive(Copy, Eq, Show)
+pub enum Can {
+    /// Blood Moon answers there.
+    Open,
+    /// It is on, but nothing answered, or nothing was asked yet.
+    Silent,
+    /// Tailscale doesn't reach it.
+    Offline,
+}
+
+@derive(Eq, Show)
+pub struct Computer {
+    /// Tailscale's stable ID. A name can change.
+    pub id: str,
+    pub name: str,
+    pub address: std.sys.Ipv4Addr,
+    pub can: Can,
+}
+
+/// Whether the list can be trusted.
+@derive(Copy, Eq, Show)
+pub enum Tailnet {
+    /// Not asked yet.
+    Unknown,
+    Running,
+    /// Not there, stopped, or signed out.
+    Off,
+}
+
+/// The longest name that is shown, in letters.
+priv const NAME_LEN: u64 = 40
+
+/// The computers of the same person, without this one. `.None` when Tailscale isn't running. The rule is the host's own
+/// (see `bloodmoon.who`): the same user, no tag, not shared by somebody. All that are on count as silent until one answers.
+pub fn read_status(json: [u8]) -> Option<Vec<Computer>> {
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(json)
+    let .Ok(doc) = parsed else { return .None }
+    let root = doc.root()
+    if root.get("BackendState")?.as_str()? != "Running" { return .None }
+    let user = root.get("Self")?.get("UserID")?.as_u64()?
+    let out: Vec<Computer> = []
+    let peers = root.get("Peer")
+    if peers is .Some(all) && all.is_object() {
+        // One that can't be read is left out, and the others stay.
+        let fields = all.fields()
+        while fields.next(all) is .Some(f) { if read_peer(f.value, user) is .Some(c) { out.push(c) } }
+    }
+    sort(mut out)
+    .Some(move out)
+}
+
+priv fn read_peer(p: std.json.DocNode, user: u64) -> Option<Computer> {
+    if p.get("UserID")?.as_u64()? != user { return .None }
+    if !is_empty(p.get("Tags")) || !is_empty(p.get("ShareeNode")) || !is_empty(p.get("Expired")) { return .None }
+    let ips = p.get("TailscaleIPs")?
+    let address: Option<std.sys.Ipv4Addr> = .None
+    for i in 0..ips.len() {
+        let parsed: Result<std.sys.Ipv4Addr, std.Malformed> = try std.sys.Ipv4Addr.parse(ips.at(i)?.as_str()?)
+        if parsed is .Ok(a) && address is .None { address = .Some(a) }
+    }
+    let on = p.get("Online")?.as_bool() ?? false
+    Option.Some(Computer {
+        id: p.get("ID")?.as_str()?, name: name_of(p.get("HostName")?.as_str()?, p.get("DNSName")?.as_str()?), address: address?,
+        can: if on { .Silent } else { .Offline },
+    })
+}
+
+priv fn is_empty(field: Option<std.json.DocNode>) -> bool {
+    let .Some(n) = field else { return true }
+    if n.is_null() { return true }
+    if n.is_array() { return n.len() == 0 }
+    n.as_bool() == .Some(false)
+}
+
+/// The computer's own name with its capitals, unless the person gave it another one in Tailscale.
+priv fn name_of(own: str, dns: str) -> str {
+    let label = dns.split(".")[0].clone()
+    let plain = plain_name(own)
+    // Tailscale puts a number behind the second one of a name.
+    let same = plain == label || (plain != "" && label.starts_with("$plain-") && is_number(label[plain.len() + 1..]))
+    let name = ""
+    name.push(if (same || label == "") && own != "" { own } else { label })
+    if plain != label && same {
+        let number: str = label[plain.len() + 1..].clone()
+        name.push(" ")
+        name.push(number)
+    }
+    shorten(name)
+}
+
+priv fn is_number(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if b < '0' || b > '9' { return false } }
+    s != ""
+}
+
+/// How Tailscale writes a name into an address: small letters, digits, and one line for all else.
+priv fn plain_name(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(std.text.ascii_lower_str(s)) {
+        // An apostrophe leaves nothing behind.
+        if b == '\'' || b >= 128 { continue }
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { out.push_byte(b) } else if !out.ends_with("-") && out != "" { out.push("-") }
+    }
+    if out.ends_with("-") { out[..out.len() - 1].clone() } else { out }
+}
+
+/// Without line breaks and other signs that aren't letters, and not too long.
+priv fn shorten(s: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() && n < NAME_LEN {
+        let next = at + 1
+        while next < s.len() && !s.is_char_boundary(next) { next += 1 }
+        if s.byte(at) >= 32 && s.byte(at) != 127 { out.push(s[at..next]) }
+        n += 1
+        at = next
+    }
+    if at < s.len() { out.push("…") }
+    out
+}
+
+/// Those that can be opened first, then those that are on. By name within that, so that nothing jumps about.
+pub fn sort(mut all: Vec<Computer>) {
+    all.sort_by({ (a: Computer, b: Computer) -> Ordering =>
+        let first = rank(a.can).cmp(rank(b.can))
+        if first == .Equal { std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) } else { first }
+    })
+}
+
+priv fn rank(c: Can) -> u64 { match c { .Open => 0, .Silent => 1, .Offline => 2 } }

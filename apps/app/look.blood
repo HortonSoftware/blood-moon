@@ -1,0 +1,158 @@
+/// What the window shows. The colours, the Moon and the lettering are the website's.
+namespace bloodmoon.app
+
+/// The faces that the program registers: the plain one and the bold one of the website.
+pub const PLAIN: u8 = 16
+pub const BOLD: u8 = 17
+
+priv const INK: u32 = 0xffffff
+priv const QUIET: u32 = 0xa8a6a4
+priv const FAINT: u32 = 0x6e6b69
+priv const GROUND: u32 = 0x0a0a0a
+/// A row under the pointer, and while it is pressed. Not red, because the small Moon on it is.
+priv const LIFTED: u32 = 0x1e1c1c
+priv const PRESSED: u32 = 0x2c2828
+priv const RED: u32 = 0xe2203c
+priv const HOT: u32 = 0xff4059
+
+/// How high the strip with the name is. The Mac's own three buttons lie in it, with their middle 14 points from the top.
+pub const STRIP: f32 = 32.0
+/// How wide the list is.
+priv const LIST: f32 = 520.0
+priv const ROW: f32 = 54.0
+priv const FADE: f32 = 48.0
+
+priv fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+priv fn words(size: f32, face: u8, rgb: u32) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color(rgb)) } }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let ground = v.style(ui.Style { bg: if s.has_screen() { .None } else { .Some(color(GROUND)) } })
+    v.stack("window", ui.Box { h: .Fill, style: ground }) { mut v =>
+        match s.stage {
+            .List => list(s, mut v)
+            .Live { .. } => live(s, mut v)
+            .Connecting => moonlit(s, mut v, if s.status == .Showing { "" } else { status_word(s.status) }, "")
+            .Failed(why) => moonlit(s, mut v, why_word(why), "Try again")
+            .Taken => moonlit(s, mut v, "Open on another device", "Use here")
+        }
+    }
+}
+
+priv fn why_word(why: Why) -> str {
+    match why {
+        .NoAnswer => "No answer"
+        .Version => "Needs an update"
+        .NoPicture => "No picture"
+        .Blocked => "Blocked there"
+        .Stopped => "Stopped there"
+        .NoNetwork => "No network"
+    }
+}
+
+priv fn status_word(now: bloodmoon.wire.HostStatus) -> str {
+    match now { .Showing => "", .Locked => "Locked", .Starting => "Starting", .NoEncoder => "No encoder" }
+}
+
+/// Black on red, for what needs attention.
+priv fn stamp(mut v: ui.View<Msg>, text: str) {
+    let plate = v.style(ui.Style { bg: .Some(color(RED)), pad: ui.Insets.xy(9.0, 4.0) })
+    let ink = v.style(words(14.0, BOLD, 0))
+    v.row("stamp", ui.Box { w: .Hug, style: plate }) { mut v => v.text("words", std.text.ascii_upper_str(text), ink) }
+}
+
+/// A word to click. Under the pointer it turns into black on red.
+priv fn word(mut v: ui.View<Msg>, key: str, text: str, rgb: u32, msg: Msg) {
+    let look = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 4.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(color(RED)), pressed_bg: .Some(color(HOT)), hover_color: .Some(color(0)),
+        pressed_color: .Some(color(0)), ..words(14.0, PLAIN, rgb)
+    })
+    v.button_styled(key, text, look, msg)
+}
+
+/// The list, under the Moon with the name across it.
+priv fn list(s: State, mut v: ui.View<Msg>) {
+    v.col("home", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.image("sky", ui.Size { w: SKY_WIDE.to_f32(), h: SKY_HIGH.to_f32() }, s.art.sky)
+        v.rect("air", ui.Box { h: .Fixed { pt: 26.0 } })
+        if s.computers.is_empty() {
+            match s.tailnet {
+                .Off => stamp(mut v, "Tailscale is off")
+                .Running => { let look = v.style(words(15.0, PLAIN, QUIET)); v.text("none", "No other computers", look) }
+                .Unknown => ()
+            }
+            return
+        }
+        v.stack("list", ui.Box { w: .Fixed { pt: LIST }, h: .Fill }) { mut v =>
+            let edges = v.style(ui.Style { scroll_fade_top: 32, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FADE } })
+            v.scroll("rows", ui.Box { h: .Fill, style: edges }) { mut v => for i in 0..s.computers.len() { row(s, mut v, i) } }
+            // Below the last row is as much air as this is high, so it only hides rows when there are more of them.
+            v.col("end", ui.Box { h: .Fill, justify: .End }) { mut v => v.image("fade", ui.Size { w: LIST, h: FADE }, s.art.fade) }
+        }
+    }
+}
+
+priv fn row(s: State, mut v: ui.View<Msg>, i: u64) {
+    let c = s.computers[i]
+    let on = c.can != .Offline
+    let plate = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0), hover_bg: if on { .Some(color(LIFTED)) } else { .None }, pressed_bg: if on { .Some(color(PRESSED)) } else { .None } })
+    let name = v.style(words(18.0, PLAIN, match c.can { .Open => INK, .Silent => QUIET, .Offline => FAINT }))
+    let note = v.style(words(13.0, PLAIN, FAINT))
+    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 16.0, align: .Center, style: plate }) { mut v =>
+        if on { v.on_click(.Open { at: i }) }
+        v.image("moon", ui.Size { w: press.SMALL.to_f32(), h: press.SMALL.to_f32() }, match c.can { .Open => s.art.open, .Silent => s.art.silent, .Offline => s.art.offline })
+        v.text_box("name", c.name, .Fill, .Hug, name)
+        match c.can {
+            .Open => ()
+            .Silent => v.text("note", "Not sharing", note)
+            .Offline => v.text("note", "Offline", note)
+        }
+    }
+}
+
+/// One computer under the Moon: on the way there, or why there is no way.
+priv fn moonlit(s: State, mut v: ui.View<Msg>, what: str, again: str) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Leave)
+    v.col("one", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.image("moon", ui.Size { w: SKY_WIDE.to_f32(), h: SKY_HIGH.to_f32() }, s.art.moon)
+        v.rect("air", ui.Box { h: .Fixed { pt: 40.0 } })
+        let name = v.style(words(26.0, PLAIN, INK))
+        if s.target is .Some(c) { v.text("name", c.name, name) }
+        v.row("what", ui.Box { h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }) { mut v =>
+            if what != "" { stamp(mut v, what) } else {
+                let quiet = v.style(words(15.0, PLAIN, QUIET))
+                v.text("connecting", "Connecting", quiet)
+            }
+        }
+        v.row("ways", ui.Box { w: .Hug, gap: 20.0 }) { mut v =>
+            if again != "" { word(mut v, "again", again, HOT, .Again) }
+            word(mut v, "back", if again == "" { "Cancel" } else { "Back" }, QUIET, .Leave)
+        }
+    }
+}
+
+/// The other screen. The program puts it behind all of this, so only the strip and what needs attention are drawn here.
+priv fn live(s: State, mut v: ui.View<Msg>) {
+    v.col("live", ui.Box { h: .Fill }) { mut v =>
+        if !s.full { strip(s, mut v) }
+        v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+            if !s.art.screen.is_none() { v.image("stand-in", ui.Size { w: s.art.screen_wide, h: s.art.screen_high }, s.art.screen) }
+            if s.is_dim() {
+                let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(GROUND, 0.85)) })
+                v.row("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+                    stamp(mut v, if s.is_live() { status_word(s.status) } else { "Reconnecting" })
+                }
+            }
+        }
+    }
+    if s.full && s.top { strip(s, mut v) }
+}
+
+priv fn strip(s: State, mut v: ui.View<Msg>) {
+    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: if s.full { 14.0 } else { 86.0 }, top: if s.full { s.menu } else { 0.0 }, right: 8.0, bottom: 4.0 } })
+    let name = v.style(words(14.0, PLAIN, INK))
+    v.row("strip", ui.Box { h: .Fixed { pt: STRIP + (if s.full { s.menu } else { 0.0 }) }, gap: 6.0, align: .Center, style: plate }) { mut v =>
+        v.text_box("name", if s.target is .Some(c) { c.name } else { "" }, .Fill, .Hug, name)
+        word(mut v, "full", if s.full { "Exit full screen" } else { "Full screen" }, QUIET, .FullScreen)
+        word(mut v, "leave", "Disconnect", QUIET, .Leave)
+    }
+}

@@ -151,6 +151,14 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
             }
         }
     }
+    // The packet that ended it was read in the last round.
+    while v.next_event() is .Some(event) {
+        match move event {
+            .Refused(why) => Watcher.hear(.Refused(why))
+            .Ended(why) => Watcher.hear(.Ended(why))
+            _ => ()
+        }
+    }
     r.numbers = v.numbers()
     r
 }

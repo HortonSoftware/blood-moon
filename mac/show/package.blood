@@ -33,6 +33,8 @@ Package {
             "makeKeyAndOrderFront:", "close", "toggleFullScreen:", "styleMask", "isVisible", "isMiniaturized", "isKeyWindow",
             "occlusionState", "backingScaleFactor", "windowNumber", "frame", "setFrame:", "locationInWindow", "hide", "unhide",
             "labelWithString:", "setStringValue:", "setTextColor:", "setFont:", "systemFontOfSize:", "setAlignment:", "setHidden:",
+            "windows", "count", "objectAtIndex:", "contentView", "subviews", "addSubview:positioned:relativeTo:", "removeFromSuperview",
+            "screen", "safeAreaInsets", "layer", "isKindOfClass:",
             "nextDrawable", "texture", "presentDrawable:", "addPresentedHandler:", "drawableID", "presentedTime",
         ]
         macos: Link { frameworks: ["Foundation", "CoreGraphics", "CoreVideo", "IOSurface", "Metal", "QuartzCore", "AppKit"] }

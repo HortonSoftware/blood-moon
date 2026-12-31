@@ -221,6 +221,9 @@ pub fn Hands.settle(mut h: Hands, pressed: u64) {
     for n in h.buttons.clone() { if (pressed >> n.to_u64()) & 1 == 0 { h.press(n, false) } }
 }
 
+/// A button is down on the host. Until it is up, the pointer belongs to the host even beside the picture.
+pub fn Hands.holds(h: Hands) -> bool { !h.buttons.is_empty() }
+
 /// One round of the window's thread: takes the events that are there, waiting up to `seconds` for the first, and brings
 /// everything up to date.
 pub fn Hands.round(mut h: Hands, mut w: bloodmoon.mac.show.Window, size: bloodmoon.picture.Size, seconds: f64)

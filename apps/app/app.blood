@@ -1,3 +1,209 @@
-/// The app: its window, its list of computers and its settings.
-/// Nothing is here yet.
+/// The app: its list of computers, what it shows in every state, and what a click means.
+///
+/// `State` is all there is to see, `step` and `hear` change it, and `draw` shows it. What has to happen outside comes back as
+/// `Act`, so all of this runs in a test.
 namespace bloodmoon.app
+
+/// Why a computer couldn't be opened.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    NoAnswer,
+    /// The two programs have no version in common.
+    Version,
+    /// That computer has no picture that this one can show.
+    NoPicture,
+    /// This device was blocked there.
+    Blocked,
+    /// The program there was closed.
+    Stopped,
+    /// This computer has no way to send anything.
+    NoNetwork,
+}
+
+/// What the window shows.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    List,
+    Connecting,
+    /// The other screen. `lost` while it comes back by itself.
+    Live { lost: bool },
+    Failed(Why),
+    /// Another device has it now.
+    Taken,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    /// A computer was clicked, by its place in the list.
+    Open { at: u64 },
+    /// The same computer once more.
+    Again,
+    /// Back to the list.
+    Leave,
+    FullScreen,
+    /// The person's pointer touched the top edge, or left the strip there.
+    Top(bool),
+    /// The next picture of the moving Moon. It also counts how long a connection takes.
+    Beat,
+    /// There is something in the mailbox.
+    Mail,
+}
+
+/// What the threads outside report.
+@derive(Eq, Show)
+pub enum Note {
+    Found(Vec<Computer>),
+    NoTailscale,
+    /// From the session with this number.
+    News { session: u64, news: bloodmoon.view.News },
+    NoNetwork { session: u64 },
+    /// The first picture of this session can be drawn.
+    Picture { session: u64 },
+    Wants(Msg),
+}
+
+/// What the program around has to do.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    /// Opens a session. One that is still there ends first.
+    Begin { session: u64, address: std.sys.Ipv4Addr },
+    End,
+    FullScreen,
+}
+
+/// The pictures, once the window has them.
+@derive(Copy)
+pub struct Art {
+    pub sky: ui.ImageId = ui.ImageId.none(),
+    pub moon: ui.ImageId = ui.ImageId.none(),
+    pub open: ui.ImageId = ui.ImageId.none(),
+    pub silent: ui.ImageId = ui.ImageId.none(),
+    pub offline: ui.ImageId = ui.ImageId.none(),
+    pub fade: ui.ImageId = ui.ImageId.none(),
+    /// For pictures of the app only: what stands in for the other computer's screen.
+    pub screen: ui.ImageId = ui.ImageId.none(),
+    pub screen_wide: f32 = 0.0,
+    pub screen_high: f32 = 0.0,
+}
+
+pub struct State {
+    pub computers: Vec<Computer> = [],
+    pub tailnet: Tailnet = .Unknown,
+    pub stage: Stage = .List,
+    /// The number of the newest session. News from older ones is old.
+    pub session: u64 = 0,
+    pub target: Option<Computer> = .None,
+    pub status: bloodmoon.wire.HostStatus = .Showing,
+    /// The window fills the display. The strip with the name then shows only while `top`.
+    pub full: bool = false,
+    pub top: bool = false,
+    /// Extra room above the strip in full screen, where the Mac puts its own menu.
+    pub menu: f32 = 0.0,
+    /// How many `Beat`s since the connection began.
+    pub beats: u64 = 0,
+    /// The other computer let us in.
+    pub welcome: bool = false,
+    pub art: Art = Art {},
+}
+
+/// How long between two `Beat`s, and how many of them a computer gets to answer.
+pub const BEAT_MS: u64 = 66
+pub const PATIENCE: u64 = 150
+
+/// The person did something.
+pub fn step(mut s: State, msg: Msg) -> Option<Act> {
+    match msg {
+        .Open { at } => {
+            let .Some(c) = s.computers.get_cloned(at) else { return .None }
+            if s.stage != .List || c.can == .Offline { return .None }
+            s.target = .Some(c)
+            begin(mut s)
+        }
+        .Again => if s.stage is .Failed(_) | .Taken { begin(mut s) } else { .None }
+        .Leave => {
+            let running = s.stage is .Connecting | .Live { .. }
+            leave(mut s, .List)
+            s.target = .None
+            if running { .Some(.End) } else { .None }
+        }
+        .FullScreen => .Some(.FullScreen)
+        .Top(on) => { s.top = on; .None }
+        .Beat => {
+            if s.stage != .Connecting { return .None }
+            s.beats += 1
+            // A locked computer has no picture, but it did answer.
+            if s.beats < PATIENCE || s.status != .Showing { return .None }
+            leave(mut s, .Failed(if s.welcome { .NoPicture } else { .NoAnswer }))
+            .Some(.End)
+        }
+        .Mail => .None
+    }
+}
+
+priv fn begin(mut s: State) -> Option<Act> {
+    let .Some(c) = s.target else { return .None }
+    let address = c.address
+    s.session += 1
+    s.stage = .Connecting
+    s.beats = 0
+    s.welcome = false
+    s.status = .Showing
+    .Some(.Begin { session: s.session, address })
+}
+
+/// The session is over for us, whatever it still says.
+priv fn leave(mut s: State, to: Stage) {
+    s.stage = to
+    s.session += 1
+    s.status = .Showing
+    s.top = false
+}
+
+/// Something came from outside.
+pub fn hear(mut s: State, note: Note) -> Option<Act> {
+    match note {
+        .Found(all) => { s.tailnet = .Running; s.computers = all.clone(); .None }
+        .NoTailscale => { s.tailnet = .Off; s.computers.clear(); .None }
+        .Wants(msg) => step(mut s, msg)
+        .Picture { session } => { if session == s.session && s.stage == .Connecting { s.stage = .Live { lost: false } }; .None }
+        .NoNetwork { session } => if session == s.session { stop(mut s, .Failed(.NoNetwork)) } else { .None }
+        .News { session, news } => if session == s.session { news_of(mut s, news) } else { .None }
+    }
+}
+
+priv fn stop(mut s: State, at: Stage) -> Option<Act> { leave(mut s, at); .Some(.End) }
+
+priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
+    match news {
+        // The Moon stays until there is a picture, so nobody looks at a black window.
+        .Connected { .. } => { s.welcome = true; if s.stage is .Live { .. } { s.stage = .Live { lost: false } }; .None }
+        .Stream(_) => .None
+        .Lost => { if s.stage is .Live { .. } { s.stage = .Live { lost: true } }; .None }
+        .Status(now) => { s.status = now; .None }
+        .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoPicture))
+        // The session asks for another picture by itself.
+        .SinkFailed(.System { .. }) => .None
+        .Refused(why) => match why {
+            .Version => stop(mut s, .Failed(.Version))
+            .Codec => stop(mut s, .Failed(.NoPicture))
+            .Busy => stop(mut s, .Taken)
+            .NotReady => .None
+        }
+        .Ended(why) => match why {
+            .TakenOver => stop(mut s, .Taken)
+            .Blocked => stop(mut s, .Failed(.Blocked))
+            .Stopping | .Closed => stop(mut s, .Failed(.Stopped))
+        }
+    }
+}
+
+/// The person's keys and pointer belong to the other computer now.
+pub fn State.is_live(s: State) -> bool { s.stage == .Live { lost: false } }
+/// The other computer's screen is in the window, perhaps as it was last seen.
+pub fn State.has_screen(s: State) -> bool { s.stage is .Live { .. } }
+/// The picture is old, so it is shown darker.
+pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || s.status != .Showing) }
+/// How much of the window's top the strip takes from the picture. In full screen it lies over the picture.
+pub fn State.inset(s: State) -> f32 { if s.full { 0.0 } else { STRIP } }
+/// How far down from the top edge the pointer belongs to the strip.
+pub fn State.strip(s: State) -> f32 { if s.full { if s.top { STRIP + s.menu } else { 0.0 } } else { STRIP } }

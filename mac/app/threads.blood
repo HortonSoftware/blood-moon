@@ -1,0 +1,53 @@
+/// The app's threads and the mailbox through which they reach the window.
+namespace bloodmoon.mac.app
+
+/// What a thread gets. Only numbers, because Blood lets nothing else into a thread that the system makes.
+@derive(Copy) @repr(C)
+pub struct Job { mail: u64, layer: u64, board: u64, inbox: u64, session: u64, address: u32, spare: u32 }
+
+pub shareable extern service Threads {
+    @c_symbol("bloodmoon_mac_app_session") fn session() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
+    @c_symbol("bloodmoon_mac_app_find") fn find() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
+    fn start(mut thread: u64, options: u64, call: std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>, job: std.ffi.MutPtr<Job>) -> i32 = "pthread_create"
+    fn join(thread: u64, result: u64) -> i32 = "pthread_join"
+    /// 0x21 is the class for what a person is waiting for right now.
+    fn hurry(class: u32, less: i32) -> i32 = "pthread_set_qos_class_self_np"
+    fn pair(family: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+    fn receive(s: i32, mut into: [u8], flags: i32) -> i64 = "recv"
+    fn send(s: i32, bytes: [u8], flags: i32) -> i64 = "send"
+}
+
+/// Everything that waits for the window's thread. It lies in a shared box.
+pub struct Mail {
+    notes: Vec<bloodmoon.app.Note>,
+    /// Sessions whose thread is about to return.
+    over: Vec<u64>,
+    /// The window's thread sleeps until a byte comes out of the other end of this.
+    bell: i32,
+    /// The list isn't to be seen, so nobody needs to look for computers.
+    busy: bool,
+    /// The program ends.
+    closing: bool,
+}
+
+pub fn open_mail(bell: i32) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, busy: false, closing: false }) }
+
+/// Works on the mailbox. Another thread holds it for a moment at most, so this tries until it is free.
+fn in_mail<R>(mail: u64, f: (mut Mail) -> R) -> R {
+    loop { if std.hot.try_with_box_mut<Mail, R>(mail, f) is .Some(r) { return r } }
+}
+
+fn post(mail: u64, note: bloodmoon.app.Note) needs { Threads } {
+    let bell = in_mail<i32>(mail, { mut m => { m.notes.push(note.clone()); m.bell } })
+    ring(bell)
+}
+
+/// Flag 0x80 is "never wait": a full bell wakes the window anyway.
+fn ring(bell: i32) needs { Threads } { let _ = Threads.send(bell, [1u8], 0x80) }
+
+fn random() -> u64 needs { std.sys.Random } {
+    let b = std.sys.Random.bytes(8) ?? []
+    let n: u64 = 0
+    for x in b { n = (n << 8) | x.to_u64() }
+    n
+}

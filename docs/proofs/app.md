@@ -1,0 +1,61 @@
+# Proof: the app on the Mac
+
+Date: December 30, 2026. MacBook with an M5 Max, macOS 27.2, Blood 0.0.28. All of it is Blood.
+
+**Result.** `Blood Moon.app` lists the person's computers from Tailscale, finds the one that shares its screen, opens it and
+follows a break, a takeover and an ended host. All of that ran against the real PC, from the signed bundle or the same program,
+in a window that was **never shown**. **Nobody has clicked in it, typed in it or seen it on a screen.**
+
+## Commands
+
+    scripts/build-app.sh                       # out/Blood Moon.app and out/icon.png. Opens nothing
+    . scripts/env.sh
+    blood build bloodmoon.mac.shots.main -o out/shots
+    out/shots .cache/shots website/site/files/fonts        # every state as a picture, with invented names, no window
+    scripts/build-share.sh                     # the host's program for this checkout, once
+    mac/app/check.sh                           # finds the PC, opens it, prints each state. Shows nothing, sends no key
+    TAKEOVER=1 mac/app/check.sh card@60 30     # a second copy opens the same screen after 12 seconds
+    PAUSE=1 HOST_SECONDS=22 mac/app/check.sh card@60 32    # a 5 second stop, then the host ends
+
+**Later, when the person at this Mac agrees:** open `out/Blood Moon.app`. It shows a window and takes the focus.
+
+## What ran against the PC
+
+The host drew test pictures (`card@60`), not the desktop. Load is the Mac's one-minute average.
+
+| Run | Load | What the app said |
+|---|---|---|
+| Takeover | 7.7 | Computer found by 0.08 s, picture at 0.55 s, `Taken` at 12.4 s when the second copy came in. That one had its picture 0.55 s after its start |
+| Break, then the host ends | 3.3 | Picture at 0.74 s, stopped for 5 s, `lost` at 10.8 s, back 0.4 s later in the same session, `Stopped` when the host ended |
+
+The host counted 0 keys and 0 moves in both runs. The other screen lay behind everything the window draws, 3840 by 2160 on 1920
+by 1216 pixels. These are single runs. They show that the parts work together, not how fast or smooth it is: see
+[stream.md](stream.md).
+
+Three faults came out of these runs, and are fixed:
+
+- `bloodmoon.view.watch` left its loop before it passed on the last event, so no viewer heard that another device took over. A
+  test in `apps/view` fails without the fix.
+- The list waited 7 seconds before it showed what can be opened, because the Mac stretched the finder's naps.
+- A bundle outside the checkout missed its own fonts. A copy in another folder, started from `/`, now says it uses them.
+
+In those first runs viewers of another checkout came in too, and once this app came into another checkout's session. Their
+measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops when the host isn't its own.
+
+## Tests
+
+- `apps/app`: Tailscale's list, the order of the states, what each end says, the strip, the icon, and the question whether a
+  computer shares. That question neither opens a session nor disturbs one (against the real host's session, simulated).
+- `mac/input`: keys for the other computer never reach the window's own code, all others do. The events are made in the test
+  and stay in its process.
+- `mac/bundle`: the icon file and the app's description.
+- `out/shots` also moves and clicks a pointer in a window without a screen: the click opens the second computer.
+
+## Not tried
+
+- A window that somebody sees: moving it by its top, the strip's buttons there, the red button, full screen and the strip that
+  comes down in it, more than one display, a display with a notch.
+- A real keyboard and pointer, and Command-Tab away with a key held.
+- Locked, blocked and wrong-version hosts. They have tests and pictures only.
+- Tailscale off or missing on this Mac. Turning it off wasn't allowed; the test reads made-up answers.
+- Another Mac: the signature has no identity, so it is for this Mac only.

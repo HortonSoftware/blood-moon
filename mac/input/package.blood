@@ -11,6 +11,11 @@ Package {
             "hasPreciseScrollingDeltas", "pressedMouseButtons", "stringWithUTF8String:", "eventWithCGEvent:",
             "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
             "CGEventCreateScrollWheelEvent2", "CGEventCreateMouseEvent", "CFRelease",
+            "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod", "class_addIvar", "sel_registerName", "object_setInstanceVariable",
+            "object_getInstanceVariable", "sharedApplication", "setActivationPolicy:", "NSApplication", "send", "bloodmoon_mac_next_event",
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "postEvent:atStart:", "NSWindow", "alloc",
+            "initWithContentRect:styleMask:backing:defer:", "windowNumber", "NSDate", "dateWithTimeIntervalSinceNow:", "NSDefaultRunLoopMode",
+            "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
         ]
         macos: Link { frameworks: ["AppKit", "CoreGraphics", "CoreFoundation"] }
     }

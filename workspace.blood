@@ -1,5 +1,6 @@
 /// Every folder below that holds a `package.blood` is a member, so a new package needs no edit here.
+/// Two folders of the website draw the Moon and the lettering, and the app draws with them too.
 Workspace {
-    members: ["pkg/*", "win/*", "mac/*", "apps/*"]
+    members: ["pkg/*", "win/*", "mac/*", "apps/*", "website/moon", "website/press"]
     toolchain: "0.0.28"
 }

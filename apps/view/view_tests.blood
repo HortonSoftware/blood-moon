@@ -2,7 +2,7 @@
 namespace bloodmoon.view
 
 @derive(Copy)
-pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0 }
+pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0, ended: u64 = 0 }
 
 pub service Teller { fn tale() -> Tale; }
 
@@ -25,7 +25,10 @@ layer Rig(rounds: u64, lose: u64): Watcher, Teller
         }
         std.sync.Shared.with_mutex<Far, bool>(far, { mut f => f.tale.rounds > rounds })
     }
-    fn hear(_news: News) { std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.tale.news += 1 }) }
+    fn hear(news: News) {
+        let last: u64 = if news is .Ended(_) { 1 } else { 0 }
+        std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.tale.news += 1; f.tale.ended += last })
+    }
     fn tale() -> Tale { std.sync.Shared.with_mutex<Far, Tale>(far, { mut f => f.tale }) }
 }
 
@@ -89,6 +92,8 @@ test "frames are shown, a key arrives, and the record adds up" {
         let r = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
         assert r.frames >= 118 && r.shown == r.frames && r.broken == 0 && r.complete == 1
         assert Teller.tale().keys == 1 && r.acts == 1 && r.acts_dropped == 0
+        // The end comes in a packet, after the last round, and is told all the same.
+        assert Teller.tale().ended == 1
         assert r.numbers.sent == r.numbers.came && r.numbers.asked == 0
         assert r.encode.spread().median == 800
         assert r.seconds[0] >= 59 && r.seconds[0] <= 61

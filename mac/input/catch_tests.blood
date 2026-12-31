@@ -1,0 +1,112 @@
+/// The events here are put into this program's own queue only, and its window is never shown.
+namespace bloodmoon.mac.input
+
+priv extern service Post {
+    @objc_class("NSString") fn string_class() -> Event
+    @objc_class("NSDate") fn date_class() -> Event
+    @c_symbol("NSDefaultRunLoopMode") fn mode() -> std.ffi.Ptr<Event>
+    @objc("stringWithUTF8String:") fn string(c: Event, s: std.ffi.CStr) -> Event
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(c: Event, seconds: f64) -> Event
+    @objc("postEvent:atStart:") fn post(a: Event, e: Event, first: bool)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(a: Event, mask: u64, until: Event, mode: Event, take: bool) -> Option<Event>
+    @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    fn key(c: Event, kind: u64, move at: bloodmoon.mac.show.Point, flags: u64, time: f64, window: i64, context: Option<Event>, text: Event, plain: Event, again: bool, code: u16) -> Event
+    @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    fn mouse(c: Event, kind: u64, move at: bloodmoon.mac.show.Point, flags: u64, time: f64, window: i64, context: Option<Event>, number: i64, clicks: i64, pressure: f32) -> Event
+}
+
+/// The kinds of the key, button and move events that come out of the program's queue for its own window.
+priv fn left_over(app: Event) -> Vec<u64> needs { Post, Events, std.Unsafe } {
+    let out: Vec<u64> = []
+    let empty: u64 = 0
+    // A posted event can need a round of its own to arrive.
+    while empty < 3 {
+        match Post.next(app, std.u64.MAX, Post.soon(Post.date_class(), 0.02), Post.mode().read(), true) {
+            .None => empty += 1
+            .Some(e) => {
+                let kind = Events.kind(e)
+                if kind == 1 || kind == 2 || kind == 5 || kind == 6 || kind == 10 || kind == 11 { out.push(kind) }
+            }
+        }
+    }
+    out
+}
+
+priv fn post_key(app: Event, window: i64, kind: u64, code: u16, flags: u64) needs { Post, Events } {
+    let nothing = Post.string(Post.string_class(), c"")
+    Post.post(app, Post.key(Events.event_class(), kind, bloodmoon.mac.show.Point { x: 0.0, y: 0.0 }, flags, 1.0, window, .None, nothing, nothing, false, code), false)
+}
+priv fn post_mouse(app: Event, window: i64, kind: u64, x: f64, y: f64) needs { Post, Events } {
+    Post.post(app, Post.mouse(Events.event_class(), kind, bloodmoon.mac.show.Point { x, y }, 0, 1.0, window, .None, 0, 1, 0.0), false)
+}
+
+@target(os: "macos")
+test "events for the other computer never reach the window's own code, and all others do" {
+    provide { std.Unsafe, Events, Classes, Post, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest } {
+        let .Some(catcher) = Catcher.begin(-1, true) else { assert false; return () }
+        let app = Classes.app(Classes.app_class())
+        let w = bloodmoon.mac.show.Window.open("test", 800.0, 640.0, .Hidden)?
+        let windows = bloodmoon.mac.show.Guest.windows(bloodmoon.mac.show.Kit.app(bloodmoon.mac.show.Kit.app_class()))
+        let number = bloodmoon.mac.show.Kit.number(bloodmoon.mac.show.Guest.item(windows, 0))
+        // Without a session the program gets everything.
+        post_key(app, number, 10, 0, 0)
+        post_mouse(app, number, 5, 400.0, 300.0)
+        assert left_over(app) == [10, 5]
+
+        let .Some(pane) = bloodmoon.mac.show.Pane.open(true) else { assert false; return () }
+        let board = pane.board()
+        bloodmoon.mac.show.Board.change(board) { mut b => { b.picture_wide = 1600; b.picture_high = 1200 } }
+        let hands = Hands.new()
+        let inbox = hands.inbox()
+        catch_begin(catcher, move hands, move pane)
+        let now = Showing { live: true, released: false, screen: true, inset: 40.0, strip: 40.0, top: false }
+        let .Some(around) = catch_refresh(catcher, now) else { assert false; return () }
+        // Behind what the window draws itself.
+        assert around.between == .Some((0, 2))
+        assert !around.full && around.covered >= 32.0
+        // The picture is 800 by 600 points, under a strip of 40.
+        assert around.board.pixels_high * 4 == around.board.pixels_wide * 3
+
+        provide { WindowInput(inbox) } {
+            let _ = acts()
+            post_key(app, number, 10, 0, 0)
+            post_key(app, number, 11, 0, 0)
+            assert left_over(app) == []
+            assert acts() == [usage(4, true), usage(4, false)]
+            // A press in the middle of the picture is the host's, and one on the strip is the window's.
+            post_mouse(app, number, 1, 400.0, 300.0)
+            assert left_over(app) == []
+            let got = acts()
+            assert got.len() == 1 && got[0] is .Event(.Button { button: .Left, down: true, at }) && at.x > 32_000 && at.x < 33_600 && at.y > 32_000 && at.y < 33_600
+        }
+        // The real button is up, so the next round lets go of the one that only this test pressed.
+        let _ = catch_refresh(catcher, now)
+        provide { WindowInput(inbox) } {
+            assert acts()[0] is .Event(.Button { button: .Left, down: false, .. })
+            post_mouse(app, number, 5, 400.0, 620.0)
+            post_mouse(app, number, 1, 400.0, 620.0)
+            assert left_over(app) == [5, 1]
+            assert acts() == []
+            // Coming back from the strip, one move goes to both, and the next only to the host.
+            post_mouse(app, number, 5, 400.0, 300.0)
+            post_mouse(app, number, 5, 410.0, 300.0)
+            assert left_over(app) == [5]
+            assert !acts().is_empty()
+        }
+        // Command-Q leaves the session.
+        assert next_ask(catcher) is .None
+        post_key(app, number, 12, 0x37, 0x100108)
+        post_key(app, number, 10, 0x0C, 0x100108)
+        assert left_over(app) == []
+        assert next_ask(catcher) == .Some(.Leave)
+        // While it reconnects the keys are the window's again.
+        let _ = catch_refresh(catcher, Showing { live: false, ..now })
+        post_key(app, number, 10, 0, 0)
+        assert left_over(app) == [10]
+
+        let .Some(back) = catch_end(catcher) else { assert false; return () }
+        bloodmoon.mac.show.Pane.end(move back)
+        assert catch_refresh(catcher, now) is .None
+        bloodmoon.mac.show.Window.end(move w)
+    }
+}
