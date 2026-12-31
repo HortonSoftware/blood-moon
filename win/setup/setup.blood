@@ -357,7 +357,7 @@ priv fn obstacle(views: bool) -> Option<Say>
 /// With windows: the question, Windows' own question, and how it ended.
 priv fn by_hand(t0: Told, p: Places) -> u8
     needs {
-        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
+        Windows, bloodmoon.win.tray.Shell, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
     } {
     let t = t0.clone()
@@ -392,7 +392,7 @@ priv fn by_hand(t0: Told, p: Places) -> u8
         .Ended(_) => failed(done, if install { reason(std.sys.Fs.read_text("${p.to}\\${LOG_FILE}") ?? "") } else { "Something of it is still in ${p.to}." })
     }
     // The window has the person's ordinary rights, so an administrator's program doesn't start it.
-    if show(end) == 0 && end.buttons.len() == 2 { let _ = execute("${p.to}\\${bloodmoon.win.door.window_file()}", "", false) }
+    if show(end) == 0 && end.buttons.len() == 2 { let _ = bloodmoon.win.tray.open_window_in(p.to) }
     if end.bad { 1 } else { 0 }
 }
 
@@ -451,7 +451,7 @@ priv fn command(args: Vec<str>) -> u8
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.Unsafe, Windows, Services, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
+        std.sys.Host, std.Unsafe, Windows, Services, bloodmoon.win.tray.Shell, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
         bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
     } {
         let _ = Windows.library_folders(0x800)

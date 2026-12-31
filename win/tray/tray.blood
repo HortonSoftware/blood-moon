@@ -25,6 +25,7 @@ pub shareable extern service Shell {
     fn new_menu() -> u64 = "CreatePopupMenu";
     fn add_line(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
     fn ask_menu(menu: u64, flags: u32, x: i32, y: i32, zero: i32, window: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn allow_front(process: u32) -> i32 = "AllowSetForegroundWindow";
     fn usual_line(menu: u64, id: u32, by_place: u32) -> i32 = "SetMenuDefaultItem";
     fn drop_menu(menu: u64) -> i32 = "DestroyMenu";
     fn to_front(window: u64) -> i32 = "SetForegroundWindow";
@@ -139,8 +140,14 @@ pub fn open_window() -> bool needs { Shell, std.sys.Process } {
     let own = std.sys.Process.self_path() ?? ""
     let at: u64 = 0
     for i in 0..own.len() { if own.byte(i) == 92 { at = i } }
+    at != 0 && open_window_in(own[0..at].clone())
+}
+/// The same in this folder.
+pub fn open_window_in(folder: str) -> bool needs { Shell } {
+    // The person just clicked something of ours, so the window may come to the front. Without this it stays behind when it takes a moment to open.
+    let _ = Shell.allow_front(std.u32.MAX)
     // By its full path, and more than 32 means that it was started.
-    at != 0 && Shell.open(0, 0, std.sys.utf8_to_utf16_nul("${own[0..at]}\\${bloodmoon.win.door.window_file()}"), 0, 0, 1) > 32
+    Shell.open(0, 0, std.sys.utf8_to_utf16_nul("${folder}\\${bloodmoon.win.door.window_file()}"), 0, 0, 1) > 32
 }
 pub const NO_WINDOW: str = "${bloodmoon.product.NAME} can't be opened. Open its setup again."
 

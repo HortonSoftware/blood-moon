@@ -37,9 +37,9 @@ changes what is at stake:
 - Only an administrator can change the list of blocked devices. A program that runs as an administrator can do everything anyway.
 - The Windows setup isn't signed by a known publisher. `SHA256SUMS.txt` beside it finds a damaged download, not a forged release. The
   Mac app is signed and notarized.
-- It doesn't update itself. The Mac app asks GitHub at its start, at most once a day, for the number of the latest release, and says when it
-  is newer; the PC asks only when you click **Check for updates** in the menu of its icon. GitHub sees your internet address and the
-  name `bloodmoon`, and nothing else is sent. You download and install it yourself.
+- It doesn't update itself. Its window, on the Mac and on the PC, asks GitHub at its start, at most once a day, for the number of the
+  latest release, and says when it is newer. The PC's service never asks, and its icon only when you click **Check for updates**.
+  GitHub sees your internet address and the name `bloodmoon`, and nothing else is sent. You download and install it yourself.
 
 ## If a device is lost
 

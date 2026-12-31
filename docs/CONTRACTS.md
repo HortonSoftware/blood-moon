@@ -200,8 +200,8 @@ that to their system. A rule about the list, a setting or a word on the screen b
 - **`bloodmoon.exe` is a program of its own** (`win/app`), beside `bloodmoon-host.exe`. It runs with the person's ordinary rights and asks for no more.
   The service, its worker and the icon load nothing of `ui`. The name comes from `win.door.window_file()`, its two fonts from
   `PLAIN_FONT` and `BOLD_FONT`. They lie beside it.
-- **The fonts** are the website's, unpacked while setup is built. `r7/list` moves `unpack` from `win/apptrial` to `win/pack` (`pack fonts`), gives `win.door.Piece` one entry for
-  the program and one for each font, and adds them to `programs()` in `win/setup/plan.blood`. OpenMono's license goes into the notices.
+- **The fonts** are the website's, unpacked while setup is built (`pack fonts`). `win.door.Piece` has one entry for the program and one for each font, and
+  `win.door.window_files()` names all three. The fonts' licenses are in the notices.
 - **Never start it with an administrator's rights.** Setup's part that runs as an administrator doesn't start it. The person's part does, after the last page.
   When that part is an administrator's too (`Windows.is_admin()`), it starts nothing and the page has only "Close".
 - **One for each signed-in person's session.** The first one holds `Local\bloodmoon-window` and has a message-only window of the class `BloodMoonWindow`. A second start
@@ -211,15 +211,16 @@ that to their system. A rule about the list, a setting or a word on the screen b
 - **Who opens it:** the Start menu (no arguments), a click on the icon and "Open" in its menu, and the first button of setup's last page. `bloodmoon-host.exe open` stays
   for shortcuts of older versions, and starts the window too. The box "is running. Its icon is next to the clock" goes.
 - **An update** asks open windows to end through the event `Global\bloodmoon-window-stop`, beside the host's own, before it moves files. A window that doesn't end
-  mustn't stop the update: Windows lets the file of a running program be renamed, and a leftover `.old` is removed the next time.
+  mustn't stop the update: Windows lets the file of a running program be renamed, so setup moves it to `Windows\Temp`, which is emptied of it at the next start.
 
 ### Sharing this computer
-- `State.sharing` is `.None` where nobody can say or change it: always on the Mac, and on Windows when `ask_host(.State)` has no answer. Then no switch is drawn.
+- `State.sharing` is `.None` where nobody can say or change it: always on the Mac, and on Windows where it was installed for viewing only or belongs to another person. Then no switch is drawn.
+  Where setup made a host (`kept\person`) that doesn't run, `can` is false: the switch is grey, and the line says so.
 - `Msg.Share { on }` → `Act.Share { on }` → the program asks the host → `Note.Sharing(facts)`. **The switch moves when the host has done it, not before.**
-- `win/app` uses `win.door.ask_host`, the pipe of the icon, with `.State`, `.On`, `.Off` and `.Open`, and nothing else. The pipe's rules stay as they are: the service answers only
+- `win/app` uses `win.door.ask_host`, the pipe of the icon, with `.State`, `.On`, `.Off` and `.Open`, and nothing else (`tell_host` is the same with the reason when there is no answer). The pipe's rules stay as they are: the service answers only
   the person whose computer it is. **No new pipe, no new question, no way to the list of blocked devices.** It asks on a thread, because an answer can take a second.
 - The line is `win.tray.status`, so that the icon and the window say the same.
-- **After "Quit" at the icon, opening the window doesn't share again.** The switch is off then (`win.tray.has_quit`). Turning it on forgets the quit, says `.Open`, says `.On`, and
+- **After "Quit" at the icon, opening the window doesn't share again.** The switch is off then: the answer to `.State` says `quit`. Turning it on forgets the quit, says `.Open`, says `.On`, and
   runs the icon's task. Up to 0.3.0 opening from the Start menu shared again. Now that it opens a window for other computers, that would be a surprise.
 
 ### The other computer's picture

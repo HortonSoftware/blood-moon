@@ -66,7 +66,7 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u
     let ear = if unseen { Ear { window: 0, at: 0 } } else { new_ear() }
 
     let r = ui.app.Runner.open<ui.app.Main, bloodmoon.app.Msg>()
-    let fonts = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let fonts = own_folder()
     r.font(bloodmoon.app.PLAIN, "$fonts\\${bloodmoon.win.door.PLAIN_FONT}")
     r.font(bloodmoon.app.BOLD, "$fonts\\${bloodmoon.win.door.BOLD_FONT}")
     let began = std.sys.Clock.now()

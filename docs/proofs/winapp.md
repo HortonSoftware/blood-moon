@@ -9,14 +9,14 @@ the taskbar and without the focus.
 ## How to run it
 
 ```sh
-scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.win.apptrial.main -o out\apptrial.exe && blood build bloodmoon.shots.main -o out\shots.exe'
+scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.win.pack.main -o out\pack.exe && blood build bloodmoon.win.apptrial.main -o out\apptrial.exe && blood build bloodmoon.shots.main -o out\shots.exe'
 ```
 
 Then on the PC, in the branch's folder:
 
 ```bat
 mkdir out\fonts out\shots
-start /wait out\apptrial.exe fonts website\site\files\fonts\openmono-kinky-400.woff2 out\fonts\openmono-kinky-400.ttf website\site\files\fonts\openmono-brand-700.woff2 out\fonts\openmono-brand-700.ttf
+out\pack.exe fonts website\site\files\fonts out\fonts
 out\shots.exe out\shots out\fonts
 powershell -NoProfile -ExecutionPolicy Bypass -File win\apptrial\desk.ps1 out\fonts out\apptrial-window
 ```
@@ -30,7 +30,7 @@ The last line needs somebody signed in, because over ssh Windows has no desktop.
 | Text, images, layout | Same as on the Mac | All 52 states in 3 sizes, 156 of 156 drawn on Windows. Three were compared side by side by eye. Letters differ slightly at their edges |
 | The changed packages' tests | `win.show`, `win.door`, `win.tray`, `who`, `desk`, `hands` and `app` pass on Windows. The whole suite wasn't run there | `blood test` |
 | Clicks in the drawing | Work | The pictures that click fail when the click does nothing. None failed |
-| The website's fonts | `ui` can't read WOFF2 on Windows. Windows' own DirectWrite unpacks both into plain fonts, 291 and 300 KB | `apptrial fonts`, `IDWriteFactory5::UnpackFontFile` |
+| The website's fonts | `ui` can't read WOFF2 on Windows. Windows' own DirectWrite unpacks both into plain fonts, 291 and 300 KB | `pack fonts`, `IDWriteFactory5::UnpackFontFile` |
 | Right click | Opens "Remove from list" of the right computer | A right click posted to the trial's own window |
 | Scrolling | Works, and the edges fade as on the Mac | The same with the wheel |
 | High DPI | Sharp at 200 % | 960 by 640 points are 1920 by 1280 pixels |
@@ -50,7 +50,26 @@ The last line needs somebody signed in, because over ssh Windows has no desktop.
 - **After a changed scale `Window.scale` still gave 2.0** while everything was drawn at 1.5. In the trial only the message was made up, so this may be right on a real second
   screen. Until that is seen, take the scale as pixels inside divided by points.
 
+## The list, tried in the test machine
+
+`BloodMoon-Test`, December 31, 2026, with real clicks and keys, the stand-ins of [LOCKSCREEN.md](../LOCKSCREEN.md) section 8 and the built setup, at 100 and 150 %.
+
+| Question | What came out |
+|---|---|
+| Opening | From the Start menu, from setup's last page, and by a click on the icon: in front each time. A second start ended with 0 after 72 ms, and the first window came to the front, from the bar and over a maximized browser |
+| The switch | Off closes the port and tells a viewer "Stopping". On brings both back. After "Quit" it shows off, and on brings the icon back too. With the service stopped it is grey, and again right once the service runs. No switch for another account, or when installed for viewing only |
+| Tailscale | Stopped, signed out, its service missing, and not installed: a line and a button each. "Get Tailscale" opened the page |
+| The list | This computer isn't on it. Remove, bring back, copy and settings work, and the choices were there after a new start |
+| Check for updates | Says that GitHub can't be reached: the machine has no network. **A found update was only seen in pictures** |
+| Setup | New, over 0.2.0 and 0.3.0, over itself with the window open, and with a window that hangs (16 s). A new version that doesn't work, over all three, brings the old one back whole. Stopped at 13 places, over 0.3.0 and over itself: one whole version each time |
+| Removing | With the window open: nothing is left, also not in the person's folder |
+| Windows' firewall | Asked nothing when the window looked for computers |
+| The drawings | All 177 beside the Mac's: only the edges of letters differ. The Mac's own 156 didn't change by a byte |
+
 ## Not tried
+
+What follows was written before that, about the trial program.
+
 
 A visible window, real clicks and keys, coming to the front, full screen, two real screens, a real stream in the child window, and an update while the window is open. `win/app` was
 built on Windows but never started: its list knocks at every computer of the person, and one of them is off limits. Start it only in the test machine, with the stand-in
