@@ -50,7 +50,7 @@ priv fn wish_of(word: str) -> Option<bloodmoon.wire.PictureWish> {
     let parts = word.split("/")
     if parts.len() != 4 { return .None }
     let numbers: Vec<u64> = []
-    for i in 0..3u64 { numbers.push(std.num.parse_u64(parts[i]) catch { _ => return .None }) }
+    for i in 0..3u64 { numbers.push(std.num.parse_u64(parts[i]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }) }
     if numbers.any({ n => n > 5000 }) { return .None }
     let custom = bloodmoon.choice.Custom { megabits: numbers[0].to_u32(), rate: numbers[1].to_u16(), lines: numbers[2].to_u16(), codec: codec_of(parts[3])? }
     .Some(bloodmoon.choice.Choice { advanced: true, custom }.wish())

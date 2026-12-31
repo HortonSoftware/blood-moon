@@ -3,6 +3,8 @@ namespace bloodmoon.product
 
 /// The name people see.
 pub const NAME: str = "Blood Moon"
+/// Who makes it, for Windows' list of installed apps.
+pub const MAKER: str = "Horton Software"
 /// The name in file names, folders and pipes: lower case, no spaces.
 pub const SLUG: str = "bloodmoon"
 /// The app's identifier on the Mac.

@@ -1,0 +1,205 @@
+/// The calls into Windows: its folders, its dialogs, the question for an administrator, shortcuts, and the files that this
+/// program carries.
+namespace bloodmoon.win.setup
+
+@target(os: "windows")
+pub extern service Windows {
+    fn system_folder(@ptr mut into: [u8], n: u32) -> u32 = "GetSystemDirectoryA";
+    fn remove_folder(path: std.ffi.CStr) -> i32 = "RemoveDirectoryA";
+    /// Libraries come from Windows' own folder only, never from the one with the downloads.
+    fn library_folders(flags: u32) -> i32 = "SetDefaultDllDirectories";
+    fn known_folder(window: u64, which: i32, token: u64, flags: u32, @ptr mut into: [u16]) -> i32 = "SHGetFolderPathW";
+    fn is_admin() -> i32 = "IsUserAnAdmin";
+    fn execute(info: u64) -> i32 = "ShellExecuteExW";
+    fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn move_file(@ptr from: [u16], to: u64, flags: u32) -> i32 = "MoveFileExW";
+    fn program(name: u64) -> u64 = "GetModuleHandleW";
+    fn find_piece(program: u64, number: u64, kind: u64) -> u64 = "FindResourceW";
+    fn piece_size(program: u64, piece: u64) -> u32 = "SizeofResource";
+    fn load_piece(program: u64, piece: u64) -> u64 = "LoadResource";
+    fn lock_piece(piece: u64) -> u64 = "LockResource";
+    fn message(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+    fn com_start(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn com_end() = "CoUninitialize";
+    fn com_make(class: u64, outer: u64, where: u32, kind: u64, out: u64) -> i32 = "CoCreateInstance";
+    fn output(which: u32) -> u64 = "GetStdHandle";
+    fn attach_console(process: u32) -> i32 = "AttachConsole";
+}
+
+/// Asked of Windows, not of the environment, which any program of the person can change.
+fn system_folder() -> Option<str> needs { Windows } {
+    let into = Vec.filled<u8>(260, 0)
+    let n = Windows.system_folder(mut into, 260).to_u64()
+    if n < 4 || n >= 260 { return .None }
+    let .Ok(s) = try std.text.from_utf8_slice(into[..n]) else { return .None }
+    .Some(s)
+}
+
+/// Program Files is 0x26, and the Start menu that all people of this computer see 0x17.
+fn known_folder(which: i32) -> Option<str> needs { Windows } {
+    let into = Vec.filled<u16>(260, 0)
+    if Windows.known_folder(0, which, 0, 0, mut into) != 0 { return .None }
+    let n = into.find_index({ u => u == 0 })?
+    name_of(into[..n])
+}
+
+/// Who runs this, as COMPUTER\NAME. Also asked of Windows: over ssh the environment names the workgroup instead of the computer,
+/// and no task can be made for that.
+fn person() -> Option<str> needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let found: Result<u64, bloodmoon.win.capture.Fault> = try bloodmoon.win.capture.address(c"secur32.dll", c"GetUserNameExW")
+    let .Ok(ask) = found else { return .None }
+    let room = bloodmoon.win.capture.block(1024 + 8)
+    if room == 0 { return .None }
+    defer bloodmoon.win.capture.give_back(room)
+    bloodmoon.win.capture.put32(room + 1024, 512)
+    // Form 2 is COMPUTER\NAME. The answer is one byte.
+    if bloodmoon.win.capture.Call.c3(ask, 2, room, room + 1024) & 0xFF == 0 { return .None }
+    let n = std.num.min(bloodmoon.win.capture.get32(room + 1024), 511).to_u64()
+    let into: Vec<u16> = []
+    for i in 0..n { into.push(std.ffi.MutPtr.from_raw<u16>(room + i * 2).read()) }
+    name_of(into)
+}
+
+/// Windows' UTF-16 as text. A name with half a character is no name.
+priv fn name_of(units: [u16]) -> Option<str> {
+    if units.is_empty() { return .None }
+    let .Ok(s) = try std.utf16.utf16_to_utf8_strict(units) else { return .None }
+    .Some(s)
+}
+
+/// Text for Windows in a block that stays where it is.
+priv struct Texts { priv at: u64, priv used: u64 }
+priv const TEXTS_LEN: u64 = 16_384
+priv fn new_texts() -> Texts needs { bloodmoon.win.capture.Win } { Texts { at: bloodmoon.win.capture.block(TEXTS_LEN), used: 0 } }
+/// 0, which means "none" to Windows, when it is empty or there is no room.
+priv fn Texts.put(mut t: Texts, s: str) -> u64 needs { std.Unsafe } {
+    let units = std.sys.utf8_to_utf16_nul(s)
+    if s.is_empty() || t.at == 0 || t.used + units.len() * 2 > TEXTS_LEN { return 0 }
+    let at = t.at + t.used
+    for i in 0..units.len() { std.ffi.MutPtr.from_raw<u16>(at + i * 2).write(units[i]) }
+    t.used += units.len() * 2
+    at
+}
+
+/// Two halves, because Windows packs this record without gaps.
+priv fn put_wide(at: u64, v: u64) needs { std.Unsafe } {
+    put_narrow(at, (v & 0xFFFF_FFFF).to_u32())
+    put_narrow(at + 4, (v >> 32).to_u32())
+}
+priv fn put_narrow(at: u64, v: u32) needs { std.Unsafe } { bloodmoon.win.capture.put32(at, v) }
+
+/// Shows a dialog as Windows' own programs have it and gives the number of the button, from 0. Closing it is the last one.
+fn show(s: Say) -> u64 needs { Windows, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let last = s.buttons.len() - 1
+    let texts = new_texts()
+    let room = bloodmoon.win.capture.block(512)
+    defer bloodmoon.win.capture.give_back(room)
+    defer bloodmoon.win.capture.give_back(texts.at)
+    let library = bloodmoon.win.capture.Win.load(c"comctl32.dll", 0, 0)
+    let call = if library == 0 { 0u64 } else { bloodmoon.win.capture.Win.symbol(library, c"TaskDialogIndirect") }
+    if room != 0 && texts.at != 0 && call != 0 {
+        // TASKDIALOGCONFIG, then its buttons, then the answer.
+        let buttons = room + 200
+        let answer = room + 400
+        put_narrow(room, 160)
+        put_wide(room + 12, if s.bad { 0 } else { Windows.program(0) })
+        // Escape and the X close it, and it is as wide as its text needs.
+        put_narrow(room + 20, 0x0100_0008)
+        put_wide(room + 28, texts.put("${bloodmoon.product.NAME} Setup"))
+        // Windows' sign for an error, or our own icon.
+        put_wide(room + 36, if s.bad { 0xFFFE } else { 1 })
+        put_wide(room + 44, texts.put(s.head))
+        put_wide(room + 52, texts.put(s.text))
+        put_narrow(room + 60, s.buttons.len().to_u32())
+        put_wide(room + 64, buttons)
+        put_narrow(room + 72, 100)
+        for i in 0..s.buttons.len() {
+            put_narrow(buttons + i * 12, 100 + i.to_u32())
+            put_wide(buttons + i * 12 + 4, texts.put(s.buttons[i]))
+        }
+        if bloodmoon.win.capture.Call.c4(call, room, answer, 0, 0) == 0 {
+            let n = bloodmoon.win.capture.get32(answer).to_u64()
+            return if n >= 100 && n - 100 <= last { n - 100 } else { last }
+        }
+    }
+    // The plain box has fixed buttons: OK alone, or OK and Cancel.
+    let kind = (if s.bad { 0x10u32 } else { 0x40u32 }) | (if last > 0 { 1u32 } else { 0u32 })
+    let words = "${s.head}\n\n${s.text}${if last > 0 { "\n\nOK: ${s.buttons[0]}" } else { "" }}"
+    let title = "${bloodmoon.product.NAME} Setup"
+    if Windows.message(0, std.sys.utf8_to_utf16_nul(words), std.sys.utf8_to_utf16_nul(title), kind) == 1 { 0 } else { last }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Ran { Ended(u32), Refused, NotStarted }
+
+/// Has Windows open `file`. With `admin` Windows asks the person first, and this waits until it has ended.
+priv fn execute(file: str, args: str, admin: bool) -> Ran needs { Windows, bloodmoon.win.capture.Win, std.Unsafe } {
+    let texts = new_texts()
+    let info = bloodmoon.win.capture.block(112)
+    defer bloodmoon.win.capture.give_back(info)
+    defer bloodmoon.win.capture.give_back(texts.at)
+    if info == 0 || texts.at == 0 { return .NotStarted }
+    bloodmoon.win.capture.put32(info, 112)
+    // Give the process, don't return before it is there, and say nothing yourself.
+    bloodmoon.win.capture.put32(info + 4, 0x540)
+    bloodmoon.win.capture.put64(info + 16, texts.put(if admin { "runas" } else { "open" }))
+    bloodmoon.win.capture.put64(info + 24, texts.put(file))
+    bloodmoon.win.capture.put64(info + 32, texts.put(args))
+    bloodmoon.win.capture.put32(info + 48, 1)
+    // Mostly the person said no.
+    if Windows.execute(info) == 0 { return .Refused }
+    let process = bloodmoon.win.capture.get64(info + 104)
+    if process == 0 { return .Ended(0) }
+    defer { let _ = bloodmoon.win.capture.Win.close(process) }
+    if !admin { return .Ended(0) }
+    let _ = bloodmoon.win.capture.Win.wait(process, std.u32.MAX)
+    let code: u32 = 1
+    let _ = Windows.exit_code(process, mut code)
+    .Ended(code)
+}
+
+/// A file that `win/pack` put into this program.
+fn piece(p: bloodmoon.win.door.Piece) -> Option<Vec<u8>> needs { Windows, bloodmoon.win.capture.Win } {
+    let program = Windows.program(0)
+    let found = Windows.find_piece(program, bloodmoon.win.door.piece_number(p).to_u64(), 10)
+    if found == 0 { return .None }
+    let n = Windows.piece_size(program, found).to_u64()
+    let from = Windows.lock_piece(Windows.load_piece(program, found))
+    if from == 0 || n == 0 { return .None }
+    let out = Vec.filled<u8>(n, 0)
+    let _ = bloodmoon.win.capture.Win.copy_out(mut out, from, n)
+    .Some(out)
+}
+
+/// `CLSID_ShellLink`, `IID_IShellLinkW` and `IID_IPersistFile`, and the places of the methods we call.
+priv const LINK_CLASS: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x0000_0000_0002_1401, high: 0x4600_0000_0000_00C0 }
+priv const LINK_KIND: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x0000_0000_0002_14F9, high: 0x4600_0000_0000_00C0 }
+priv const FILE_KIND: bloodmoon.win.capture.Guid = bloodmoon.win.capture.Guid { low: 0x0000_0000_0000_010B, high: 0x4600_0000_0000_00C0 }
+priv const LINK_ARGS: u64 = 11
+priv const LINK_PATH: u64 = 20
+priv const FILE_SAVE: u64 = 6
+
+fn make_shortcut(path: str, target: str, args: str) -> bool needs { Windows, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let texts = new_texts()
+    let room = bloodmoon.win.capture.block(80)
+    defer bloodmoon.win.capture.give_back(room)
+    defer bloodmoon.win.capture.give_back(texts.at)
+    if room == 0 || texts.at == 0 { return false }
+    if Windows.com_start(0, 2) < 0 { return false }
+    defer Windows.com_end()
+    bloodmoon.win.capture.put_guid(room, LINK_CLASS)
+    bloodmoon.win.capture.put_guid(room + 16, LINK_KIND)
+    bloodmoon.win.capture.put_guid(room + 32, FILE_KIND)
+    if Windows.com_make(room, 0, 1, room + 16, room + 48) != 0 { return false }
+    let link = bloodmoon.win.capture.get64(room + 48)
+    defer bloodmoon.win.capture.release(link)
+    if bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.method(link, LINK_PATH), link, texts.put(target)) != 0 { return false }
+    if bloodmoon.win.capture.Call.c2(bloodmoon.win.capture.method(link, LINK_ARGS), link, texts.put(args)) != 0 { return false }
+    if bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(link, 0), link, room + 32, room + 56) != 0 { return false }
+    let file = bloodmoon.win.capture.get64(room + 56)
+    defer bloodmoon.win.capture.release(file)
+    bloodmoon.win.capture.Call.c3(bloodmoon.win.capture.method(file, FILE_SAVE), file, texts.put(path), 1) == 0
+}
+
+/// Windows deletes this file when it starts next.
+fn delete_later(path: str) needs { Windows } { let _ = Windows.move_file(std.sys.utf8_to_utf16_nul(path), 0, 4) }

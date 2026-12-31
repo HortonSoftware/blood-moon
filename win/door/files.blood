@@ -1,0 +1,11 @@
+/// The files of an installed host, by the names that the host, its setup and `win/pack` all use.
+namespace bloodmoon.win.door
+
+pub fn host_file() -> str { "${bloodmoon.product.SLUG}-host.exe" }
+pub fn setup_file() -> str { "${bloodmoon.product.SLUG}-setup.exe" }
+
+/// A file inside the setup program.
+@derive(Copy, Eq, Show)
+pub enum Piece { Host, License, Notices }
+/// Its number among the program's resources.
+pub fn piece_number(p: Piece) -> u32 { match p { .Host => 101, .License => 102, .Notices => 103 } }

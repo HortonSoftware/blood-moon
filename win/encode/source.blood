@@ -219,3 +219,16 @@ priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { bloodmoon.win.capture.W
     bloodmoon.win.capture.give_back(at)
     move data
 }
+
+/// Opens an encoder on this computer's card and closes it again. The fault says why there is no picture to send from here.
+pub fn try_encoder() -> Option<bloodmoon.win.capture.Fault> needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let tried: Result<(), bloodmoon.win.capture.Fault> = try open_and_close()
+    if tried is .Err(f) { .Some(f) } else { .None }
+}
+priv fn open_and_close() needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
+    let desktop = bloodmoon.win.capture.Desktop.without_screen()?
+    defer desktop.close()
+    // Every card that has an encoder at all makes H.264.
+    let e = Encoder.open(desktop.encoder_device, bloodmoon.picture.Size { width: 1920, height: 1080 }, 60, .H264, 8_000_000)?
+    e.close()
+}

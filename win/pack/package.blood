@@ -1,0 +1,11 @@
+/// Not shipped. Puts the icon, the version and, into the setup program, the files to install into a program for Windows, which
+/// Blood's linker can't do.
+Package {
+    name: "bloodmoon.win.pack"
+    entry: "bloodmoon.win.pack.main"
+    deps: [
+        Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.app" },
+        Dep { name: "bloodmoon.win.door", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW", "GetLastError"] }
+}

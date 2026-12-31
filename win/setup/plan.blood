@@ -5,7 +5,14 @@ namespace bloodmoon.win.setup
 @derive(Eq, Show)
 pub enum Step {
     MakeFolder(str),
-    Copy { from: str, to: str },
+    /// Writes a file that this program carries in itself.
+    Unpack { what: bloodmoon.win.door.Piece, to: str },
+    /// Copies this program itself.
+    CopySelf { to: str },
+    /// In the place of another file if there is one. Windows may keep that busy for a moment.
+    Move { from: str, to: str },
+    /// A line in the Start menu that runs `target` with `args`.
+    Shortcut { path: str, target: str, args: str },
     Write { path: str, text: str },
     /// Deletes one file. One that isn't there is fine.
     Remove(str),
@@ -18,59 +25,100 @@ pub enum Step {
 }
 
 pub struct Places {
-    /// Where the setup program and the files beside it are now.
-    pub from: str,
     /// Our folder under Program Files.
     pub to: str,
     /// Windows' own folder of programs.
     pub system: str,
     /// Whose screen it is, as COMPUTER\NAME.
     pub person: str,
+    /// The part of the Start menu that everybody on this computer sees.
+    pub menu: str,
+    /// What Windows lists as our size.
+    pub kilobytes: u64,
 }
 
-pub fn host_file() -> str { "${bloodmoon.product.SLUG}-host.exe" }
-pub fn setup_file() -> str { "${bloodmoon.product.SLUG}-setup.exe" }
 /// The name of the firewall rule and of the task.
-pub fn rule_name() -> str { "${bloodmoon.product.NAME} host" }
-
-/// What is copied. The notices of others' code have to go along.
-priv fn files() -> Vec<str> { [host_file(), setup_file(), "THIRD-PARTY-NOTICES.md"] }
+pub fn rule_name() -> str { bloodmoon.win.door.task_name() }
+pub const LICENSE_FILE: str = "LICENSE.txt"
+/// The notices of others' code have to go along.
+pub const NOTICES_FILE: str = "THIRD-PARTY-NOTICES.md"
+/// What happened the last time, for the person or whoever helps them.
+pub const LOG_FILE: str = "setup.log"
+/// Until the old ones may go.
+priv const NEW: str = ".new"
+/// Where Windows keeps its list of installed apps.
+pub fn list_entry() -> str { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${bloodmoon.product.SLUG}" }
 
 /// Tailscale's IPv4 addresses. The host listens at one of them only; the rule says it once more.
 pub const TAILSCALE_RANGE: str = "100.64.0.0/10"
 
-/// In this order, so that the port is never open for a program that isn't ours, and nothing starts before it is all there.
+/// In this order, so that a running host stands still only for a moment, the port is never open for a program that isn't ours,
+/// and nothing starts before it is all there. Doing it again over an older or the same version is fine.
 pub fn install_steps(p: Places) -> Vec<Step> {
-    let steps: Vec<Step> = [.StopHost, .MakeFolder(p.to.clone())]
-    for f in files() { steps.push(.Copy { from: "${p.from}\\${f}", to: "${p.to}\\${f}" }) }
-    steps.push(remove_rule(p))
-    steps.push(.Run { program: "${p.system}\\netsh.exe", may_fail: false, args: [
-        "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${p.to}\\${host_file()}",
-        "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
-        "edge=no", "enable=yes",
-    ] })
+    let host = "${p.to}\\${bloodmoon.win.door.host_file()}"
+    let setup = "${p.to}\\${bloodmoon.win.door.setup_file()}"
+    let steps: Vec<Step> = [
+        .MakeFolder(p.to.clone())
+        .Unpack { what: .Host, to: "${host}${NEW}" }
+        .CopySelf { to: "${setup}${NEW}" }
+        .Unpack { what: .License, to: "${p.to}\\${LICENSE_FILE}" }
+        .Unpack { what: .Notices, to: "${p.to}\\${NOTICES_FILE}" }
+        // Or it would start the old one again after a minute.
+        tasks(p, ["/change", "/tn", rule_name(), "/disable"], true)
+        .StopHost
+        .Move { from: "${host}${NEW}", to: host.clone() }
+        .Move { from: "${setup}${NEW}", to: setup.clone() }
+        remove_rule(p)
+        .Run { program: "${p.system}\\netsh.exe", may_fail: false, args: [
+            "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${host}",
+            "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
+            "edge=no", "enable=yes",
+        ] }
+    ]
     let task = "${p.to}\\task.xml"
     steps.push(.Write { path: task.clone(), text: task_text(p) })
-    steps.push(.Run { program: "${p.system}\\schtasks.exe", args: ["/create", "/tn", rule_name(), "/xml", task.clone(), "/f"], may_fail: false })
+    steps.push(tasks(p, ["/create", "/tn", rule_name(), "/xml", task.clone(), "/f"], false))
     steps.push(.Remove(task.clone()))
-    steps.push(.Run { program: "${p.system}\\schtasks.exe", args: ["/run", "/tn", rule_name()], may_fail: false })
+    for (name, value) in [
+        ("DisplayName", bloodmoon.product.NAME.clone()), ("DisplayVersion", bloodmoon.product.VERSION.clone()), ("Publisher", bloodmoon.product.MAKER.clone()),
+        ("DisplayIcon", host.clone()), ("InstallLocation", p.to.clone()), ("UninstallString", "\"${setup}\" remove"),
+        ("QuietUninstallString", "\"${setup}\" remove --quiet"),
+    ] { steps.push(note(p, name, "REG_SZ", value)) }
+    steps.push(note(p, "EstimatedSize", "REG_DWORD", "${p.kilobytes}"))
+    for name in ["NoModify", "NoRepair"] { steps.push(note(p, name, "REG_DWORD", "1")) }
+    steps.push(.Shortcut { path: shortcut(p), target: host.clone(), args: "open" })
+    // Fails when the person isn't signed in now. Then it starts as soon as they are.
+    steps.push(tasks(p, ["/run", "/tn", rule_name()], true))
     steps
+}
+
+/// After an installation that failed: the version from before, if there is one, goes on.
+pub fn go_back_steps(p: Places) -> Vec<Step> {
+    [tasks(p, ["/change", "/tn", rule_name(), "/enable"], true), tasks(p, ["/run", "/tn", rule_name()], true)]
 }
 
 /// The list of blocked devices and the log stay, so that installing again doesn't let a lost phone in.
 pub fn remove_steps(p: Places) -> Vec<Step> {
     let steps: Vec<Step> = [
         // First the task, or it would start the host again.
-        .Run { program: "${p.system}\\schtasks.exe", args: ["/delete", "/tn", rule_name(), "/f"], may_fail: true },
-        .StopHost,
-        remove_rule(p),
+        tasks(p, ["/delete", "/tn", rule_name(), "/f"], true)
+        .StopHost
+        remove_rule(p)
+        .Remove(shortcut(p))
+        .Run { program: "${p.system}\\reg.exe", args: ["delete", list_entry(), "/f"], may_fail: true }
     ]
-    for f in files() { steps.push(.Remove("${p.to}\\${f}")) }
-    steps.push(.Remove("${p.to}\\task.xml"))
+    for f in [
+        bloodmoon.win.door.host_file(), "${bloodmoon.win.door.host_file()}${NEW}", bloodmoon.win.door.setup_file(), "${bloodmoon.win.door.setup_file()}${NEW}", LICENSE_FILE.clone(), NOTICES_FILE.clone(), "task.xml", LOG_FILE.clone(),
+    ] { steps.push(.Remove("${p.to}\\${f}")) }
     steps.push(.RemoveFolder(p.to.clone()))
     steps
 }
 
+priv fn shortcut(p: Places) -> str { "${p.menu}\\${bloodmoon.product.NAME}.lnk" }
+priv fn tasks(p: Places, args: Vec<str>, may_fail: bool) -> Step { .Run { program: "${p.system}\\schtasks.exe", args: args.clone(), may_fail } }
+priv fn note(p: Places, name: str, kind: str, value: str) -> Step {
+    .Run { program: "${p.system}\\reg.exe", args: ["add", list_entry(), "/v", name.clone(), "/t", kind.clone(), "/d", value.clone(), "/f"], may_fail: false }
+}
 priv fn remove_rule(p: Places) -> Step {
     .Run { program: "${p.system}\\netsh.exe", args: ["advfirewall", "firewall", "delete", "rule", "name=${rule_name()}"], may_fail: true }
 }
@@ -78,13 +126,18 @@ priv fn remove_rule(p: Places) -> Step {
 priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
 /// The task: it starts the host when the person signs in, with the person's ordinary rights and in their session, because
-/// only there is a screen. Without a time limit, which would otherwise be three days.
+/// only there is a screen. It also looks every minute whether the host is there, which brings it back when it crashed: Windows'
+/// own "restart on failure" doesn't count a crash as one. Without a time limit, which would otherwise be three days.
 pub fn task_text(p: Places) -> str {
     let who = escaped(p.person)
-    let program = escaped("${p.to}\\${host_file()}")
+    let program = escaped("${p.to}\\${bloodmoon.win.door.host_file()}")
     let folder = escaped(p.to)
-    r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>@WHO@</UserId></LogonTrigger></Triggers>
+    r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>@WHO@</UserId></LogonTrigger>
+    <TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+  </Triggers>
   <Principals><Principal id="Person"><UserId>@WHO@</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -94,7 +147,6 @@ pub fn task_text(p: Places) -> str {
     <StartWhenAvailable>true</StartWhenAvailable>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>4</Priority>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
   </Settings>
   <Actions Context="Person"><Exec><Command>@PROGRAM@</Command><WorkingDirectory>@FOLDER@</WorkingDirectory></Exec></Actions>
 </Task>
@@ -105,7 +157,10 @@ pub fn task_text(p: Places) -> str {
 pub fn describe(s: Step) -> str {
     match s {
         .MakeFolder(p) => "make the folder ${p}"
-        .Copy { from, to } => "copy ${from} to ${to}"
+        .Unpack { what, to } => "write ${to}"
+        .CopySelf { to } => "copy this program to ${to}"
+        .Move { from, to } => "put ${from} in the place of ${to}"
+        .Shortcut { path, target, args } => "make ${path} for ${target} ${args}"
         .Write { path, .. } => "write ${path}"
         .Remove(p) => "delete ${p}"
         .RemoveFolder(p) => "delete the folder ${p} if it is empty"

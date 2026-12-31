@@ -1,0 +1,206 @@
+/// pack host PROGRAM                             the icon, the dark icon for "off", the version, and what it knows of Windows
+/// pack setup PROGRAM HOST LICENSE NOTICES       the same, and the three files inside
+/// pack picture FILE                             the icon in its small sizes as one PNG, to look at
+namespace bloodmoon.win.pack
+
+@target(os: "windows")
+extern service Parts {
+    fn begin(@ptr file: [u16], fresh: i32) -> u64 = "BeginUpdateResourceW";
+    fn put(update: u64, kind: u64, name: u64, language: u16, @ptr data: [u8], n: u32) -> i32 = "UpdateResourceW";
+    fn end(update: u64, drop: i32) -> i32 = "EndUpdateResourceW";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+/// Windows' numbers for the kinds of parts.
+priv const ICON: u64 = 3
+priv const DATA: u64 = 10
+priv const ICON_GROUP: u64 = 14
+priv const VERSION: u64 = 16
+priv const MANIFEST: u64 = 24
+/// American English, as the linker writes its own parts.
+priv const LANGUAGE: u16 = 1033
+
+@derive(Eq, Show)
+priv struct Bad { what: str, code: u32 }
+
+priv struct Part { kind: u64, name: u64, data: Vec<u8> }
+
+/// 16 to 48 for the bar and lists at every scale, and 256 for large icons.
+priv const SIDES: [u64; 8] = [16, 20, 24, 32, 40, 48, 64, 256]
+
+/// The icon without the margin that the Mac wants: Windows' own icons fill their square. `off` is the same without colour.
+priv fn icon(side: u64, off: bool) -> bloodmoon.app.Pixels {
+    let whole = (side * 1024 + 823) / 824
+    let from = (whole - side) / 2
+    let big = bloodmoon.app.icon(whole)
+    let out = bloodmoon.app.Pixels { wide: side, high: side, rgba: Vec.with_capacity<u8>(side * side * 4) }
+    for y in 0..side {
+        for x in 0..side {
+            let i = ((y + from) * whole + x + from) * 4
+            let c = [big.rgba[i], big.rgba[i + 1], big.rgba[i + 2]]
+            if off {
+                let grey = ((c[0].to_u32() * 3 + c[1].to_u32() * 6 + c[2].to_u32()) / 10).to_u8()
+                c = [grey, grey, grey]
+            }
+            for n in c { out.rgba.push(n) }
+            out.rgba.push(big.rgba[i + 3])
+        }
+    }
+    out
+}
+
+/// One icon in all sizes: each picture as a part of its own from number `first` on, and the list of them.
+priv fn icon_parts(name: u64, first: u64, off: bool) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let list = std.bytes.Bytes.new()
+    list.push_u16_le(0)
+    list.push_u16_le(1)
+    list.push_u16_le(SIDES.len().to_u16())
+    for i in 0..SIDES.len() {
+        let picture = bloodmoon.app.png(icon(SIDES[i], off))
+        // 0 stands for 256.
+        for _ in 0..2u64 { list.push_byte((SIDES[i] & 0xFF).to_u8()) }
+        list.push_u16_le(0)
+        list.push_u16_le(1)
+        list.push_u16_le(32)
+        list.push_u32_le(picture.len().to_u32())
+        list.push_u16_le((first + i).to_u16())
+        out.push(Part { kind: ICON, name: first + i, data: move picture })
+    }
+    out.push(Part { kind: ICON_GROUP, name, data: list.into_vec() })
+    out
+}
+
+/// One piece of Windows' version record: its length, that of its value, text or not, its name, the value, and what is inside.
+priv fn piece(name: str, value: [u8], value_len: u64, is_text: bool, inside: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(0)
+    b.push_u16_le(value_len.to_u16())
+    b.push_u16_le(if is_text { 1 } else { 0 })
+    push_wide(mut b, name)
+    fill(mut b)
+    b.push_bytes(value)
+    for one in inside {
+        fill(mut b)
+        b.push_bytes(one)
+    }
+    let out = b.into_vec()
+    let n = out.len()
+    out[0] = (n & 0xFF).to_u8()
+    out[1] = (n >> 8).to_u8()
+    out
+}
+priv fn fill(mut b: std.bytes.Bytes) { while b.len() % 4 != 0 { b.push_byte(0) } }
+priv fn push_wide(mut b: std.bytes.Bytes, s: str) { for u in std.sys.utf8_to_utf16_nul(s) { b.push_u16_le(u) } }
+
+/// What the file's properties and the question for an administrator say.
+priv fn version(what: str, file: str) -> Vec<u8> {
+    let parts: Vec<u32> = []
+    for p in bloodmoon.product.VERSION.split(".") { parts.push((std.num.parse_u64(p) ?? 0).to_u32()) }
+    while parts.len() < 4 { parts.push(0) }
+    let fixed = std.bytes.Bytes.new()
+    for v in [
+        0xFEEF_04BDu32, 0x1_0000, (parts[0] << 16) | parts[1], (parts[2] << 16) | parts[3], (parts[0] << 16) | parts[1], (parts[2] << 16) | parts[3],
+        // No flags; for Windows; a program.
+        0x3F, 0, 0x4_0004, 1, 0, 0, 0,
+    ] { fixed.push_u32_le(v) }
+    let words: Vec<Vec<u8>> = []
+    for (name, text) in [
+        ("CompanyName", bloodmoon.product.MAKER.clone()), ("FileDescription", what.clone()), ("FileVersion", bloodmoon.product.VERSION.clone()),
+        ("InternalName", file.clone()), ("LegalCopyright", "Copyright (c) 2026 ${bloodmoon.product.MAKER}"), ("OriginalFilename", file.clone()),
+        ("ProductName", bloodmoon.product.NAME.clone()), ("ProductVersion", bloodmoon.product.VERSION.clone()),
+    ] {
+        let wide = std.bytes.Bytes.new()
+        push_wide(mut wide, text)
+        // Counted in letters.
+        words.push(piece(name, wide.view_of(), wide.len() / 2, true, []))
+    }
+    let table = piece("040904b0", [], 0, true, words)
+    let strings = piece("StringFileInfo", [], 0, true, [table])
+    let language = piece("Translation", [0x09, 0x04, 0xB0, 0x04], 4, false, [])
+    let vars = piece("VarFileInfo", [], 0, true, [language])
+    piece("VS_VERSION_INFO", fixed.view_of(), 52, false, [strings, vars])
+}
+
+/// It starts with the person's own rights, knows large displays, and gets today's dialogs.
+priv const ABOUT: str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness></windowsSettings></application>
+  <dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>
+</assembly>
+"#
+
+priv fn write_parts(file: str, parts: Vec<Part>) needs { Parts } fails { Bad } {
+    let update = Parts.begin(std.sys.utf8_to_utf16_nul(file), 0)
+    if update == 0 { fail Bad { what: "open ${file}", code: Parts.last_error() } }
+    for p in parts {
+        if Parts.put(update, p.kind, p.name, LANGUAGE, p.data, p.data.len().to_u32()) == 0 {
+            let code = Parts.last_error()
+            let _ = Parts.end(update, 1)
+            fail Bad { what: "part ${p.kind} ${p.name}", code }
+        }
+    }
+    if Parts.end(update, 0) == 0 { fail Bad { what: "write ${file}", code: Parts.last_error() } }
+}
+
+priv fn has(all: [u8], part: [u8]) -> bool {
+    for i in 0..all.len() { if all[i] == part[0] && i + part.len() <= all.len() && all[i..i + part.len()] == part { return true } }
+    false
+}
+
+/// All sizes beside each other, on and off, over the two colours that Windows' bar has.
+priv fn sheet() -> bloodmoon.app.Pixels {
+    let (wide, high) = (420u64, 320u64)
+    let out = bloodmoon.app.Pixels { wide, high, rgba: Vec.filled(wide * high * 4, 255u8) }
+    for row in 0..4u64 {
+        let ground = if row < 2 { 32u8 } else { 238u8 }
+        for y in row * 80..row * 80 + 80 { for x in 0..wide { for n in 0..3u64 { out.rgba[(y * wide + x) * 4 + n] = ground } } }
+        let left: u64 = 12
+        for side in SIDES {
+            if side > 64 { continue }
+            let p = icon(side, row % 2 == 1)
+            for y in 0..side {
+                for x in 0..side {
+                    let o = ((row * 80 + 8 + y) * wide + left + x) * 4
+                    let i = (y * side + x) * 4
+                    let a = p.rgba[i + 3].to_u32()
+                    for n in 0..3u64 { out.rgba[o + n] = ((p.rgba[i + n].to_u32() * a + out.rgba[o + n].to_u32() * (255 - a)) / 255).to_u8() }
+                }
+            }
+            left += side + 16
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, Parts } {
+        let args = std.os.args()
+        try {
+            if args.len() == 2 && args[0] == "picture" { std.sys.Fs.write(args[1], bloodmoon.app.png(sheet()))?; return 0 }
+            let is_host = args.len() == 2 && args[0] == "host"
+            if !is_host && (args.len() != 5 || args[0] != "setup") { std.sys.Stdio.eprintln("usage: pack host PROGRAM | setup PROGRAM HOST LICENSE NOTICES | picture FILE"); return 2 }
+            let parts = icon_parts(1, 1, false)
+            if is_host { for p in icon_parts(2, 21, true) { parts.push(Part { kind: p.kind, name: p.name, data: p.data.clone() }) } }
+            let name = if is_host { bloodmoon.win.door.host_file() } else { bloodmoon.win.door.setup_file() }
+            parts.push(Part { kind: VERSION, name: 1, data: version(if is_host { bloodmoon.product.NAME } else { "${bloodmoon.product.NAME} Setup" }, name) })
+            parts.push(Part { kind: MANIFEST, name: 1, data: std.bytes.of_str(ABOUT) })
+            if !is_host {
+                let i: u64 = 2
+                for what in [bloodmoon.win.door.Piece.Host, .License, .Notices] {
+                    parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(what).to_u64(), data: std.sys.Fs.read(args[i])? })
+                    i += 1
+                }
+            }
+            // See scripts/build-setup.cmd. Such a program doesn't start on a computer without Visual C++'s runtime.
+            if has(std.sys.Fs.read(args[1])?, b"VCRUNTIME140") { fail Bad { what: "get the runtime into ${args[1]}, which was linked without it", code: 0 } }
+            write_parts(args[1], parts)?
+            0
+        } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: ${path}"); 1 }
+            Bad { what, code } => { std.sys.Stdio.eprintln("Windows didn't ${what}: ${code}"); 1 }
+        }
+    }
+}
