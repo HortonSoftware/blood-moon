@@ -18,6 +18,8 @@ changes what is at stake:
 
 - **Whoever has one of your devices, or your Tailscale account, can try passwords at the PC's lock screen from anywhere.** Windows' own
   limit on wrong passwords applies, and nothing else. Before 0.3.0 a locked PC showed them nothing.
+- **They can also lock you out for a while:** after too many wrong passwords, often ten, Windows refuses the right one too, often for ten minutes.
+  Block the device or remove it in Tailscale.
 - **A Windows account without a password is open to them at once,** after a restart as well. Set one.
 - They can also answer Yes when Windows asks for an administrator, if your account may.
 - The same rule holds there as everywhere: only devices of the PC's own Tailscale user, and none that is blocked. When Tailscale can't say

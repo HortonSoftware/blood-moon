@@ -150,6 +150,27 @@ priv fn has(all: [u8], part: [u8]) -> bool {
     false
 }
 
+priv fn number(b: [u8], at: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    if at + n > b.len() { return 0 }
+    for i in 0..n { out = out | (b[at + i].to_u64() << (i * 8).to_u8()) }
+    out
+}
+/// Where Windows looks for the libraries that a 64-bit program names: 0x800 is its own folder and no other. 0 when the program doesn't say.
+priv fn library_places(b: [u8]) -> u64 {
+    let head = number(b, 0x3C, 4)
+    if number(b, head, 4) != 0x4550 || number(b, head + 24, 2) != 0x20B { return 0 }
+    // The eleventh of the tables: how to load it. Its address counts in memory, and the sections say where that lies in the file.
+    let at = number(b, head + 24 + 112 + 80, 4)
+    let sections = head + 24 + number(b, head + 20, 2)
+    for i in 0..number(b, head + 6, 2) {
+        let s = sections + i * 40
+        let (from, len) = (number(b, s + 12, 4), number(b, s + 16, 4))
+        if at != 0 && at >= from && at < from + len { return number(b, at - from + number(b, s + 20, 4) + 0x4E, 2) }
+    }
+    0
+}
+
 /// All sizes beside each other, on and off, over the two colours that Windows' bar has.
 priv fn sheet() -> bloodmoon.app.Pixels {
     let (wide, high) = (420u64, 320u64)
@@ -198,7 +219,10 @@ pub fn main() -> u8 {
                 parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.Notices).to_u64(), data: move notices })
             }
             // See scripts/build-setup.cmd. Such a program doesn't start on a computer without Visual C++'s runtime.
-            if has(std.sys.Fs.read(args[1])?, b"VCRUNTIME140") { fail Bad { what: "get the runtime into ${args[1]}, which was linked without it", code: 0 } }
+            let program = std.sys.Fs.read(args[1])?
+            // The host runs as SYSTEM, and the setup lies among downloads.
+            if library_places(program) != 0x800 { fail Bad { what: "get a program that takes libraries from Windows' own folder only: ${args[1]}", code: 0 } }
+            if has(program, b"VCRUNTIME140") { fail Bad { what: "get the runtime into ${args[1]}, which was linked without it", code: 0 } }
             write_parts(args[1], parts)?
             0
         } catch {

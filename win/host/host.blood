@@ -3,12 +3,13 @@
 ///     host                              the service. Only Windows starts it so.
 ///     host net MEMORY EVENT MEMORY      hears the network. The service starts it.
 ///     host screen PIPE MEMORY PERSON    sees the screen and presses keys. The service starts it.
+///     host try MEMORY PERSON            makes one picture and says whether that works. The service starts it during an update.
 ///     host icon                         the icon next to the clock. A task starts it when the person signs in.
 ///     host open                         what the Start menu calls.
 namespace bloodmoon.win.host
 
 @derive(Eq, Show)
-priv enum Order { Service, Net { given: u64, news: u64, board: u64 }, Screen { pipe: str, held: str, person: str }, Icon, Open }
+priv enum Order { Service, Net { given: u64, news: u64, board: u64 }, Screen { pipe: str, held: str, person: str }, Try { held: str, person: str }, Icon, Open }
 
 priv fn order(args: Vec<str>) -> Option<Order> {
     if args.is_empty() { return .Some(.Service) }
@@ -17,6 +18,7 @@ priv fn order(args: Vec<str>) -> Option<Order> {
         ("open", 1) => .Some(.Open)
         ("net", 4) => .Some(.Net { given: number(args[1])?, news: number(args[2])?, board: number(args[3])? })
         ("screen", 4) => .Some(.Screen { pipe: args[1].clone(), held: args[2].clone(), person: args[3].clone() })
+        ("try", 3) => .Some(.Try { held: args[1].clone(), person: args[2].clone() })
         _ => .None
     }
 }
@@ -41,6 +43,10 @@ pub fn main() -> u8 {
                     bloodmoon.win.input.RealInjector, bloodmoon.win.input.KeptInjector(post.kept), bloodmoon.win.input.WinHands
                     bloodmoon.win.encode.WinSource(.Desktop, post.guard)
                 } { follow_orders(post); 0 }
+            }
+            .Some(.Try { held, person }) => match take_stand(held, person) {
+                .Err(code) => code
+                .Ok(stand) => provide { RealDisplay, bloodmoon.win.input.RealInjector, bloodmoon.win.encode.WinSource(.Desktop, stand.guard) } { try_picture(stand) }
             }
             .Some(.Icon) => icon()
             .Some(.Open) => open()

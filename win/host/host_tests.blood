@@ -7,7 +7,8 @@ test "each role has its own words, and no others are taken" {
     assert order(words("icon")) == .Some(.Icon) && order(words("open")) == .Some(.Open)
     assert order(words("net 12 16 20")) == .Some(.Net { given: 12, news: 16, board: 20 })
     assert order(words("screen a b -")) == .Some(.Screen { pipe: "a", held: "b", person: "-" })
-    for bad in ["service", "icon now", "open icon", "net", "net 1 2", "net 1 2 x", "net 1 2 3 4", "screen a b", "screen a b c d", "work", "look"] {
+    assert order(words("try b -")) == .Some(.Try { held: "b", person: "-" })
+    for bad in ["try", "try b", "try a b c", "service", "icon now", "open icon", "net", "net 1 2", "net 1 2 x", "net 1 2 3 4", "screen a b", "screen a b c d", "work", "look"] {
         assert order(words(bad)) is .None
     }
 }

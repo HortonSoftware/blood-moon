@@ -21,15 +21,16 @@ priv const ASKS: [Ask; 5] = [.State, .On, .Off, .Quit, .Open]
 priv const STATE_LEN: u64 = 67
 priv const FLAG_OFF: u8 = 1
 priv const FLAG_SCREEN: u8 = 2
+priv const FLAG_PICTURE: u8 = 4
 
-/// How things are.
+/// How things are. `picture`: during an update, that the new version has made a picture of the screen.
 @derive(Eq, Show)
-pub struct Facts { pub doing: Doing, pub off: bool, pub screen: bool, pub device: Option<str> }
+pub struct Facts { pub doing: Doing, pub off: bool, pub screen: bool, pub picture: bool, pub device: Option<str> }
 
 pub fn put_facts(f: Facts) -> Vec<u8> {
     let out = Vec.filled<u8>(STATE_LEN, 0)
     out[0] = word_of(f.doing).to_u8()
-    out[1] = (if f.off { FLAG_OFF } else { 0u8 }) | (if f.screen { FLAG_SCREEN } else { 0u8 })
+    out[1] = (if f.off { FLAG_OFF } else { 0u8 }) | (if f.screen { FLAG_SCREEN } else { 0u8 }) | (if f.picture { FLAG_PICTURE } else { 0u8 })
     if f.device is .Some(d) && d.len() <= 64 {
         let b = std.bytes.of_str(d)
         out[2] = b.len().to_u8()
@@ -44,7 +45,8 @@ pub fn read_facts(b: [u8]) -> Option<Facts> {
     let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(b[3..3 + n])
     let .Ok(id) = move text else { return .None }
     .Some(Facts {
-        doing: doing_of(b[0].to_u64()), off: b[1] & FLAG_OFF != 0, screen: b[1] & FLAG_SCREEN != 0, device: if n == 0 { .None } else { .Some(id) }
+        doing: doing_of(b[0].to_u64()), off: b[1] & FLAG_OFF != 0, screen: b[1] & FLAG_SCREEN != 0, picture: b[1] & FLAG_PICTURE != 0,
+        device: if n == 0 { .None } else { .Some(id) }
     })
 }
 

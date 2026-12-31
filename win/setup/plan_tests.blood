@@ -10,8 +10,11 @@ priv fn at(steps: [Step], text: str) -> u64 fails { std.NotFound } {
     fail std.NotFound {}
 }
 
+/// 0.2.0 is there, and runs because of its task.
+priv const OLD_ONE: Before = Before { files: true, service: false, person: false, address: true }
+
 test "the port is opened for Tailscale only, for this program only, and only after the program is in its place" {
-    let steps = install_steps(places())
+    let steps = install_steps(places(), OLD_ONE)
     let rule = at(steps, "add rule")?
     let line = describe(steps[rule])
     for part in [
@@ -19,20 +22,20 @@ test "the port is opened for Tailscale only, for this program only, and only aft
         "remoteip=100.64.0.0/10", "dir=in",
     ] { assert line.contains(part) }
     assert at(steps, "in the place of C:\\Program Files\\Blood Moon\\bloodmoon-host.exe")? < rule && at(steps, "delete rule")? < rule
-    // Nothing starts before it is all there, and the end is that it answers.
+    // Nothing starts before it is all there, and the end is that it answers and that this is written down.
     assert at(steps, "start the service")? > rule && at(steps, "note in")? < at(steps, "start the service")?
-    assert steps[steps.len() - 1] == .WaitForHost
+    assert steps[steps.len() - 2] == .WaitForHost { address: true } && describe(steps[steps.len() - 1]).contains("the new version works")
 }
 
 test "everything that installing leaves is removed again" {
     let made: Vec<str> = []
     let gone: Vec<str> = []
-    let all = install_steps(places())
+    let all = install_steps(places(), OLD_ONE)
     for s in finish_steps(places()) { all.push(s.clone()) }
     for s in all {
         match s {
             .Unpack { to, .. } | .CopySelf { to } | .Move { to, .. } | .MoveIfThere { to, .. } => made.push(to.clone())
-            .WriteTask { path, .. } | .Shortcut { path, .. } => made.push(path.clone())
+            .WriteTask { path, .. } | .Shortcut { path, .. } | .WriteNote { path, .. } => made.push(path.clone())
             .MakeFolder(p) => made.push(p.clone())
             .NotePerson { kept, .. } => made.push(bloodmoon.win.door.person_file(kept))
             .TakeOver { kept, .. } => { made.push(bloodmoon.win.door.blocks_file(kept)); made.push("${kept}\\off") }
@@ -50,30 +53,32 @@ test "everything that installing leaves is removed again" {
 }
 
 test "an older version runs until the new one is ready beside it, and isn't started again in between" {
-    let steps = install_steps(places())
+    let steps = install_steps(places(), OLD_ONE)
     let stop = at(steps, "tell a running")?
     for part in ["write C:\\Program Files\\Blood Moon\\bloodmoon-host.exe.new", "copy this program", "take over what is blocked", "/disable"] { assert at(steps, part)? < stop }
-    assert at(steps, "stop the service")? > stop && at(steps, "in the place of")? > stop && at(steps, "/create")? > stop
-    // The old files and the old task are there until the new one answers.
-    for s in steps { assert !describe(s).contains("/delete /tn") && !(s is .Remove(p) && p.contains(".exe")) }
+    assert at(steps, "stop the service")? > stop && at(steps, "in the place of")? > stop && at(steps, "/create /tn Blood Moon icon")? > stop
+    // The old files and the old task are there until the new one answers. What was left over from earlier goes before anything else.
+    let note = at(steps, "all goes back")?
+    assert at(steps, "/create /tn Blood Moon undo")? < note && note < at(steps, "/disable")? && at(steps, "bloodmoon-undo.exe")? < note
+    for i in note..steps.len() { let s = steps[i].clone(); assert !describe(s).contains("/delete /tn") && !(s is .Remove(p) && p.contains(".exe")) }
     assert at(finish_steps(places()), "/delete /tn Blood Moon host")? < at(finish_steps(places()), "bloodmoon-host.exe.old")?
 }
 
 test "when the new one doesn't answer, the one from before goes on" {
     // Up to 0.2.0 a task started it.
-    let steps = go_back_steps(places(), Before { files: true, service: false, person: false })
+    let steps = go_back_steps(places(), OLD_ONE)
     assert at(steps, "stop the service")? < at(steps, "bloodmoon-host.exe.old, if it is there")? && at(steps, "remove the service")? < at(steps, "/enable")?
     assert at(steps, "/enable")? < at(steps, "/run")? && describe(steps[at(steps, "/run")?]).contains("Blood Moon host")
     // Its own list still counts, so the next try reads it again. What is blocked stays blocked.
     assert at(steps, "kept\\person")? > 0 && at(steps, "kept\\off")? > 0
     for s in steps { assert !describe(s).contains("blocked.txt") }
     // Later versions are a service themselves.
-    let steps = go_back_steps(places(), Before { files: true, service: true, person: true })
+    let steps = go_back_steps(places(), Before { files: true, service: true, person: true, address: true })
     assert at(steps, "bloodmoon-host.exe.old, if it is there")? < at(steps, "make the service")? && at(steps, "make the service")? < at(steps, "start the service")?
     assert describe(steps[at(steps, "/run")?]).contains("Blood Moon icon")
     for s in steps { assert !describe(s).contains("kept\\") && s != .RemoveService }
     // And where nothing was, nothing stays.
-    assert go_back_steps(places(), Before { files: false, service: false, person: false }) == remove_steps(places())
+    assert go_back_steps(places(), Before { files: false, service: false, person: false, address: false }) == remove_steps(places())
 }
 
 @target(os: "windows")
@@ -101,19 +106,146 @@ test "the list and the choice of an older version come along once, and a damaged
     }
 }
 
-test "only a host that hears and sees counts as working" {
-    let f = bloodmoon.win.door.Facts { doing: .Ready, off: false, screen: true, device: .None }
-    assert works(f)
-    for (doing, ok) in [(bloodmoon.win.door.Doing.NoTailscale, true), (.NoEncoder, true), (.Connected, true), (.Starting, false), (.PortTaken, false)] {
+test "only a host that hears and has made a picture counts as working" {
+    let f = bloodmoon.win.door.Facts { doing: .Ready, off: false, screen: true, picture: true, device: .None }
+    assert works(f, true)
+    // Without Tailscale it is fine only when there was none before either.
+    for (doing, with, without) in [
+        (bloodmoon.win.door.Doing.NoTailscale, false, true), (.NoEncoder, false, false), (.Connected, true, true), (.Starting, false, false), (.PortTaken, false, false), (.Stopped, false, false),
+    ] {
         f.doing = doing
-        assert works(f) == ok
+        assert works(f, true) == with && works(f, false) == without
     }
+    assert why_not(.Some(f.clone())).contains("listen")
+    f.doing = .NoTailscale
+    assert why_not(.Some(f.clone())).contains("Tailscale")
     f.doing = .Ready
     f.screen = false
-    assert !works(f) && why_not(.Some(f.clone())).contains("screen")
+    assert !works(f, true) && why_not(.Some(f.clone())).contains("screen")
+    // Off: no port and nobody at the screen, but the picture was tried all the same.
     f.off = true
-    assert works(f)
+    assert works(f, true)
+    f.picture = false
+    assert !works(f, false) && why_not(.Some(f.clone())).contains("no picture")
     assert why_not(.None).contains("answer")
+}
+
+test "a note comes back as the same, and half of one is none" {
+    for works in [true, false] {
+        let n = Note { works, before: OLD_ONE, person: "PC\\Pat & Sam", data: "D:\\pat\\bloodmoon" }
+        let text = note_text(n)
+        assert read_note(text) == .Some(n)
+        for i in 0..text.len() { assert read_note(text[0..i].clone()) is .None }
+    }
+    assert read_note("later\nyes no no yes\nPC\\P\nD:\\p\nend\n") is .None && read_note("undo\nyes no no\nPC\\P\nD:\\p\nend\n") is .None
+}
+
+/// A computer in a few words: which version each file is, what Windows knows, and what runs.
+@derive(Eq, Show)
+priv struct Pc { files: Vec<(str, str)>, note: str, off_tasks: Vec<str>, tasks: Vec<str>, service: bool, rule: bool, runs: str }
+
+priv fn Pc.find(pc: Pc, path: str) -> str { for f in pc.files { if f.0 == path { return f.1.clone() } }; "" }
+priv fn Pc.put(mut pc: Pc, path: str, what: str) {
+    pc.files.retain({ f => f.0 != path })
+    if !what.is_empty() { pc.files.push((path.clone(), what.clone())) }
+}
+priv fn host() -> str { "${places().to}\\bloodmoon-host.exe" }
+
+priv fn Pc.take(mut pc: Pc, s: Step) {
+    match s {
+        .Unpack { to, .. } | .CopySelf { to } => pc.put(to, "new")
+        .Move { from, to } | .MoveIfThere { from, to } => {
+            let what = pc.find(from)
+            if !what.is_empty() { pc.put(to, what); pc.put(from, "") }
+        }
+        .Remove(p) => if p.ends_with("update.txt") { pc.note = "" } else { pc.put(p, "") }
+        .WriteTask { path, .. } => pc.put(path, "task")
+        .WriteNote { text, .. } => pc.note = text.clone()
+        .NotePerson { kept, .. } => pc.put("${kept}\\person", "it")
+        .StopHost => if !pc.service { pc.runs = "" }
+        .MakeService { .. } => pc.service = true
+        .StartService => pc.runs = pc.find(host())
+        .StopService => if pc.service { pc.runs = "" }
+        .RemoveService => if pc.service { pc.service = false; pc.runs = "" }
+        .Run { program, args, .. } => if program.contains("schtasks") {
+            let name = args[2].clone()
+            pc.off_tasks.retain({ t => t != name })
+            match args[0] {
+                "/create" => if !pc.tasks.contains(name) { pc.tasks.push(name) }
+                "/delete" => pc.tasks.retain({ t => t != name })
+                "/change" => if args[3] == "/disable" && pc.tasks.contains(name) { pc.off_tasks.push(name) }
+                "/run" => if name == rule_name() && pc.tasks.contains(name) { pc.runs = pc.find(host()) }
+                _ => ()
+            }
+        } else if program.contains("netsh") { pc.rule = args[2] == "add" }
+        _ => ()
+    }
+}
+
+priv fn old_pc(service: bool) -> Pc {
+    let pc = Pc { files: [], note: "", off_tasks: [], tasks: [if service { bloodmoon.win.door.icon_task() } else { rule_name() }], service, rule: true, runs: "old" }
+    for f in programs() {
+        pc.put("${places().to}\\${f}", "old")
+        // Left over from an update that was stopped at its very end.
+        pc.put("${places().to}\\${f}.old", "older")
+    }
+    pc
+}
+
+/// Whether one version is there whole and runs, and nothing is left of an update.
+priv fn is_whole(pc: Pc, service_before: bool) -> bool {
+    let which = pc.find(host())
+    for f in programs() { if pc.find("${places().to}\\${f}") != which || !pc.find("${places().to}\\${f}.new").is_empty() { return false } }
+    for f in ["bloodmoon-undo.exe", "undo.xml", "task.xml"] { if !pc.find("${places().to}\\${f}").is_empty() { return false } }
+    let started = if which == "new" || service_before { pc.service && pc.tasks == [bloodmoon.win.door.icon_task()] } else { !pc.service && pc.tasks == [rule_name()] }
+    (which == "new" || which == "old") && pc.runs == which && started && pc.off_tasks.is_empty() && pc.note.is_empty() && pc.rule
+}
+
+test "an update that is stopped at any step, and stopped again while it is undone, ends with one whole version that runs" {
+    for service in [false, true] {
+        let b = Before { files: true, service, person: service, address: true }
+        let all = install_steps(places(), b)
+        let proven = all.len()
+        for s in finish_steps(places()) { all.push(s.clone()) }
+        let went_back: u64 = 0
+        for n in 0..all.len() + 1 {
+            let pc = old_pc(service)
+            for i in 0..n { pc.take(all[i]) }
+            // Whatever is left over goes away without anybody.
+            if !pc.note.is_empty() { assert pc.tasks.contains(undo_task()) || n >= proven }
+            // As soon as the old one doesn't run or wouldn't start again, something is there that brings it back.
+            if !is_whole(pc, service) && pc.runs != "old" && n < proven {
+                assert !pc.note.is_empty() && pc.tasks.contains(undo_task()) && !pc.find("${places().to}\\bloodmoon-undo.exe").is_empty()
+            }
+            let (first, then) = rest_steps(places(), pc.note)
+            let rest = first.clone()
+            for s in then { rest.push(s.clone()) }
+            for stopped in 0..rest.len() + 1 {
+                let again = pc.clone()
+                for i in 0..stopped { again.take(rest[i]) }
+                // The task or the next setup.
+                let (first, then) = rest_steps(places(), again.note)
+                for s in first { again.take(s) }
+                for s in then { again.take(s) }
+                if !is_whole(again, service) { assert "${service} ${n} ${stopped} ${again}" == "" }
+                assert again.find(host()) == (if n < proven { "old" } else { "new" })
+                if n < proven { went_back += 1 }
+            }
+        }
+        assert went_back > 500
+    }
+}
+
+test "an interrupted first installation leaves nothing" {
+    let all = install_steps(places(), Before { files: false, service: false, person: false, address: true })
+    for n in 0..all.len() {
+        let pc = Pc { files: [], note: "", off_tasks: [], tasks: [], service: false, rule: false, runs: "" }
+        for i in 0..n { pc.take(all[i]) }
+        let (first, then) = rest_steps(places(), pc.note)
+        for s in first { pc.take(s) }
+        for s in then { pc.take(s) }
+        assert pc.files.is_empty() && pc.tasks.is_empty() && !pc.service && !pc.rule && pc.runs.is_empty() && pc.note.is_empty()
+    }
 }
 
 test "the list of installed apps gets a way to remove it" {
@@ -135,6 +267,7 @@ test "setup says that other devices get full control before it does anything, an
     assert no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }).text.contains("Update the driver")
     assert no_tailscale().bad && no_tailscale().buttons.len() == 2
     assert reason("make the folder X\n  FAILED: Y is in use\nrun Z\n") == "Y is in use" && reason("") != ""
+    assert reason("  FAILED: long ago\n== begins: X\nrun Z\n  FAILED: now\n") == "now"
 }
 
 priv fn words(line: str) -> Vec<str> {
@@ -148,6 +281,7 @@ test "words that mean nothing do nothing" {
     assert plain == .Some(Told { what: .Install, quiet: false, person: .None, data: .None, scratch: .None })
     if told([], true) is .Some(t) { assert t.what == .Remove } else { assert false }
     if told(words("install --quiet --for PC\\Pat --data C:\\d"), false) is .Some(t) { assert t.quiet && t.data == .Some("C:\\d") && t.person == .Some("PC\\Pat") } else { assert false }
+    if told(words("undo"), false) is .Some(t) { assert t.what == .Undo } else { assert false }
     if told(words("remove --quiet"), true) is .Some(t) { assert t.quiet && t.what == .Remove } else { assert false }
     for bad in ["block x", "install --loud", "install --for", "install --for Pat", "install --for PC\\P\"at --data C:\\d", "install --for PC\\Pat", "install --data C:\\d", "install --for PC\\Pat --data d", "remove --scratch"] { assert told(words(bad), false) is .None }
 }
@@ -161,6 +295,8 @@ test "the task runs with ordinary rights, for as long as it likes, and names can
     assert text.contains("<UserId>PC\\Pat &amp; Sam</UserId>") && !text.contains("Pat & Sam") && !text.contains("@")
     assert text.contains("<Command>C:\\Program Files\\Blood Moon\\bloodmoon-host.exe</Command><Arguments>icon</Arguments>")
     assert text.contains("<Interval>PT1M</Interval>") && text.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>")
+    let undo = undo_text(places())
+    assert undo.contains("<BootTrigger>") && undo.contains("<UserId>S-1-5-18</UserId>") && undo.contains("bloodmoon-undo.exe</Command><Arguments>undo<") && !undo.contains("@")
     assert text.contains("<RunLevel>LeastPrivilege</RunLevel>") && text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
 }
 

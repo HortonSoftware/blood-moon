@@ -17,7 +17,8 @@ so Windows warns about it when it was downloaded.
 address until then. Setup reads the setting and says so at the end when it is off. It doesn't change it.
 
 **The update from 0.2.0 needs somebody at the PC, or ssh, for one click:** 0.2.0 shows nothing of Windows' question for an administrator and can't
-answer it. Later updates can be done through the connection. It ends for a moment while the new version starts.
+answer it. The Mac then says "Stopped there": click the PC again. Later updates can be done through the connection. The picture stops while the new
+version starts, and the Mac comes back by itself.
 
 For scripts, from an administrator's command line of the person whose screen is shared:
 
@@ -30,17 +31,28 @@ go together: setup itself uses them when an administrator with another account s
 
 `win/setup/plan.blood` is the whole list of steps, and changes nothing by itself. Installing
 
-1. writes the new files as `.new` beside the old ones in `Program Files\Blood Moon`, where only administrators can change them,
+1. makes the task "Blood Moon undo" with a copy of setup for it, and writes down in `update.txt` what is there now: see below. Then it writes the new files as `.new` beside the old ones in `Program Files\Blood Moon`, where only administrators can change them,
 2. takes over, once, what 0.2.0 kept in the person's folder: the blocked devices, and "off". A list that can't be read stops it here,
 3. stops the running host, keeps its files as `.old`, and puts the new ones in their places,
 4. makes one firewall rule: this program, UDP 24870, in, and both ends within Tailscale's 100.64.0.0/10,
 5. notes whose computer it is, makes the service `bloodmoon` and starts it,
 6. makes the task "Blood Moon icon", which starts the icon when that person signs in, with ordinary rights, and looks every minute whether it is there,
-7. waits up to 30 seconds until the new host answers, listens and reaches the screen. **If not, everything goes back:** the old files, the old
-   service or task, and the old version runs again. After a first installation nothing is left but `setup.log` and the block list,
-8. deletes the `.old` files and the task of 0.2.0, and adds the entry in Installed apps and the line in the Start menu.
+7. waits up to 45 seconds until the new host answers, listens, reaches the screen, and has captured and encoded one picture of it with the rights that it will
+   have, which nobody sees. That is tried also while sharing is off. Where Tailscale had an address before, the new host must have it too. **If not,
+   everything goes back:** the old files, the old service or task, and the old version runs again. After a first installation nothing is left but
+   `setup.log` and the block list,
+8. writes down that the new version works, deletes the `.old` files and the task of 0.2.0, adds the entry in Installed apps and the line in the Start
+   menu, and takes away the note and the undo task.
 
-`setup.log` in that folder has the steps and why it failed. `remove` goes on after a failure, and deletes only what `install` made. It keeps the
+**An update that is interrupted,** by a power cut, a crash or a connection that breaks, is undone within about a minute, or when Windows starts next, before
+anybody signs in: the undo task runs as SYSTEM at each start and every minute, does nothing while a setup is at work, and goes when it is done. After
+step 7 it finishes the update instead. A setup that finds such a note does the same first. If going back fails three times, the task gives up, the note
+and the `.old` files stay, and the next setup begins with them.
+
+What step 7 can't know: it sees one picture of the screen that is there at that moment, mostly the desktop. Whether the encoder also works at the lock screen
+of that PC shows only there. While another person is at work, it tries the encoder without a picture.
+
+`setup.log` in that folder has each step as it begins, and why it failed. `remove` goes on after a failure, and deletes only what `install` made. It keeps the
 list of blocked devices if anybody is on it, so that installing again doesn't let a lost phone in. A running program can't be deleted, so setup moves
 itself to `Windows\Temp`, and Windows deletes it at its next start.
 
@@ -70,6 +82,7 @@ lets nobody in**, and `block` refuses to overwrite it. A missing file is an empt
 - `net` asks every 2 seconds where to listen. That is also its sign of life: after 30 seconds without one it is stopped.
 - Without a Tailscale address it waits and looks again every second. When an address of the computer comes or goes, it opens a new socket within
   about a second, and the viewer goes on in the same session.
+- During an update `bloodmoon-host.exe try` runs for a moment, as SYSTEM on the screen: it makes the one picture of step 7 and ends.
 - Keys that are held are let go when the viewer goes, when the screen changes to or from the lock screen, and when any of the parts ends or is killed.
 - **Only the person it was installed for is shared.** While somebody else is at work on that computer, the viewer gets no picture and no key goes
   there. Lock and sign-in screens are seen, whoever is signed in, so the person can change to their own account.

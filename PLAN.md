@@ -11,17 +11,21 @@ files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and pub
 
 ## Version 0.3.0
 
-Being built: the lock screen, the sign-in screen and Windows' administrator questions. The design, and what a virtual machine showed of it:
+Built, not published: the lock screen, the sign-in screen and Windows' administrator questions. The design, and what a virtual machine showed of it:
 [docs/LOCKSCREEN.md](docs/LOCKSCREEN.md). The texts are in [docs/release-notes/0.3.0.md](docs/release-notes/0.3.0.md) and say what has to be true before it is published.
+
+Tried from end to end in a virtual machine, with stand-ins for Tailscale and NVIDIA's encoder. **Unproven**, and the first things to try on the real PC: the encoder at the lock
+screen, the sign-in screen and an administrator's question; Tailscale before anybody signs in; the Mac app against this host.
 
 | The Mac's side and what both share | State | What is so |
 |---|---|---|
-| One session from the lock screen to the desktop | **done** in simulation | With programs of 0.1.0, 0.2.0 and 0.3.0 on either side, over a good and a bad network. **Unproven** with a real PC |
+| One session from the lock screen to the desktop | **done** in simulation | With programs of 0.1.0, 0.2.0 and 0.3.0 on either side, over a good and a bad network. **done** with the real host in the virtual machine. **Unproven** with a real PC |
 | No old picture after a break | **done** offscreen | The last picture stays dark until a newer one is drawn, for 3 seconds at most |
-| Characters of a password | **done** in tables | Every character of an American keyboard, small, with Shift and with Caps Lock; the number pad; the usual ones of a German keyboard with AltGr. **Unproven** at a real lock screen |
+| Characters of a password | **done** in tables | Every character of an American keyboard, small, with Shift and with Caps Lock; the number pad; the usual ones of a German keyboard with AltGr. Capitals, symbols and number pad digits signed in at the virtual machine's sign-in and lock screens, American layout only |
 | European Mac keyboards | **done** in tests | macOS exchanges the codes of two keys there, so `<` and `^` were wrong before. Never tried on such a keyboard |
-| Caps Lock | **done** in tests | Told when the picture gets the keys, with the next key when it changed unseen, and again whenever another desktop is there. How Windows takes it at the lock screen: **unproven** |
-| Back after the PC restarts | **done** in simulation | The app tries for 5 minutes. The PC must not say goodbye when Windows shuts down, or it says "Stopped there" |
+| Caps Lock | **done** in tests | Told when the picture gets the keys, with the next key when it changed unseen, and again whenever another desktop is there. A password was right in the virtual machine with Caps Lock on beforehand |
+| An update that fails or is interrupted goes back | **done** | In the virtual machine: see [docs/LOCKSCREEN.md](docs/LOCKSCREEN.md), section 7 |
+| Back after the PC restarts | **done** in simulation | The app tries for 5 minutes. The PC no longer says goodbye when Windows shuts down or an update runs. **Unproven** with the app itself |
 
 ## Version 0.2.0
 

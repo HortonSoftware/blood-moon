@@ -26,3 +26,17 @@ test "an icon has all its sizes, and each fills its square" {
         assert p.rgba[3] < 120
     }
 }
+
+test "a program has to say that its libraries come from Windows' own folder" {
+    // A head at 0x40, one section, and the record about loading 0x10 into it.
+    let b = Vec.filled<u8>(0x400, 0)
+    b[0x3C] = 0x40
+    for (at, v) in [(0x40u64, 0x50u8), (0x41, 0x45), (0x46, 1), (0x54, 0xF0), (0x58, 0x0B), (0x59, 0x02), (0x58 + 112 + 80, 0x10), (0x59 + 112 + 80, 0x10)] { b[at] = v }
+    let section = 0x58 + 0xF0u64
+    for (at, v) in [(13u64, 0x10u8), (17, 2), (21, 2)] { b[section + at] = v }
+    assert library_places(b) == 0
+    b[0x210 + 0x4F] = 8
+    assert library_places(b) == 0x800
+    b[0x40] = 0
+    assert library_places(b) == 0 && library_places([]) == 0
+}

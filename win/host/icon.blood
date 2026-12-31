@@ -71,7 +71,7 @@ priv fn answer_icon(at: u64, pipe: u64) needs { Os, bloodmoon.win.capture.Win, s
     if what != .State { settle_off(at) }
     let board = bloodmoon.win.door.Board { at: central(at).board }
     let off = word(at, OFF_AT) != 0
-    let facts = bloodmoon.win.door.Facts { doing: board.doing(), off, screen: word(at, SCREEN_AT) != 0, device: board.connected() }
+    let facts = bloodmoon.win.door.Facts { doing: board.doing(), off, screen: word(at, SCREEN_AT) != 0, picture: word(at, PICTURE_AT) != 0, device: board.connected() }
     // It goes when it has read this. Sent off before that, it would lose it.
     if send_all(pipe, bloodmoon.win.door.put_facts(facts), 1000) { let _ = bloodmoon.win.capture.Win.wait(line.event, 1000) }
 }

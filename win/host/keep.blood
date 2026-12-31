@@ -40,8 +40,15 @@ priv fn keep_screen(at: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe, 
     let c = central(at)
     let pauses = Pauses {}
     let held: Vec<Held> = []
+    let tries: u64 = 0
     while !is_set(c.stop) {
         let session = Os.console()
+        // Setup waits to hear whether the new version gets a picture, also while sharing is off. An old note must not keep the viewer out for ever.
+        if session != NO_SESSION && tries < MOST_TRIES && word(at, PICTURE_AT) == 0 && is_updating() {
+            tries += 1
+            if one_try(c, session, mut held) { put_word(at, PICTURE_AT, 1) } else { let _ = bloodmoon.win.capture.Win.wait(c.stop, 500) }
+            continue
+        }
         // Between two sessions Windows names none for a moment.
         if session == NO_SESSION || word(at, NET_AT) == 0 || is_set(c.off) {
             let _ = bloodmoon.win.capture.Win.wait_any(2, [c.stop, c.look], 0, if session == NO_SESSION { 100 } else { 1000 })
@@ -53,6 +60,28 @@ priv fn keep_screen(at: u64) needs { Os, bloodmoon.win.capture.Win, std.Unsafe, 
         let wait_ms = if code is .Some(n) { pause_after(mut pauses, n, ran_ms) } else { pause_after(mut pauses, 1, 0) + 250 }
         let _ = bloodmoon.win.capture.Win.wait(c.stop, wait_ms.to_u32())
     }
+}
+
+priv const MOST_TRIES: u64 = 3
+/// Whether setup is changing this version for another one, or was interrupted while it did.
+priv fn is_updating() -> bool needs { std.sys.Fs, std.sys.Process } { std.sys.Fs.exists(bloodmoon.win.door.update_file(own_folder())) ?? false }
+
+/// Whether a process like Screen gets a picture there now. It has no pipe, so nobody can ask it for anything.
+priv fn one_try(c: Central, session: u32, mut all: Vec<Held>) -> bool
+    needs { Os, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let .Some(held) = held_for(mut all, session) else { return false }
+    let token = screen_token(session)
+    let child = start(token, "try ${held.0} ${person() ?? "-"}", "winsta0\\winlogon", [], 0, 0)
+    close(token)
+    if child.process == 0 { note("update: the picture can't be tried, Windows says ${Os.last_error()}"); return false }
+    go(child)
+    let _ = bloodmoon.win.capture.Win.wait_any(2, [child.process, c.stop], 0, 25_000)
+    let code: u32 = 1
+    if bloodmoon.win.capture.Win.wait(child.process, 0) != 0 { let _ = Os.end_process(child.process, 9) } else { let _ = Os.exit_code(child.process, mut code) }
+    close(child.process)
+    let fault = "${bloodmoon.win.capture.step_of(bloodmoon.win.capture.get64(held.1 + STEP_AT))} ${bloodmoon.win.capture.get64(held.1 + CODE_AT).to_u32()}"
+    note(if code == 0 { "update: this version gets a picture" } else { "update: this version gets no picture, ${fault}" })
+    code == 0
 }
 
 /// Starts one, gives its pipe to Net, and waits until it has ended. Gives its exit code, or `.None` when it never got so far.

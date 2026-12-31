@@ -12,10 +12,14 @@ priv const LOOK_MS: u32 = 100
 @derive(Copy)
 priv struct Post { line: Line, service: u64, session: u32, kept: u64, guard: u64 }
 
-/// Takes its place at the pipe. `.Err` has the exit code: 2 for wrong arguments, 3 when the pipe or the memory isn't there.
-priv fn take_post(pipe_name: str, held: str, person: str) -> Result<Post, u8> needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+/// Where it is, whose computer it is, and the memory with the held keys.
+@derive(Copy)
+priv struct Stand { session: u32, kept: u64, guard: u64 }
+
+/// `.Err` has the exit code, as for `take_post`.
+priv fn take_stand(held: str, person: str) -> Result<Stand, u8> needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
     keep_quiet()
-    if !is_random_name(pipe_name) || !is_random_name(held) || (person != "-" && !is_sid(person)) { return .Err(2) }
+    if !is_random_name(held) || (person != "-" && !is_sid(person)) { return .Err(2) }
     let _ = Os.exact_timers(1)
     let session: u32 = 0
     if Os.session_of(Os.own_id(), mut session) == 0 { return .Err(3) }
@@ -29,9 +33,50 @@ priv fn take_post(pipe_name: str, held: str, person: str) -> Result<Post, u8> ne
     }
     let guard = bloodmoon.win.capture.block(std.mem.size_of<bloodmoon.win.capture.Guard>())
     let kept = open_held(held)
-    let pipe = open_pipe("${PIPES}screen-${pipe_name}", 0xC000_0000)
-    if guard == 0 || kept == 0 || pipe == 0 { return .Err(3) }
+    if guard == 0 || kept == 0 { return .Err(3) }
     std.ffi.MutPtr.from_raw<bloodmoon.win.capture.Guard>(guard).write(bloodmoon.win.capture.Guard { session, person: sid })
+    .Ok(Stand { session, kept, guard })
+}
+
+/// How long one try may take. A display that was off needs seconds.
+priv const TRY_US: u64 = 15_000_000
+
+/// Makes one picture, as for a viewer, and throws it away. 0 when that worked, and 1 when not: then the last failure is in the memory. While
+/// somebody else's desktop is there, which may not be looked at, a working encoder is enough.
+priv fn try_picture(p: Stand) -> u8
+    needs {
+        Display, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.capture.Look, bloodmoon.win.input.Injector, bloodmoon.seams.HostSource,
+        bloodmoon.win.encode.SourceMeter, std.Unsafe
+    } {
+    let eyes = bloodmoon.win.capture.Eyes.open(p.guard)
+    let _ = eyes.follow()
+    wake_display()
+    defer Display.keep_on(false)
+    let codecs = bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444)
+    let begun: Result<(), bloodmoon.seams.SourceError> =
+        try bloodmoon.seams.HostSource.start(bloodmoon.seams.Wanted { codecs, largest: bloodmoon.picture.Size { width: 3840, height: 2160 }, bits_per_second: BITS })
+    defer bloodmoon.seams.HostSource.stop()
+    let until = bloodmoon.win.capture.now_us() + TRY_US
+    let ok = begun is .Ok(_)
+    while ok {
+        let next: Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.seams.SourceError> = try bloodmoon.seams.HostSource.next(100_000)
+        match move next {
+            .Ok(.Some(.Frame(_))) => break
+            .Ok(.Some(.Status(.Locked))) => { ok = bloodmoon.win.encode.try_encoder() is .None; break }
+            .Ok(_) => ok = bloodmoon.win.capture.now_us() < until
+            .Err(_) => ok = false
+        }
+    }
+    note_fault(p.kept)
+    if ok { 0 } else { 1 }
+}
+
+/// Takes its place at the pipe. `.Err` has the exit code: 2 for wrong arguments, 3 when the pipe or the memory isn't there.
+priv fn take_post(pipe_name: str, held: str, person: str) -> Result<Post, u8> needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
+    if !is_random_name(pipe_name) { return .Err(2) }
+    let Stand { session, kept, guard } = match take_stand(held, person) { .Ok(p) => p, .Err(code) => return .Err(code) }
+    let pipe = open_pipe("${PIPES}screen-${pipe_name}", 0xC000_0000)
+    if pipe == 0 { return .Err(3) }
     // The service made the pipe. When it ends, so does this process.
     let id: u32 = 0
     let service = if Os.server(pipe, mut id) == 0 { 0u64 } else { Os.open_process(0x10_0000, 0, id) }

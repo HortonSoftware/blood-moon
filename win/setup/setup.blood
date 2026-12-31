@@ -5,6 +5,7 @@
 /// setup unblock ID
 /// setup blocked                         lists the IDs
 /// setup task                            prints the task that install makes
+/// setup undo [--scratch FOLDER]         ends or undoes an update that was interrupted. A task says it, see `undo_text`
 /// setup stop                            the service and the icon, until the computer starts again
 ///
 /// One file: the host and the notices are inside, see `win/pack`. Without `--quiet` it asks one question of its own, and then
@@ -75,14 +76,32 @@ fn take(s: Step, scratch: bool) -> Option<str>
             .StartService => return if scratch { Option<str>.None } else { start_service() }
             .StopService => return if scratch { Option<str>.None } else { stop_service(false) }
             .RemoveService => return if scratch { Option<str>.None } else { stop_service(true) }
-            .WaitForHost => return if scratch { Option<str>.None } else { wait_for_host() }
+            .WaitForHost { address } => return if scratch { Option<str>.None } else { wait_for_host(address) }
+            .WriteNote { path, text } => {
+                std.sys.write_text(path, text)?
+                // On the disk before the next step, or it is of no use after a power cut.
+                let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+                let kept: Result<(), std.sys.IoError> = try std.sys.Fs.sync(fd, .Stable)
+                std.sys.Fs.close(move fd)?
+                kept?
+            }
             .WriteTask { path, text } => {
                 // As Windows' own tasks are written, so that any name comes through.
                 let bytes: Vec<u8> = [0xFF, 0xFE]
                 for u in std.utf16.utf8_to_utf16(text) { bytes.push((u & 0xFF).to_u8()); bytes.push((u >> 8).to_u8()) }
                 std.sys.Fs.write(path, bytes)?
             }
-            .Remove(p) => if std.sys.Fs.exists(p)? { remove(p, scratch)? }
+            .Remove(p) => {
+                // One that has just ended may still be busy for a moment.
+                let left: u64 = 20
+                while std.sys.Fs.exists(p)? {
+                    let gone: Result<(), std.sys.IoError> = try remove(p, scratch)
+                    if gone is .Ok(_) { break }
+                    if left == 0 { gone? }
+                    left -= 1
+                    std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+                }
+            }
             .RemoveEmptyList(p) => if bloodmoon.who.read_blocks(p) == .Some([]) && std.sys.Fs.exists(p)? { std.sys.Fs.remove(p)? }
             .RemoveFolder { path: p, may_stay } => if std.sys.Fs.exists(p)? {
                 let gone = provide { std.mem.Arena } {
@@ -115,11 +134,11 @@ fn take_over(from: str, kept: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// The new version has to show that it hears and sees before the old one may go. This computer may be reachable in no other way.
-priv fn wait_for_host() -> Option<str> needs { bloodmoon.who.Win, std.sys.Clock } {
+priv fn wait_for_host(address: bool) -> Option<str> needs { bloodmoon.who.Win, std.sys.Clock } {
     let last: Option<bloodmoon.win.door.Facts> = .None
-    for _ in 0..150u64 {
+    for _ in 0..225u64 {
         last = bloodmoon.win.door.ask_host(.State)
-        if last is .Some(f) { if works(f) { return .None } }
+        if last is .Some(f) { if works(f, address) { return .None } }
         std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
     }
     .Some(why_not(last))
@@ -145,8 +164,19 @@ fn remove(path: str, scratch: bool) needs { Windows, std.sys.Fs, std.sys.Process
     if !scratch { delete_later(away) }
 }
 
-/// Does all steps and gives what it did, line by line. `None` as the second part means that all went well.
-priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> (str, Option<str>)
+/// Adds to the log of an installation at once, so that an interrupted one can be read too. One that can't be written changes nothing.
+priv fn write_down(file: str, text: str) needs { std.sys.Fs } {
+    if file.is_empty() { return }
+    let _: Result<(), std.sys.IoError> = try {
+        let fd = std.sys.Fs.open(file, .Append)?
+        let wrote: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+        std.sys.Fs.close(move fd)?
+        wrote?
+    }
+}
+
+/// Does all steps and gives what it did, line by line, which also goes into `file`. `None` as the second part means that all went well.
+priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool, file: str) -> (str, Option<str>)
     needs {
         Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
@@ -155,9 +185,13 @@ priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> (str, Option<
     let bad: Option<str> = .None
     for s in steps {
         let only_said = scratch && is_only_said(s)
-        log.push("${if only_said { "not done, only a trial: " } else { "" }}${describe(s)}\n")
+        let line = "${if only_said { "not done, only a trial: " } else { "" }}${describe(s)}\n"
+        write_down(file, line)
+        log.push(line)
         if take(s, scratch) is .Some(why) {
-            log.push("  ${FAILED}${why}\n")
+            let line = "  ${FAILED}${why}\n"
+            write_down(file, line)
+            log.push(line)
             if bad is .None { bad = .Some(why) }
             // Half an installation is no use. Removing takes away as much as it can.
             if !go_on { break }
@@ -167,35 +201,124 @@ priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> (str, Option<
 }
 
 /// What a trial leaves out, because it would change Windows itself.
-priv fn is_only_said(s: Step) -> bool { match s { .Run { .. } | .StopHost | .MakeService { .. } | .StartService | .StopService | .RemoveService | .WaitForHost => true, _ => false } }
+priv fn is_only_said(s: Step) -> bool { match s { .Run { .. } | .StopHost | .MakeService { .. } | .StartService | .StopService | .RemoveService | .WaitForHost { .. } => true, _ => false } }
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn fact(p: Places, scratch: bool) -> Before
+    needs { Services, bloodmoon.win.capture.Win, std.Unsafe, bloodmoon.who.LocalApi, std.sys.Fs } {
+    Before {
+        files: std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.host_file()}") ?? false, service: !scratch && has_service(),
+        person: std.sys.Fs.exists(bloodmoon.win.door.person_file(bloodmoon.win.door.kept_folder(p.to))) ?? false, address: bloodmoon.who.own_addresses() is .Some(_),
+    }
+}
+
+/// The exit code when another setup is at work.
+priv const BUSY: u8 = 6
+priv const BUSY_TEXT: str = "Another setup is at work. Try again when it has ended."
 
 /// Installs or removes without a word to the person. The exit code is 0 when all went well.
 priv fn quietly(t: Told, p: Places) -> u8
     needs {
-        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
     } {
     let scratch = t.scratch is .Some(_)
     if !scratch && Windows.is_admin() == 0 { say("This needs an administrator."); return 5 }
-    let before = Before {
-        files: std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.host_file()}") ?? false, service: !scratch && has_service(),
-        person: std.sys.Fs.exists(bloodmoon.win.door.person_file(bloodmoon.win.door.kept_folder(p.to))) ?? false,
+    let mine = alone(parent(p.to))
+    if mine == 0 { say(BUSY_TEXT); return BUSY }
+    defer { let _ = bloodmoon.win.capture.Win.close(mine) }
+    if t.what == .Remove {
+        let (log, bad) = carry_out(remove_steps(p), scratch, true, "")
+        say(log)
+        return if bad is .None { 0 } else { 1 }
     }
-    let (log, bad) = carry_out(match t.what { .Install => install_steps(p), .Remove => remove_steps(p) }, scratch, t.what == .Remove)
-    if t.what == .Install {
-        let (more, also) = if bad is .Some(_) { log.push("\nback to how it was\n"); carry_out(go_back_steps(p, before), scratch, true) } else { carry_out(finish_steps(p), scratch, true) }
-        log.push(more)
-        if bad is .None { bad = also }
+    let file = "${p.to}\\${LOG_FILE}"
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(p.to)
+    let log = ""
+    if std.sys.Fs.exists(bloodmoon.win.door.update_file(p.to)) ?? true {
+        // First back to a version that is whole, or this one would take the half of the last one for it.
+        let (did, wrong) = settle(p, scratch)
+        log.push(did)
+        if wrong is .Some(_) { say(log); return 1 }
+    } else { let _: Result<(), std.sys.IoError> = try std.sys.write_text(file, "") }
+    let begins = "${BEGINS}${bloodmoon.product.NAME} ${bloodmoon.product.VERSION}\n"
+    write_down(file, begins)
+    log.push(begins)
+    let before = fact(p, scratch)
+    let (did, wrong) = carry_out(install_steps(p, before), scratch, false, file)
+    log.push(did)
+    let more: (str, Option<str>) = if wrong is .None { carry_out(finish_steps(p), scratch, true, file) } else {
+        write_down(file, "back to how it was\n")
+        log.push("back to how it was\n")
+        go_back(p, before, scratch, file)
     }
+    log.push(more.0)
     say(log)
     // After a first installation that failed nothing is left but this.
-    if t.what == .Install {
+    if !(std.sys.Fs.exists(file) ?? false) {
         let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(p.to)
-        let _: Result<(), std.sys.IoError> = try std.sys.write_text("${p.to}\\${LOG_FILE}", log)
+        let _: Result<(), std.sys.IoError> = try std.sys.write_text(file, log)
     }
-    if bad is .None { 0 } else { 1 }
+    if wrong is .None && more.1 is .None { 0 } else { 1 }
+}
+
+/// When not all of it goes well, the note and the task stay, and the task tries it again.
+priv fn go_back(p: Places, b: Before, scratch: bool, file: str) -> (str, Option<str>)
+    needs {
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+    } {
+    // Before the note nothing was changed.
+    let begun = std.sys.Fs.exists(bloodmoon.win.door.update_file(p.to)) ?? true
+    let (log, bad) = if begun || !b.files { carry_out(go_back_steps(p, b), scratch, true, file) } else { ("", Option<str>.None) }
+    if bad is .Some(_) { return (log, bad) }
+    let (more, also) = carry_out(clean_steps(p), scratch, true, file)
+    log.push(more)
+    (log, also)
+}
+
+/// Ends an interrupted update when the new version had shown that it works, and undoes it otherwise.
+priv fn settle(p: Places, scratch: bool) -> (str, Option<str>)
+    needs {
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+    } {
+    let file = "${p.to}\\${LOG_FILE}"
+    let note = bloodmoon.win.door.update_file(p.to)
+    let text = ""
+    if std.sys.Fs.exists(note) ?? true {
+        // One that can't be read now must not count as none.
+        text = std.sys.Fs.read_text(note) catch { std.Malformed { .. } => "", std.sys.IoError { kind, .. } => { return ("", .Some("${kind.message()}: ${note}")) } }
+    }
+    let (first, then) = rest_steps(p, text)
+    if !first.is_empty() { write_down(file, "that was interrupted\n") }
+    let (log, bad) = carry_out(first, scratch, true, file)
+    if bad is .Some(_) { return (log, bad) }
+    let (more, also) = carry_out(then, scratch, true, file)
+    log.push(more)
+    (log, also)
+}
+
+/// What the task does. While a setup is at work it is none of its business.
+priv fn undo(p: Places, scratch: bool) -> u8
+    needs {
+        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
+    } {
+    if !scratch && Windows.is_admin() == 0 { say("This needs an administrator."); return 5 }
+    let mine = alone(parent(p.to))
+    if mine == 0 { say(BUSY_TEXT); return BUSY }
+    defer { let _ = bloodmoon.win.capture.Win.close(mine) }
+    for _ in 0..3u64 {
+        let (log, bad) = settle(p, scratch)
+        say(log)
+        if bad is .None { return 0 }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
+    }
+    // Each try stops the host, so not every minute for ever. The note and the old files stay, and the next setup begins with them.
+    let _ = carry_out([tasks(p, ["/delete", "/tn", undo_task(), "/f"], true)], scratch, true, "${p.to}\\${LOG_FILE}")
+    1
 }
 
 /// In the person's own part, or when nobody else runs this for them.
@@ -203,7 +326,7 @@ priv fn forget(p: Places)
     needs {
         Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
-    } { let _ = carry_out(forget_steps(p.data), false, true) }
+    } { let _ = carry_out(forget_steps(p.data), false, true, "") }
 
 @derive(Copy, Eq, Show)
 priv enum Tail { Missing, NoAddress, Ready }
@@ -249,6 +372,7 @@ priv fn by_hand(t: Told, p: Places) -> u8
             forget(p)
             removed(bloodmoon.who.read_blocks(bloodmoon.win.door.blocks_file(bloodmoon.win.door.kept_folder(p.to))) != .Some([]))
         }
+        .Ended(6) => failed(done, BUSY_TEXT)
         .Ended(_) => failed(done, if install { reason(std.sys.Fs.read_text("${p.to}\\${LOG_FILE}") ?? "") } else { "Something of it is still in ${p.to}." })
     }
     let _ = show(end)
@@ -319,7 +443,14 @@ pub fn main() -> u8 {
         if !args.is_empty() && Windows.output(0xFFFF_FFF4) == 0 { let _ = Windows.attach_console(std.u32.MAX) }
         let installed = if known_folder(0x26) is .Some(f) { same(parent(own_path()), "${f}\\${bloodmoon.product.NAME}") } else { false }
         let .Some(t) = told(args, installed) else { return command(args) }
-        let .Some(p) = here(t.scratch, t.person, t.data) else { say("Windows doesn't say where its folders are, or who is signed in."); return 1 }
+        // For the task nobody is signed in. Whose computer it is stands in the note.
+        let nobody: Option<str> = .Some("-")
+        let is_undo = t.what == .Undo
+        let .Some(p) = here(t.scratch, if is_undo { nobody } else { t.person.clone() }, if is_undo { nobody } else { t.data.clone() }) else {
+            say("Windows doesn't say where its folders are, or who is signed in.")
+            return 1
+        }
+        if t.what == .Undo { return undo(p, t.scratch is .Some(_)) }
         if t.what == .Install && same(parent(own_path()), p.to) {
             say("This is the installed copy. Start the new one.")
             return 1

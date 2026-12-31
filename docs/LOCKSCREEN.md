@@ -118,7 +118,8 @@ signed in to from a viewer; RUNNING.md says so.
 | Tailscale stops | As today: no address, no socket, look again each second |
 
 **Nothing typed may reach a file.** `SetErrorMode` and `WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP)` in Net and Screen, no error output from either, only fixed words with
-numbers in the log, no key and no count of keys. Buffers with input are overwritten after use. A trap message must not contain data.
+numbers in the log, no key and no count of keys. The buffers of the pipes with input are overwritten after use. What Net has unpacked from
+a packet, and the queue of its session, are not: they go when their memory is used again. A trap message must not contain data.
 
 ## 5. Files and setup
 
@@ -131,7 +132,10 @@ Not `ProgramData`: any user can make a folder there first (tried). Installing ta
 strict parser, and keeps going only if that worked. `bloodmoon-setup block` then needs an administrator and asks for one.
 
 - Setup replaces the task that starts the host by the service, and a task that starts the icon. Remove undoes both.
-- An update may run through the only way into that computer. It keeps the old files until the new service has answered, and goes back otherwise.
+- An update may run through the only way into that computer. It keeps the old files until the new service has answered and has made one picture as SYSTEM
+  (`host try`), and goes back otherwise. Before it changes anything it writes a note and makes a task that goes back, or ends the update, when setup itself
+  was interrupted: see RUNNING.md. The test in `win/setup/plan_tests.blood` stops an update before each of its steps, and the way back at each of its own.
+- While that note is there, Net ends without a goodbye, so a viewer comes back by itself.
 - **Tailscale must "Run unattended"**, or it has no address before sign-in. Setup reads the setting (`ForceDaemon`) and says so when it is off; it doesn't change it.
 
 ## 6. Threat model
@@ -166,7 +170,7 @@ A program that runs as an administrator already has the computer.
   Separating the processes doesn't prevent that. It prevents reading files, other sessions, passwords in LSASS, and staying after a restart; and
   `pkg/inner` has nothing that runs a program. In 0.2.0 a taken worker had the person's files.
 - **A stolen Mac or a stolen Tailscale account** of the same user can now try passwords at the lock screen from afar. Windows' own lockout after wrong
-  passwords applies. A computer without a password is open to it at once. SECURITY.md has to say this.
+  passwords applies, and it also means that they can lock the account for a while. A computer without a password is open to it at once. SECURITY.md has to say this.
 
 ### Our own mistakes
 - Screen holds the most power and parses Net's messages and the pointer's shape. It stays small, and `pkg/inner` gets the same random and damaged input tests as `pkg/wire`.

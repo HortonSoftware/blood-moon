@@ -49,12 +49,32 @@ Check 'and leaves nothing half done' (-not (Get-ChildItem $there -Include *.new,
 Remove-Item "$kept\off"; [IO.File]::WriteAllText("$kept\blocked.txt", '')
 $null = Run $new install --quiet --scratch $programs
 Check 'the next update keeps what was chosen since' (-not (Test-Path "$kept\off") -and -not (Get-Content -Raw "$kept\blocked.txt"))
-# A folder where a file should go: the new one can't take its place.
+# Somebody has the last of the old files open for longer than setup waits, so three of four were changed already.
+function Hold($seconds) { Start-Job { param($f, $n) $h = [IO.File]::Open($f, 'Open', 'Read', 'Read'); Start-Sleep $n; $h.Close() } -ArgumentList "$there\THIRD-PARTY-NOTICES.md", $seconds; Start-Sleep -Milliseconds 1500 }
+function Half-Done { @(Get-ChildItem $there -File -Include *.new, *.old, *.xml, update.txt, *undo* -Recurse).Count }
 Set-Content "$there\bloodmoon-host.exe" 'an older version'; $same = (Get-FileHash "$there\bloodmoon-host.exe").Hash
-$null = New-Item -ItemType Directory "$there\THIRD-PARTY-NOTICES.md.old\full"
+$job = Hold 16
 $null = Run $new install --quiet --scratch $programs
-Check 'an update that fails brings the older version back' ($LASTEXITCODE -eq 1 -and (Get-FileHash "$there\bloodmoon-host.exe").Hash -eq $same -and -not (Get-ChildItem $there -File -Include *.new, *.old -Recurse))
-Remove-Item -Recurse "$there\THIRD-PARTY-NOTICES.md.old"
+Check 'an update that fails brings the older version back' ($LASTEXITCODE -eq 1 -and (Get-FileHash "$there\bloodmoon-host.exe").Hash -eq $same -and (Half-Done) -eq 0)
+$null = $job | Wait-Job; Remove-Job $job
+# Killed in the middle: while it waits for that file, the old host is moved away and the new one isn't there yet.
+function Kill-Halfway {
+    $job = Hold 6
+    $p = Start-Process $new -ArgumentList "install --quiet --scratch `"$programs`"" -PassThru
+    $until = (Get-Date).AddSeconds(5)
+    while (-not (Test-Path "$there\LICENSE.txt.old") -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 50 }
+    $script:both = Run $new undo --scratch $programs; $script:busy = $LASTEXITCODE
+    $p | Stop-Process -Force; $p.WaitForExit(); $null = $job | Wait-Job; Remove-Job $job
+    -not (Test-Path "$there\bloodmoon-host.exe") -and (Test-Path "$there\bloodmoon-host.exe.old") -and (Test-Path "$there\update.txt")
+}
+Check 'a setup that is killed halfway leaves a note' (Kill-Halfway)
+Check 'while it was at work nobody else touched it' ($busy -eq 6)
+$null = Run "$there\bloodmoon-undo.exe" undo --scratch $programs
+Check 'its own copy then brings the older version back and goes' ($LASTEXITCODE -eq 0 -and (Get-FileHash "$there\bloodmoon-host.exe").Hash -eq $same -and (Half-Done) -eq 0)
+$null = Kill-Halfway
+$null = Run $new install --quiet --scratch $programs
+Check 'and so does the next setup, before it updates' ($LASTEXITCODE -eq 0 -and (Half-Done) -eq 0 -and (Get-Content -Raw "$there\setup.log") -match 'that was interrupted' -and (Get-FileHash "$there\bloodmoon-host.exe").Hash -eq (Get-FileHash "$PSScriptRoot\bloodmoon-host.exe").Hash)
+Set-Content "$there\bloodmoon-host.exe" 'an older version'
 # A list that can't be read must not turn into "nobody is blocked".
 Remove-Item "$kept\blocked.txt", "$kept\person"; [IO.File]::WriteAllBytes("$data\blocked.txt", [byte[]](255, 254, 0, 255))
 $null = Run $new install --quiet --scratch $programs
@@ -81,6 +101,8 @@ try {
     Check 'Windows takes the task' $true
 } catch { Check "Windows takes the task: $_" $false }
 
+# The copy that undid an update moved itself there too.
+Get-ChildItem $env:TEMP -Filter 'bloodmoon-removed-*' | Remove-Item -Force -ErrorAction SilentlyContinue
 $temp = @(Get-ChildItem $env:TEMP -Filter 'bloodmoon-removed-*').Count
 $said = Run "$there\bloodmoon-setup.exe" remove --quiet --scratch $programs; $code = $LASTEXITCODE; Show $said
 Check 'remove ends with 0' ($code -eq 0)

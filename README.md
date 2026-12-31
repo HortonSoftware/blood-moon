@@ -32,6 +32,9 @@ The PC shares its screen from then on, also at the lock screen, before anybody h
 You see that screen and type your password there as if you sat at the PC. For the time after a restart, Tailscale on the PC needs **Run
 unattended** in the menu of its icon. To remove Blood Moon: Windows' Settings, Apps, Blood Moon.
 
+The lock screen, the sign-in screen and Windows' questions are new in 0.3.0. They were tried from end to end in a virtual machine only, with stand-ins for
+Tailscale and for NVIDIA's encoder, not yet on a real PC.
+
 **Give your Windows account a password** before you install it: see [SECURITY.md](SECURITY.md).
 
 To block a device of yours, such as a lost laptop, run this in PowerShell on the PC. Windows asks for an administrator, and no restart is needed:

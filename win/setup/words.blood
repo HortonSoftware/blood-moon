@@ -32,14 +32,17 @@ priv fn removed(list: bool) -> Say {
     }
 }
 
-/// Whether the host does its work. When it is off, nobody can say more than that it answers.
-priv fn works(f: bloodmoon.win.door.Facts) -> bool { f.off || (f.screen && f.doing != .Starting && f.doing != .PortTaken) }
+/// Whether the host does its work: it made a picture, also when sharing is off, and otherwise it listens. `address` says that this computer had
+/// a Tailscale address before, so it has to have one again.
+priv fn works(f: bloodmoon.win.door.Facts, address: bool) -> bool {
+    f.picture && (f.off || (f.screen && match f.doing { .Ready | .Connected => true, .NoTailscale => !address, .Starting | .NoEncoder | .PortTaken | .Stopped => false }))
+}
 priv fn why_not(f: Option<bloodmoon.win.door.Facts>) -> str {
     match f {
         .None => "the new version doesn't answer"
-        .Some(now) => if now.doing == .PortTaken { "another program uses port ${bloodmoon.product.PORT}" } else if !now.screen { "the new version doesn't reach the screen" } else {
-            "the new version doesn't start to listen"
-        }
+        .Some(now) => if !now.picture { "the new version gets no picture of the screen" } else if now.doing == .PortTaken { "another program uses port ${bloodmoon.product.PORT}" } else if !now.screen { "the new version doesn't reach the screen" } else if now.doing == .NoTailscale {
+            "the new version doesn't find this computer's Tailscale address"
+        } else { "the new version doesn't start to listen" }
     }
 }
 
@@ -66,7 +69,11 @@ priv fn no_tailscale() -> Say {
 pub const TAILSCALE_PAGE: str = "https://tailscale.com/download/windows"
 
 @derive(Copy, Eq, Show)
-priv enum What { Install, Remove }
+priv enum What {
+    Install, Remove,
+    /// Ends or undoes an interrupted update. The task says it.
+    Undo,
+}
 
 @derive(Eq, Show)
 priv struct Told {
@@ -85,7 +92,7 @@ priv struct Told {
 priv fn told(args: Vec<str>, is_installed: bool) -> Option<Told> {
     let out = Told { what: if is_installed { .Remove } else { .Install }, quiet: false, person: .None, data: .None, scratch: .None }
     if args.is_empty() { return .Some(out) }
-    out.what = match args[0] { "install" => .Install, "remove" => .Remove, _ => return .None }
+    out.what = match args[0] { "install" => .Install, "remove" => .Remove, "undo" => .Undo, _ => return .None }
     let i: u64 = 1
     while i < args.len() {
         match args[i] {
@@ -110,9 +117,11 @@ priv fn is_account(s: str) -> bool { let parts = s.split("\\"); parts.len() == 2
 /// Letters and digits only, as every ID of Tailscale's. Nothing else goes on an administrator's command line.
 priv fn is_plain(s: str) -> bool { !s.is_empty() && s.len() <= 64 && std.bytes.of_str(s).all({ b => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }) }
 
-/// The reason in the log of a setup that failed, or a plain one.
+/// The reason in the log of a setup that failed, or a plain one. Only its last part counts: before it stands what was interrupted.
 priv fn reason(log: str) -> str {
-    for line in log.split("\n") { if line.trim().starts_with(FAILED) { return line.trim().replace(FAILED, "") } }
+    let parts = log.split(BEGINS)
+    for line in parts[parts.len() - 1].split("\n") { if line.trim().starts_with(FAILED) { return line.trim().replace(FAILED, "") } }
     "Windows didn't let it."
 }
 priv const FAILED: str = "FAILED: "
+priv const BEGINS: str = "== begins: "

@@ -174,7 +174,7 @@ priv fn stable_id(n: std.json.DocNode) -> Option<str> {
 }
 
 /// Letters and digits only, so an ID can go into logs and fixed-size messages as it is.
-priv fn is_id(id: [u8]) -> bool {
+pub fn is_id(id: [u8]) -> bool {
     if id.len() == 0 || id.len() > ID_LEN { return false }
     for b in id {
         let digit = b >= 48 && b <= 57

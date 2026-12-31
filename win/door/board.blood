@@ -46,7 +46,8 @@ pub fn Board.connect(b: Board, device: str) needs { std.Unsafe, bloodmoon.win.ca
 }
 
 pub fn Board.doing(b: Board) -> Doing needs { std.Unsafe } { if b.at == 0 { .Starting } else { doing_of(bloodmoon.win.capture.get64(b.at)) } }
-/// The ID of the device that is connected, as the other process wrote it: whoever uses it has to know it from somewhere else.
+/// The ID of the device that is connected, as the other process wrote it. It is letters and digits, but whoever relies on it has to know it
+/// from somewhere else.
 pub fn Board.connected(b: Board) -> Option<str> needs { std.Unsafe, bloodmoon.win.capture.Win } {
     let d = b.doing()
     if d != .Connected && d != .NoEncoder { return .None }
@@ -54,5 +55,5 @@ pub fn Board.connected(b: Board) -> Option<str> needs { std.Unsafe, bloodmoon.wi
     let id = Vec.filled<u8>(n, 0)
     let _ = bloodmoon.win.capture.Win.copy_out(mut id, b.at + ID_AT, n)
     let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(id)
-    if text is .Ok(s) { .Some(s) } else { .None }
+    if text is .Ok(s) && bloodmoon.who.is_id(std.bytes.of_str(s)) { .Some(s) } else { .None }
 }

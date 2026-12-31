@@ -30,10 +30,10 @@ test "what the host does comes back as the same, and anything else is only start
 
 test "how things are comes back as the same, and nothing else is taken" {
     for f in [
-        Facts { doing: .Connected, off: false, screen: true, device: .Some("nSomething1CNTRL") }, Facts { doing: .Starting, off: true, screen: false, device: .None },
-        Facts { doing: .NoEncoder, off: false, screen: true, device: .Some("x".repeat(64)) },
+        Facts { doing: .Connected, off: false, screen: true, picture: false, device: .Some("nSomething1CNTRL") }, Facts { doing: .Starting, off: true, screen: false, picture: true, device: .None },
+        Facts { doing: .NoEncoder, off: false, screen: true, picture: false, device: .Some("x".repeat(64)) },
     ] { assert read_facts(put_facts(f)) == .Some(f.clone()) }
-    let b = put_facts(Facts { doing: .Ready, off: false, screen: true, device: .None })
+    let b = put_facts(Facts { doing: .Ready, off: false, screen: true, picture: false, device: .None })
     assert read_facts(b[..STATE_LEN - 1]) is .None
     b[2] = 65
     assert read_facts(b) is .None

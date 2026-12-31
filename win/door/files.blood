@@ -10,6 +10,11 @@ pub fn kept_folder(programs: str) -> str { "${programs}\\kept" }
 pub fn person_file(kept: str) -> str { "${kept}\\person" }
 pub fn log_file(kept: str) -> str { "${kept}\\host.log" }
 
+/// While this file is there, an update is under way, or was interrupted. Setup writes and deletes it; the service only looks whether it is there.
+pub fn update_file(programs: str) -> str { "${programs}\\update.txt" }
+/// Setup's own copy that ends or undoes an interrupted update.
+pub fn undo_file() -> str { "${bloodmoon.product.SLUG}-undo.exe" }
+
 /// While this file is there, nothing is shared. So it stays off after a restart.
 priv fn off_file(kept: str) -> str { "${kept}\\off" }
 pub fn is_off(kept: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(off_file(kept)) ?? false }

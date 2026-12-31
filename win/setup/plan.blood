@@ -38,8 +38,10 @@ pub enum Step {
     /// Waits until it has stopped. Fine when there is none.
     StopService,
     RemoveService,
-    /// Waits until the service, and what it starts, answer.
-    WaitForHost,
+    /// Waits until the service, and what it starts, answer, and it has made a picture. With `address`, also until it has its Tailscale address.
+    WaitForHost { address: bool },
+    /// Writes down how far the update is, so that it survives a power cut.
+    WriteNote { path: str, text: str },
 }
 
 pub struct Places {
@@ -66,6 +68,33 @@ pub struct Before {
     pub service: bool,
     /// Our folder says whose computer it is.
     pub person: bool,
+    /// This computer has a Tailscale address.
+    pub address: bool,
+}
+
+/// What is written down while an update is under way. Whoever finds it later knows from it how to end or undo that update.
+@derive(Eq, Show)
+pub struct Note {
+    /// The new version works, and only the end is missing. Else everything has to go back.
+    pub works: bool,
+    pub before: Before,
+    pub person: str,
+    pub data: str,
+}
+priv fn yes(b: bool) -> str { if b { "yes" } else { "no" } }
+pub fn note_text(n: Note) -> str {
+    "${if n.works { "finish" } else { "undo" }}\n${yes(n.before.files)} ${yes(n.before.service)} ${yes(n.before.person)} ${yes(n.before.address)}\n${n.person}\n${n.data}\nend\n"
+}
+/// `.None` for one that isn't whole.
+pub fn read_note(text: str) -> Option<Note> {
+    let lines = text.split("\n")
+    if lines.len() != 6 || lines[4] != "end" || (lines[0] != "undo" && lines[0] != "finish") { return .None }
+    let known = lines[1].split(" ")
+    if known.len() != 4 || !known.all({ w => w == "yes" || w == "no" }) { return .None }
+    .Some(Note {
+        works: lines[0] == "finish", before: Before { files: known[0] == "yes", service: known[1] == "yes", person: known[2] == "yes", address: known[3] == "yes" },
+        person: lines[2].clone(), data: lines[3].clone(),
+    })
 }
 
 /// The name of the firewall rule. Up to 0.2.0 also of the task that started the host.
@@ -87,15 +116,29 @@ pub const TAILSCALE_RANGE: str = "100.64.0.0/10"
 
 priv fn programs() -> Vec<str> { [bloodmoon.win.door.host_file(), bloodmoon.win.door.setup_file(), LICENSE_FILE.clone(), NOTICES_FILE.clone()] }
 
-/// Up to the moment when the new version answers. In this order, so that a running host stands still only for a moment, nothing is stopped
+/// The task that looks, at each start of Windows and every minute, whether an update was interrupted.
+pub fn undo_task() -> str { "${bloodmoon.product.NAME} undo" }
+
+/// Up to the moment when the new version works. First comes what can undo it when this program or the computer is stopped at any later step. Then, in this order, so that a running host stands still only for a moment, nothing is stopped
 /// before all is there and the old list was read, and the port is never open for a program that isn't ours. When one of them fails,
 /// `go_back_steps` undoes them. Doing it again over an older or the same version is fine.
-pub fn install_steps(p: Places) -> Vec<Step> {
+pub fn install_steps(p: Places, b: Before) -> Vec<Step> {
     let host = "${p.to}\\${bloodmoon.win.door.host_file()}"
     let kept = bloodmoon.win.door.kept_folder(p.to)
     let steps: Vec<Step> = [
         .MakeFolder(p.to.clone())
         .MakeFolder(kept.clone())
+    ]
+    // Without a note nothing is under way, so these are left over. From the note on nothing deletes or replaces them before the new version works.
+    for f in programs() { steps.push(.Remove("${p.to}\\${f}${OLD}")) }
+    let undo = "${p.to}\\undo.xml"
+    let note = Note { works: false, before: b, person: p.person.clone(), data: p.data.clone() }
+    for s in [
+        Step.CopySelf { to: "${p.to}\\${bloodmoon.win.door.undo_file()}" }
+        .WriteTask { path: undo.clone(), text: undo_text(p) }
+        tasks(p, ["/create", "/tn", undo_task(), "/xml", undo.clone(), "/f"], false)
+        .Remove(undo)
+        .WriteNote { path: bloodmoon.win.door.update_file(p.to), text: note_text(note) }
         .Unpack { what: .Host, to: "${host}${NEW}" }
         .CopySelf { to: "${p.to}\\${bloodmoon.win.door.setup_file()}${NEW}" }
         .Unpack { what: .License, to: "${p.to}\\${LICENSE_FILE}${NEW}" }
@@ -106,15 +149,10 @@ pub fn install_steps(p: Places) -> Vec<Step> {
         tasks(p, ["/change", "/tn", bloodmoon.win.door.icon_task(), "/disable"], true)
         .StopHost
         .StopService
-    ]
+    ] { steps.push(s.clone()) }
     for f in programs() { steps.push(.MoveIfThere { from: "${p.to}\\${f}", to: "${p.to}\\${f}${OLD}" }) }
     for f in programs() { steps.push(.Move { from: "${p.to}\\${f}${NEW}", to: "${p.to}\\${f}" }) }
-    steps.push(remove_rule(p))
-    steps.push(.Run { program: "${p.system}\\netsh.exe", may_fail: false, args: [
-        "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${host}",
-        "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
-        "edge=no", "enable=yes",
-    ] })
+    for r in new_rule(p) { steps.push(r.clone()) }
     steps.push(.NotePerson { who: p.person.clone(), kept: kept.clone() })
     steps.push(.MakeService { program: host.clone() })
     steps.push(.StartService)
@@ -122,11 +160,22 @@ pub fn install_steps(p: Places) -> Vec<Step> {
     steps.push(.WriteTask { path: task.clone(), text: task_text(p) })
     steps.push(tasks(p, ["/create", "/tn", bloodmoon.win.door.icon_task(), "/xml", task.clone(), "/f"], false))
     steps.push(.Remove(task.clone()))
-    steps.push(.WaitForHost)
+    steps.push(.WaitForHost { address: b.address })
+    note.works = true
+    steps.push(.WriteNote { path: bloodmoon.win.door.update_file(p.to), text: note_text(note) })
     steps
 }
 
-/// After that. The new version works, so none of these brings the old one back.
+/// The very last of an update, also of one that went back. When it is stopped here, the task finds no note and only does the same again.
+pub fn clean_steps(p: Places) -> Vec<Step> {
+    let steps: Vec<Step> = [.Remove(bloodmoon.win.door.update_file(p.to))]
+    for f in programs() { steps.push(.Remove("${p.to}\\${f}${NEW}")) }
+    for f in ["undo.xml", "task.xml", bloodmoon.win.door.undo_file()] { steps.push(.Remove("${p.to}\\${f}")) }
+    steps.push(tasks(p, ["/delete", "/tn", undo_task(), "/f"], true))
+    steps
+}
+
+/// After that. The new version works, so none of these brings the old one back. Doing them again is fine.
 pub fn finish_steps(p: Places) -> Vec<Step> {
     let host = "${p.to}\\${bloodmoon.win.door.host_file()}"
     let setup = "${p.to}\\${bloodmoon.win.door.setup_file()}"
@@ -140,22 +189,22 @@ pub fn finish_steps(p: Places) -> Vec<Step> {
     for name in ["NoModify", "NoRepair"] { steps.push(note(p, name, "REG_DWORD", "1")) }
     steps.push(.Shortcut { path: shortcut(p), target: host.clone(), args: "open" })
     for f in programs() { steps.push(.Remove("${p.to}\\${f}${OLD}")) }
+    for s in clean_steps(p) { steps.push(s.clone()) }
     // Fails when the person isn't signed in now. Then it starts as soon as they are.
     steps.push(tasks(p, ["/run", "/tn", bloodmoon.win.door.icon_task()], true))
     steps
 }
 
-/// After an installation that failed: the version from before goes on, or nothing is left when there was none.
+/// After an installation that failed or was interrupted, at whichever step: the version from before goes on, or nothing is left when there was
+/// none. `clean_steps` come after it, once all of these went well.
 pub fn go_back_steps(p: Places, b: Before) -> Vec<Step> {
     if !b.files { return remove_steps(p) }
     let kept = bloodmoon.win.door.kept_folder(p.to)
     let steps: Vec<Step> = [.StopHost, .StopService]
-    for f in programs() {
-        steps.push(.MoveIfThere { from: "${p.to}\\${f}${OLD}", to: "${p.to}\\${f}" })
-        steps.push(.Remove("${p.to}\\${f}${NEW}"))
-    }
-    steps.push(.Remove("${p.to}\\task.xml"))
+    for f in programs() { steps.push(.MoveIfThere { from: "${p.to}\\${f}${OLD}", to: "${p.to}\\${f}" }) }
     let task = if b.service { bloodmoon.win.door.icon_task() } else { rule_name() }
+    // It may have been stopped between taking the rule away and making it. All versions have the same one.
+    for r in new_rule(p) { steps.push(r.clone()) }
     if b.service {
         steps.push(.MakeService { program: "${p.to}\\${bloodmoon.win.door.host_file()}" })
         steps.push(.StartService)
@@ -168,6 +217,16 @@ pub fn go_back_steps(p: Places, b: Before) -> Vec<Step> {
     steps.push(tasks(p, ["/change", "/tn", task.clone(), "/enable"], true))
     steps.push(tasks(p, ["/run", "/tn", task], true))
     steps
+}
+
+/// What ends an interrupted update, or undoes it when the new version hadn't shown yet that it works. `text` is the note. The second part comes
+/// after the first went well.
+pub fn rest_steps(p: Places, text: str) -> (Vec<Step>, Vec<Step>) {
+    // It is written whole before anything is changed. So with a broken one, or none, nothing was.
+    let .Some(n) = read_note(text) else { return ([], clean_steps(p)) }
+    // The person that it was begun for.
+    let theirs = Places { to: p.to.clone(), system: p.system.clone(), person: n.person.clone(), data: n.data.clone(), menu: p.menu.clone(), kilobytes: p.kilobytes }
+    if n.works { (finish_steps(theirs), []) } else { (go_back_steps(theirs, n.before), clean_steps(theirs)) }
 }
 
 /// All goes, except the list when a device is on it: installing again must not let a lost phone in.
@@ -184,7 +243,8 @@ pub fn remove_steps(p: Places) -> Vec<Step> {
         .Run { program: "${p.system}\\reg.exe", args: ["delete", list_entry(), "/f"], may_fail: true }
     ]
     for f in programs() { for end in [NEW, OLD, ""] { steps.push(.Remove("${p.to}\\${f}${end}")) } }
-    for f in ["task.xml", LOG_FILE.clone()] { steps.push(.Remove("${p.to}\\${f}")) }
+    for s in clean_steps(p) { steps.push(s.clone()) }
+    steps.push(.Remove("${p.to}\\${LOG_FILE}"))
     for f in ["person", "off", "host.log", "host.log.old"] { steps.push(.Remove("${kept}\\${f}")) }
     steps.push(.RemoveEmptyList(bloodmoon.win.door.blocks_file(kept)))
     steps.push(.RemoveFolder { path: kept, may_stay: true })
@@ -208,6 +268,16 @@ priv fn note(p: Places, name: str, kind: str, value: str) -> Step {
 }
 priv fn remove_rule(p: Places) -> Step {
     .Run { program: "${p.system}\\netsh.exe", args: ["advfirewall", "firewall", "delete", "rule", "name=${rule_name()}"], may_fail: true }
+}
+
+/// Only this program, and at both ends only Tailscale.
+priv fn new_rule(p: Places) -> Vec<Step> {
+    let add: Vec<str> = [
+        "advfirewall", "firewall", "add", "rule", "name=${rule_name()}", "dir=in", "action=allow", "program=${p.to}\\${bloodmoon.win.door.host_file()}",
+        "protocol=UDP", "localport=${bloodmoon.product.PORT}", "localip=${TAILSCALE_RANGE}", "remoteip=${TAILSCALE_RANGE}", "profile=any",
+        "edge=no", "enable=yes",
+    ]
+    [remove_rule(p), .Run { program: "${p.system}\\netsh.exe", args: add, may_fail: false }]
 }
 
 priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
@@ -240,6 +310,29 @@ pub fn task_text(p: Places) -> str {
 "#.replace("@WHO@", who).replace("@PROGRAM@", program).replace("@FOLDER@", folder)
 }
 
+/// The task that ends or undoes an interrupted update, as SYSTEM, also before anybody signs in. Setup's own copy looks and does nothing while a
+/// setup is at work. On a battery too, unlike what Windows takes for granted.
+pub fn undo_text(p: Places) -> str {
+    r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <BootTrigger><Enabled>true</Enabled></BootTrigger>
+    <TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Windows"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Windows"><Exec><Command>@PROGRAM@</Command><Arguments>undo</Arguments></Exec></Actions>
+</Task>
+"#.replace("@PROGRAM@", escaped("${p.to}\\${bloodmoon.win.door.undo_file()}"))
+}
+
 /// The step as a line to read.
 pub fn describe(s: Step) -> str {
     match s {
@@ -261,6 +354,7 @@ pub fn describe(s: Step) -> str {
         .StartService => "start the service"
         .StopService => "stop the service"
         .RemoveService => "stop and remove the service"
-        .WaitForHost => "wait until the host answers"
+        .WaitForHost { address } => "wait until the host answers and has made a picture${if address { ", and has its Tailscale address" } else { "" }}"
+        .WriteNote { path, text } => "note in ${path}: ${if text.starts_with("undo") { "until this is done, all goes back" } else { "the new version works" }}"
     }
 }
