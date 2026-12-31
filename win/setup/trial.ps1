@@ -32,15 +32,17 @@ $said = Run $new install --quiet --scratch $programs; $code = $LASTEXITCODE; Sho
 $there = "$programs\Blood Moon"; $link = "$programs\Menu\Blood Moon.lnk"
 Check 'install ends with 0' ($code -eq 0)
 $names = (Get-ChildItem $there -Recurse -File | Sort-Object Name | ForEach-Object Name) -join ' '
-Check 'the files are there and no others' ($names -eq 'blocked.txt bloodmoon-host.exe bloodmoon-setup.exe LICENSE.txt off person setup.log THIRD-PARTY-NOTICES.md')
+"      $names"
+Check 'the files are there and no others' ($names -eq 'blocked.txt bloodmoon.exe bloodmoon-host.exe bloodmoon-setup.exe LICENSE.txt off openmono-brand-700.ttf openmono-kinky-400.ttf person setup.log THIRD-PARTY-NOTICES.md')
+Check 'the window and its fonts are those that were built' (-not ('bloodmoon.exe', 'openmono-brand-700.ttf', 'openmono-kinky-400.ttf' | Where-Object { (Get-FileHash "$there\$_").Hash -ne (Get-FileHash "$PSScriptRoot\$_").Hash }))
 Check 'the host is the one that was built' ((Get-FileHash "$there\bloodmoon-host.exe").Hash -eq (Get-FileHash "$PSScriptRoot\bloodmoon-host.exe").Hash)
 $kept = "$there\kept"; $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 Check 'it knows whose computer it is' ((Get-Content -Raw "$kept\person").Trim() -eq $me)
 Check 'what 0.2.0 had blocked stays blocked' ((Get-Content -Raw "$kept\blocked.txt").Trim() -eq 'nTrialDeviceCNTRL')
 $notices = Get-Content -Raw "$there\THIRD-PARTY-NOTICES.md"
-Check 'the notices are whole, ours and the compiler''s' ($notices.Contains((Get-Content -Raw "$PSScriptRoot\..\THIRD-PARTY-NOTICES.md").Trim()) -and $notices -match 'UNICODE LICENSE')
+Check 'the notices are whole, ours and the compiler''s' ($notices.Contains((Get-Content -Raw "$PSScriptRoot\..\THIRD-PARTY-NOTICES.md").Trim()) -and $notices -match 'UNICODE LICENSE' -and $notices -match 'Open Mono' -and ([regex]::Matches($notices, 'SIL OPEN FONT LICENSE Version 1.1')).Count -ge 2)
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-Check 'the Start menu line opens the host' ($s.TargetPath -eq "$there\bloodmoon-host.exe" -and $s.Arguments -eq 'open')
+Check 'the Start menu line opens the window' ($s.TargetPath -eq "$there\bloodmoon.exe" -and $s.Arguments -eq '')
 Set-Content "$there\bloodmoon-host.exe" 'an older version'
 $null = Run $new install --quiet --scratch $programs
 Check 'installing over an older one replaces it' ($LASTEXITCODE -eq 0 -and (Get-FileHash "$there\bloodmoon-host.exe").Hash -eq (Get-FileHash "$PSScriptRoot\bloodmoon-host.exe").Hash)
@@ -92,6 +94,13 @@ $null = Run "$there\bloodmoon-setup.exe" install --quiet --scratch $programs
 Check 'the installed copy does not install itself' ($LASTEXITCODE -eq 1)
 $null = Run $new install --quiet --for 'two words' --scratch $programs
 Check 'a person that is none is refused' ($LASTEXITCODE -eq 2)
+
+# For viewing only, on top of nothing, and over itself.
+$views = "$own\views"; $null = New-Item -ItemType Directory $views
+$said = Run $new install --quiet --view-only --scratch $views; $code = $LASTEXITCODE
+Check 'for viewing only it makes no service, port or icon' ($code -eq 0 -and -not ("$said" -match 'make the service|add rule|/create /tn Blood Moon icon') -and (Test-Path "$views\Blood Moon\bloodmoon.exe") -and -not (Test-Path "$views\Blood Moon\kept\person"))
+$null = Run $new install --quiet --view-only --scratch $views; $null = Run "$views\Blood Moon\bloodmoon-setup.exe" remove --quiet --scratch $views
+Check 'and goes again without a trace' ($LASTEXITCODE -eq 0 -and -not (Get-ChildItem $views -Recurse -File))
 
 $xml = Run $new task | Out-String
 try {

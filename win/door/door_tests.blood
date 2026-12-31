@@ -32,6 +32,7 @@ test "how things are comes back as the same, and nothing else is taken" {
     for f in [
         Facts { doing: .Connected, off: false, screen: true, picture: false, device: .Some("nSomething1CNTRL") }, Facts { doing: .Starting, off: true, screen: false, picture: true, device: .None },
         Facts { doing: .NoEncoder, off: false, screen: true, picture: false, device: .Some("x".repeat(64)) },
+        Facts { doing: .Ready, off: false, screen: false, picture: false, device: .None, quit: true },
     ] { assert read_facts(put_facts(f)) == .Some(f.clone()) }
     let b = put_facts(Facts { doing: .Ready, off: false, screen: true, picture: false, device: .None })
     assert read_facts(b[..STATE_LEN - 1]) is .None
@@ -52,7 +53,7 @@ priv extern service Rules {
 @target(os: "windows")
 test "an administrator with another account may stop the host, and strangers may not" {
     provide { std.Unsafe, Names, bloodmoon.win.capture.Win, Rules } {
-        let (event, _) = named_event("test")
+        let (event, _) = named_event("test", WHO_MAY_STOP)
         assert event != 0
         defer close(event)
         let (rules, at): (u64, u64) = (0, 0)

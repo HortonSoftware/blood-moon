@@ -8,21 +8,26 @@ pub struct Say { pub head: str, pub text: str, pub buttons: Vec<str>, pub bad: b
 /// This has to be said before anything happens: whoever installs it gives their other devices this computer.
 pub const WARNING: str = "Your own devices in Tailscale will be able to see this screen and fully control this computer, also before you sign in to Windows."
 
-priv fn ask_install(is_there: bool) -> Say {
+priv const ONLY_VIEWS: str = "This PC has no NVIDIA graphics card that can encode video, so it can't share its screen. You can still see and control your other computers from it."
+
+priv fn ask_install(is_there: bool, views: bool) -> Say {
     Say {
         head: if is_there { "Update ${bloodmoon.product.NAME} to version ${bloodmoon.product.VERSION}?" } else { "Install ${bloodmoon.product.NAME}?" },
-        text: WARNING.clone(), buttons: [if is_there { "Update" } else { "Install" }, "Cancel"], bad: false,
+        text: if views { ONLY_VIEWS.clone() } else { WARNING.clone() }, buttons: [if is_there { "Update" } else if views { "Install for viewing" } else { "Install" }, "Cancel"], bad: false,
     }
 }
 priv fn ask_remove() -> Say {
-    Say { head: "Remove ${bloodmoon.product.NAME}?", text: "Your other devices will no longer be able to open this computer.", buttons: ["Remove", "Cancel"], bad: false }
+    Say { head: "Remove ${bloodmoon.product.NAME}?", text: "You can no longer open your other computers from here, and they can't open this one.", buttons: ["Remove", "Cancel"], bad: false }
 }
 
-/// How it ended. `address` says whether Tailscale has one for this computer, and `unattended` whether it runs before anybody signs in.
-priv fn installed(address: bool, unattended: bool) -> Say {
-    let text = if address { "Your other devices can open this computer now." } else { "Sign in to Tailscale, and your other devices can open this computer." }
-    if !unattended { text.push("\n\nTo open it before you sign in to Windows, turn on \"Run unattended\" in Tailscale's menu next to the clock, under Preferences.") }
-    Say { head: "${bloodmoon.product.NAME} is installed", text, buttons: ["Close"], bad: false }
+/// How it ended. `address` says whether Tailscale has one for this computer, and `unattended` whether it runs before anybody signs in. `opens`: the
+/// first button opens the window.
+priv fn installed(address: bool, unattended: bool, views: bool, opens: bool) -> Say {
+    let text = if views {
+        if address { "You can open your other computers from here now." } else { "Sign in to Tailscale, and you can open your other computers from here." }
+    } else if address { "Your other devices can open this computer now." } else { "Sign in to Tailscale, and your other devices can open this computer." }
+    if !unattended && !views { text.push("\n\nTo open it before you sign in to Windows, turn on \"Run unattended\" in Tailscale's menu next to the clock, under Preferences.") }
+    Say { head: "${bloodmoon.product.NAME} is installed", text, buttons: if opens { ["Open ${bloodmoon.product.NAME}", "Close"] } else { ["Close"] }, bad: false }
 }
 /// `list` says whether devices are still blocked.
 priv fn removed(list: bool) -> Say {
@@ -48,10 +53,12 @@ priv fn why_not(f: Option<bloodmoon.win.door.Facts>) -> str {
 
 priv fn failed(what: str, why: str) -> Say { Say { head: "${bloodmoon.product.NAME} could not be ${what}", text: why.clone(), buttons: ["Close"], bad: true } }
 
+/// The driver is older than the interface that we use.
+priv fn is_old_driver(f: bloodmoon.win.capture.Fault) -> bool { f.step == .NvencVersion || (f.step == .NvencSession && f.code == 15) }
+
 /// Why there would be nothing to see from this computer.
 priv fn no_encoder(f: bloodmoon.win.capture.Fault) -> Say {
-    // The driver is older than the interface that we use.
-    let old = f.step == .NvencVersion || (f.step == .NvencSession && f.code == 15)
+    let old = is_old_driver(f)
     Say {
         head: if old { "The NVIDIA driver is too old" } else { "No NVIDIA video encoder found" },
         text: if old { "Update the driver, then open this setup again." } else {
@@ -80,6 +87,8 @@ priv struct Told {
     what: What,
     /// No window and no question, for scripts and for the part of setup that runs as an administrator.
     quiet: bool,
+    /// Only the window, on a computer that can't share its screen.
+    views: bool = false,
     /// Whose screen it is, when an administrator with another name says yes.
     person: Option<str>,
     /// That person's own folder of ours. It comes with `person`, because an administrator's program sees another one.
@@ -97,6 +106,7 @@ priv fn told(args: Vec<str>, is_installed: bool) -> Option<Told> {
     while i < args.len() {
         match args[i] {
             "--quiet" => out.quiet = true
+            "--view-only" => out.views = true
             "--for" => { i += 1; if i >= args.len() { return .None }; out.person = .Some(args[i].clone()) }
             "--data" => { i += 1; if i >= args.len() { return .None }; out.data = .Some(args[i].clone()) }
             "--scratch" => { i += 1; if i >= args.len() { return .None }; out.scratch = .Some(args[i].clone()) }

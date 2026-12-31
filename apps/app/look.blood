@@ -247,15 +247,36 @@ priv fn answer(s: State, mut v: ui.View<Msg>) {
     v.text("answer", s.answer_text(), look)
 }
 
-/// The way to the settings where there is no strip, and to a newer version when there is one.
+/// The way to the settings where there is no strip, and to a newer version when there is one. At the left the switch for this computer's own screen, where
+/// there is one.
 priv fn corner(s: State, mut v: ui.View<Msg>) {
-    v.row("corner", ui.Box { justify: .End, align: .Center, gap: APART, pad: ui.Insets { left: 0.0, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+    v.row("corner", ui.Box { justify: .End, align: .Center, gap: APART, pad: ui.Insets { left: if s.sharing is .Some(_) { EDGE } else { 0.0 }, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+        if s.sharing is .Some(now) { sharing(now, mut v) }
         // The button says it already.
         if s.answer is .UpToDate | .NoAnswer { answer(s, mut v) }
         if s.newest is .Some(_) { button(mut v, "update", update_word(s), wide_of(update_word(s)), KEY, 14.0, false, .Update) }
         button(mut v, "settings", "Settings", wide_of("Settings"), KEY, 14.0, s.settings, .Settings)
     }
 }
+
+/// Off needs no words, and what is wrong stands beside it.
+priv fn sharing(now: Sharing, mut v: ui.View<Msg>) {
+    let plate = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), hover_bg: if now.can { .Some(color(LIFTED)) } else { .None }, pressed_bg: if now.can { .Some(color(PRESSED)) } else { .None } })
+    let look = v.style(words(14.0, PLAIN, if !now.can { FAINT } else if now.on { INK } else { QUIET }))
+    v.row("share", ui.Box { w: .Fixed { pt: SWITCH_WIDE + 8.0 + wide_of(SHARE_WORDS) - 10.0 }, h: .Fixed { pt: KEY }, gap: 8.0, align: .Center, style: plate }) { mut v =>
+        if now.can { v.on_click(.Share { on: !now.on }) }
+        let track = v.style(ui.Style { bg: .Some(color(if now.on { RED } else { PLATE })), border_w: 1.0, border: .Some(color(if now.on { RED } else { RIM })), pad: ui.Insets.all(3.0) })
+        let knob = v.style(ui.Style { bg: .Some(color(if now.on { 0 } else if now.can { QUIET } else { RIM })) })
+        v.row("switch", ui.Box { w: .Fixed { pt: SWITCH_WIDE }, h: .Fixed { pt: 16.0 }, justify: if now.on { .End } else { .Start }, style: track }) { mut v =>
+            v.row("knob", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: knob }) { _ => () }
+        }
+        v.text("words", SHARE_WORDS, look)
+    }
+    let quiet = v.style(words(13.0, PLAIN, FAINT))
+    v.text_box("how", if now.on || !now.can { now.line } else { "" }, .Fill, .Fixed { pt: 20.0 }, quiet)
+}
+priv const SHARE_WORDS: str = "Share this PC"
+priv const SWITCH_WIDE: f32 = 30.0
 
 /// How wide the panel is that says how a computer comes into the list, and how high each removed one is in it.
 priv const PANEL_WIDE: f32 = 480.0
@@ -341,6 +362,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
             let more = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), bg: .Some(ui.Color.clear()), hover_color: .Some(color(INK)), pressed_color: .Some(color(HOT)), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), ..words(14.0, PLAIN, QUIET) })
             v.button_styled("more", if s.more { "- Advanced" } else { "+ Advanced" }, more, .More)
             if s.more { numbers(s, mut v) }
+            if !s.lights { v.button_styled("check", "Check for updates", more, .Check) }
         }
     }
 }

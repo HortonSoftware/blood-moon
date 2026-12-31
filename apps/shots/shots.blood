@@ -26,7 +26,7 @@ priv fn state(name: str) -> bloodmoon.app.State {
         _ => ()
     }
     let kept = bloodmoon.choice.Custom { megabits: 30, rate: 30, lines: 1440, codec: .Hevc444 }
-    if name.contains("settings") { s.settings = true }
+    if name.contains("settings") || name == "list-windows-check-click" { s.settings = true }
     if name.contains("advanced") { s.more = true; s.choice = bloodmoon.choice.Choice { advanced: true, custom: kept } }
     if name.starts_with("list-long") {
         let more = ["Attic", "Garage", "Kitchen", "Library", "Observatory", "Reading corner with a very long name of it", "Summer house"]
@@ -42,6 +42,15 @@ priv fn state(name: str) -> bloodmoon.app.State {
         _ => ()
     }
     if name == "list-add-copied" { s.copied = true }
+    if name.starts_with("list-windows") {
+        s.lights = false
+        s.sharing = .Some(match name {
+            "list-windows-share-off" | "list-windows-share-click" => bloodmoon.app.Sharing { on: false, line: "Sharing is off" }
+            "list-windows-stopped" => bloodmoon.app.Sharing { on: false, line: "Not running. Open its setup again.", can: false }
+            "list-windows-connected-update" => bloodmoon.app.Sharing { on: true, line: "Reading corner laptop is connected" }
+            _ => bloodmoon.app.Sharing { on: true, line: "Nobody is connected" }
+        })
+    }
     if s.removed.len() > 0 { let all = s.all.clone(); let _ = bloodmoon.app.hear(mut s, .Found(all)) }
     if name.contains("update") { s.newest = bloodmoon.update.version("10.20.30") }
     if name == "list-update" { s.newest = bloodmoon.update.version("0.4.0") }
@@ -81,7 +90,8 @@ priv fn state(name: str) -> bloodmoon.app.State {
     s
 }
 
-priv const NAMES: [str; 52] = [
+priv const NAMES: [str; 59] = [
+    "list-windows", "list-windows-share-off", "list-windows-share-click", "list-windows-stopped", "list-windows-connected-update", "list-windows-settings", "list-windows-check-click",
     "list-menu-right-click", "list-menu-dots-click", "list-menu-remove-click", "list-silent-click", "list-add-row-click", "list-add", "list-add-copied", "list-add-removed", "list-add-back-click",
     "list-add-many", "list-removed-all", "list-update", "list-update-long-click", "list-up-to-date", "list-no-answer", "connected-update",
     "list", "list-one", "list-long", "list-long-end", "list-empty", "list-off", "list-signed-out", "list-missing", "list-none-sharing", "list-pointer", "list-row-click",
@@ -108,6 +118,8 @@ priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<
         "list-update-long-click" => .Some((wide - b.far + 20.0, (b.top + b.foot) / 2.0))
         "list-settings-low-click" => .Some((wide - 330.0, 95.0))
         "list-settings-beside-click" => .Some((wide / 4.0, high / 2.0))
+        "list-windows-share-click" => .Some((60.0, 20.0))
+        "list-windows-check-click" => .Some((wide - 330.0, 169.0))
         "list-long-end" => .Some((wide / 2.0, p.below_top + p.below_high / 2.0))
         _ => .None
     }
@@ -122,6 +134,9 @@ priv fn is_done(name: str, s: bloodmoon.app.State) -> bool {
         "list-silent-click" | "list-add-row-click" => s.adding && s.stage == .List
         "list-add-back-click" => s.adding && s.removed.len() == 1 && s.computers.len() == 3
         "list-corner-click" => s.settings && s.stage == .List
+        // Both only ask for something, so what they asked for is kept in fields that nothing else in a picture uses.
+        "list-windows-share-click" => s.beats == 1001
+        "list-windows-check-click" => s.beats == 1002
         "list-settings-low-click" => s.settings && s.choice.preset == .Low
         "list-settings-beside-click" => !s.settings && s.stage == .List
         _ => true
@@ -179,13 +194,15 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
 priv fn shot(name: str, path: str, fonts: str, wide: f32, high: f32) -> bool needs { ui.WindowHost, std.sys.Fs } {
     let s = state(name)
     let r = ui.app.Runner.open_headless<ui.app.Main, bloodmoon.app.Msg>()
-    // Windows can't draw with a packed font, so `win/apptrial fonts` unpacks them there.
+    // Windows can't draw with a packed font, so `win/pack fonts` unpacks them there.
     let kind = if std.sys.Fs.exists("$fonts/openmono-kinky-400.ttf") ?? false { "ttf" } else { "woff2" }
     r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.${kind}")
     r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.${kind}")
     let turns: u64 = 0
     let place = s.place(wide, high)
-    while turns < 10 && r.next(mut s, { _, mut sh => shell(mut sh, wide, high) }, { _, s, mut v => bloodmoon.app.draw(s, mut v) }, { mut s, move m, _ => { let _ = bloodmoon.app.step(mut s, m) } }) {
+    while turns < 10 && r.next(mut s, { _, mut sh => shell(mut sh, wide, high) }, { _, s, mut v => bloodmoon.app.draw(s, mut v) }, { mut s, move m, _ =>
+        match bloodmoon.app.step(mut s, m) { .Some(.Share { on: true }) => s.beats = 1001, .Some(.Check) => s.beats = 1002, _ => () }
+    }) {
         turns += 1
         // A click may lead to a page with another Moon.
         let now = s.place(wide, high)

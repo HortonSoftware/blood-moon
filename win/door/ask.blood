@@ -22,15 +22,18 @@ priv const STATE_LEN: u64 = 67
 priv const FLAG_OFF: u8 = 1
 priv const FLAG_SCREEN: u8 = 2
 priv const FLAG_PICTURE: u8 = 4
+priv const FLAG_QUIT: u8 = 8
 
-/// How things are. `picture`: during an update, that the new version has made a picture of the screen.
+/// How things are. `picture`: during an update, that the new version has made a picture of the screen. `quit`: the icon was quit, so nothing is shared
+/// until somebody signs in or `Open`.
 @derive(Eq, Show)
-pub struct Facts { pub doing: Doing, pub off: bool, pub screen: bool, pub picture: bool, pub device: Option<str> }
+pub struct Facts { pub doing: Doing, pub off: bool, pub screen: bool, pub picture: bool, pub device: Option<str>, pub quit: bool = false }
+pub fn Facts.shares(f: Facts) -> bool { !f.off && !f.quit }
 
 pub fn put_facts(f: Facts) -> Vec<u8> {
     let out = Vec.filled<u8>(STATE_LEN, 0)
     out[0] = word_of(f.doing).to_u8()
-    out[1] = (if f.off { FLAG_OFF } else { 0u8 }) | (if f.screen { FLAG_SCREEN } else { 0u8 }) | (if f.picture { FLAG_PICTURE } else { 0u8 })
+    out[1] = (if f.off { FLAG_OFF } else { 0u8 }) | (if f.screen { FLAG_SCREEN } else { 0u8 }) | (if f.picture { FLAG_PICTURE } else { 0u8 }) | (if f.quit { FLAG_QUIT } else { 0u8 })
     if f.device is .Some(d) && d.len() <= 64 {
         let b = std.bytes.of_str(d)
         out[2] = b.len().to_u8()
@@ -45,7 +48,7 @@ pub fn read_facts(b: [u8]) -> Option<Facts> {
     let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(b[3..3 + n])
     let .Ok(id) = move text else { return .None }
     .Some(Facts {
-        doing: doing_of(b[0].to_u64()), off: b[1] & FLAG_OFF != 0, screen: b[1] & FLAG_SCREEN != 0, picture: b[1] & FLAG_PICTURE != 0,
+        doing: doing_of(b[0].to_u64()), off: b[1] & FLAG_OFF != 0, screen: b[1] & FLAG_SCREEN != 0, picture: b[1] & FLAG_PICTURE != 0, quit: b[1] & FLAG_QUIT != 0,
         device: if n == 0 { .None } else { .Some(id) }
     })
 }
@@ -54,8 +57,14 @@ pub fn read_ask(b: [u8]) -> Option<Ask> { if b.len() != 1 || b[0].to_u64() >= AS
 
 /// Asks the service, or tells it something. `.None` when it isn't there, doesn't answer, or this person may not ask.
 pub fn ask_host(what: Ask) -> Option<Facts> needs { bloodmoon.who.Win } {
+    let said: Result<Facts, bloodmoon.who.NoAnswer> = try tell_host(what)
+    if said is .Ok(f) { .Some(f) } else { .None }
+}
+/// The same, and why there is no answer: `.Missing` when the service doesn't run, `.Denied` when this is another person's computer.
+pub fn tell_host(what: Ask) -> Facts needs { bloodmoon.who.Win } fails { bloodmoon.who.NoAnswer } {
     let asked = [(ASKS.find_index({ a => a == what }) ?? 0).to_u8()]
     // To read, and to write but not to make a pipe like it.
-    let reply: Result<Vec<u8>, bloodmoon.who.NoAnswer> = try bloodmoon.who.exchange(ICON_PIPE, 0x8000_0002, asked, STATE_LEN)
-    if reply is .Ok(b) { read_facts(b) } else { .None }
+    let reply = bloodmoon.who.exchange(ICON_PIPE, 0x8000_0002, asked, STATE_LEN)?
+    let .Some(f) = read_facts(reply) else { fail .Broken { code: 0 } }
+    f
 }

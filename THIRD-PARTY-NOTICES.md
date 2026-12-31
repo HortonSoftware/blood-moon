@@ -14,8 +14,9 @@ the Visual C++ Build Tools), which its licence allows in programs built with the
 ## Typefaces
 
 Open Mono and Anton, both under the SIL Open Font License 1.1. The files and the full licences are in `website/site/files/fonts`
-(`OpenMono-OFL.txt`, `anton-OFL.txt`), and `scripts/build-app.sh` puts the licences and the notices of Blood into the app. Open
-Mono's fonts are in the app. The name's letters are drawn after Anton.
+(`OpenMono-OFL.txt`, `anton-OFL.txt`). `scripts/build-app.sh` puts the licences and the notices of Blood into the Mac's app, and
+`scripts/build-setup.cmd` puts them into this file as Windows gets it. Open Mono's fonts are in both apps, on Windows unpacked from
+WOFF2 and otherwise unchanged. The name's letters are drawn after Anton.
 
 ## NVIDIA Video Codec SDK header, `nvEncodeAPI.h`
 

@@ -109,7 +109,12 @@ pub enum Note {
 
 /// Whether this computer shares its own screen, and one line on how that goes, in the words that its icon has too.
 @derive(Eq, Show)
-pub struct Sharing { pub on: bool, pub line: str }
+pub struct Sharing {
+    pub on: bool,
+    pub line: str,
+    /// False while nothing here could change it, because the host doesn't run.
+    pub can: bool = true,
+}
 
 /// The answer to the person's question for a newer version.
 @derive(Copy, Eq, Show)
@@ -203,7 +208,8 @@ pub struct State {
     pub art: Art = Art {},
     /// `.None` where this program can't share a screen, as on the Mac.
     pub sharing: Option<Sharing> = .None,
-    /// The system puts its three buttons into the strip, at its left. Elsewhere the window has a title bar of its own above all of this.
+    /// The system puts its three buttons into the strip, at its left, and has a menu with "Check for updates". Elsewhere the window has a title bar of
+    /// its own above all of this, and no menu, so the settings have that line.
     pub lights: bool = true,
 }
 
@@ -263,7 +269,7 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         .Check => .Some(.Check)
         .Update => .Some(.Visit(.Download))
         // The switch moves when the host has done it.
-        .Share { on } => if s.sharing is .Some(now) && now.on != on { .Some(.Share { on }) } else { .None }
+        .Share { on } => if s.sharing is .Some(now) && now.can && now.on != on { .Some(.Share { on }) } else { .None }
         .Hush { of } => { if of == s.answers { s.answer = .Nothing }; .None }
         .More => { s.more = !s.more; .None }
         .Pick(p) => choose(mut s, bloodmoon.choice.Choice { advanced: false, preset: p, ..s.choice })

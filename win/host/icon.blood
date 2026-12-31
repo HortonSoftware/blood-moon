@@ -71,7 +71,7 @@ priv fn answer_icon(at: u64, pipe: u64) needs { Os, bloodmoon.win.capture.Win, s
     if what != .State { settle_off(at) }
     let board = bloodmoon.win.door.Board { at: central(at).board }
     let off = word(at, OFF_AT) != 0
-    let facts = bloodmoon.win.door.Facts { doing: board.doing(), off, screen: word(at, SCREEN_AT) != 0, picture: word(at, PICTURE_AT) != 0, device: board.connected() }
+    let facts = bloodmoon.win.door.Facts { doing: board.doing(), off, screen: word(at, SCREEN_AT) != 0, picture: word(at, PICTURE_AT) != 0, device: board.connected(), quit: word(at, QUIT_AT) != 0 }
     // It goes when it has read this. Sent off before that, it would lose it.
     if send_all(pipe, bloodmoon.win.door.put_facts(facts), 1000) { let _ = bloodmoon.win.capture.Win.wait(line.event, 1000) }
 }
@@ -127,35 +127,14 @@ priv fn icon() -> u8
 }
 priv fn show_facts(board: bloodmoon.win.door.Board, off: u64, f: Option<bloodmoon.win.door.Facts>) needs { Os, bloodmoon.win.capture.Win, std.Unsafe } {
     let .Some(now) = f else { let _ = Os.reset(off); board.set(.Stopped); return }
-    if now.off { let _ = bloodmoon.win.capture.Win.set_event(off) } else { let _ = Os.reset(off) }
+    if !now.shares() { let _ = bloodmoon.win.capture.Win.set_event(off) } else { let _ = Os.reset(off) }
     if now.device is .Some(d) { board.connect(d) }
     board.set(now.doing)
 }
 
-/// From the Start menu: shares again after the icon was quit, and brings the icon back. Its task starts it, so that the task knows about it and
-/// starts it again when it is gone.
-priv fn open() -> u8
-    needs {
-        Os, bloodmoon.win.capture.Win, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.tray.Shell, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock
-    } {
-    if bloodmoon.win.door.ask_host(.Open) is .None { bloodmoon.win.tray.tell("${bloodmoon.product.NAME} isn't running. Open its setup again."); return 3 }
-    if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) }
-    if bloodmoon.win.door.is_running() { bloodmoon.win.tray.tell("${bloodmoon.product.NAME} is running. Its icon is next to the clock."); return 1 }
-    // When it can't be started, the loop below finds out.
-    let _: Result<(), std.sys.IoError> = try start_task()
-    for _ in 0..50u64 {
-        if bloodmoon.win.door.is_running() { return 0 }
-        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
-    }
-    bloodmoon.win.tray.tell("${bloodmoon.product.NAME} is running, but its icon could not start. Open its setup again.")
+/// What shortcuts of versions up to 0.3.0 call. It opens the window, as the Start menu does by itself now, and changes nothing about sharing.
+priv fn open() -> u8 needs { bloodmoon.win.tray.Shell, std.sys.Process } {
+    if bloodmoon.win.tray.open_window() { return 0 }
+    bloodmoon.win.tray.tell(bloodmoon.win.tray.NO_WINDOW)
     3
-}
-
-priv fn start_task() needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let c = std.sys.command("${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\schtasks.exe")
-    for a in ["/run", "/tn", bloodmoon.win.door.icon_task()] { std.sys.arg(mut c, a) }
-    // Detached, or a console window would flash.
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
-    let child = std.sys.spawn_io(c, options)?
-    let _ = std.sys.IoChild.close(move child)?
 }

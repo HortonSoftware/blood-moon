@@ -1,0 +1,82 @@
+/// One window for each signed-in session: a second start finds the first one, lets it come to the front, and ends.
+///
+/// The first one has a mutex, and a window that is never shown, only for messages. The one message that it takes carries nothing. Other sessions have
+/// their own of both.
+namespace bloodmoon.win.app
+
+priv const CLASS: str = "BloodMoonWindow"
+priv const SHOW: str = "BloodMoonShow"
+priv const FIRST: str = "Local\\${bloodmoon.product.SLUG}-window"
+/// The parent of windows that are only for messages.
+priv const NO_SCREEN: u64 = 0xFFFF_FFFF_FFFF_FFFD
+priv const NOTE: i32 = -21
+
+@derive(Copy)
+priv enum Start { First { mutex: u64 }, Shown, Stuck }
+
+/// When the first one is just ending, this waits for up to 10 seconds and then is the first one itself.
+priv fn begin_one() -> Start needs { Own, bloodmoon.win.capture.Win, std.sys.Clock } {
+    for _ in 0..100u64 {
+        let mutex = Own.mutex(0, 0, std.sys.utf8_to_utf16_nul(FIRST))
+        let there = Own.last_error() == 183
+        // Without a mutex a second window is better than none.
+        if !there { return .First { mutex } }
+        let _ = bloodmoon.win.capture.Win.close(mutex)
+        let first = Own.find_window(NO_SCREEN, 0, std.sys.utf8_to_utf16_nul(CLASS), 0)
+        if first != 0 {
+            let id: u32 = 0
+            let _ = Own.process_of(first, mut id)
+            // This program was just started by the person, so it may come to the front, and may let another one.
+            let _ = Own.allow_front(id)
+            let answer: u64 = 0
+            // Not to one that hangs, and for 3 seconds at most.
+            if Own.tell(first, Own.message_number(std.sys.utf8_to_utf16_nul(SHOW)), 0, 0, 2, 3000, mut answer) != 0 && answer == SHOWN { return .Shown }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    .Stuck
+}
+priv const SHOWN: u64 = 1
+
+/// The window for messages, on the thread of the visible one, whose loop also brings its messages. 0 when Windows gives none. The memory behind it is what the function
+/// below reads: the visible window, and the number of the message.
+@derive(Copy)
+pub struct Ear { window: u64, at: u64 }
+pub fn new_ear() -> Ear needs { Own, bloodmoon.win.capture.Win, std.Unsafe } {
+    let (class, at) = (bloodmoon.win.capture.block(80 + 64), bloodmoon.win.capture.block(16))
+    if class == 0 || at == 0 { return Ear { window: 0, at: 0 } }
+    let name = class + 80
+    let units = std.sys.utf8_to_utf16_nul(CLASS)
+    for i in 0..units.len() { std.ffi.MutPtr.from_raw<u16>(name + i * 2).write(units[i]) }
+    bloodmoon.win.capture.put64(at + 8, Own.message_number(std.sys.utf8_to_utf16_nul(SHOW)).to_u64())
+    // `WNDCLASSEXW`: its size, the function, the program and the name.
+    let program = Own.program(0)
+    bloodmoon.win.capture.put32(class, 80)
+    bloodmoon.win.capture.put64(class + 8, Own.hear().raw())
+    bloodmoon.win.capture.put64(class + 24, program)
+    bloodmoon.win.capture.put64(class + 64, name)
+    let _ = Own.register(class)
+    let window = Own.create(0, name, 0, 0, 0, 0, 0, 0, NO_SCREEN, 0, program, 0)
+    if window != 0 { let _ = Own.set_note(window, NOTE, at.to_i64()) }
+    bloodmoon.win.capture.give_back(class)
+    Ear { window, at }
+}
+pub fn Ear.set_window(e: Ear, window: u64) needs { std.Unsafe } { if e.at != 0 { bloodmoon.win.capture.put64(e.at, window) } }
+/// From here on a second start waits until this program has ended, and opens a new window.
+pub fn Ear.close(e: Ear) needs { Own } { if e.window != 0 { let _ = Own.destroy(e.window) } }
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_app_hear")
+priv fn hear_entry(window: u64, message: u32, w: u64, l: i64) -> i64 {
+    provide { std.Unsafe, Own } {
+        let at = Own.note(window, NOTE).to_u64()
+        if at == 0 || message.to_u64() != bloodmoon.win.capture.get64(at + 8) { return Own.usual(window, message, w, l) }
+        let shown = bloodmoon.win.capture.get64(at)
+        // It is only just opening. The other one asks again.
+        if shown == 0 { return 0 }
+        // 9: back from the bar.
+        if Own.is_small(shown) != 0 { let _ = Own.show(shown, 9) }
+        let _ = Own.to_front(shown)
+    }
+    SHOWN.to_i64()
+}

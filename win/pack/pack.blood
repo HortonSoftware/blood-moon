@@ -1,5 +1,7 @@
 /// pack host PROGRAM                             the icon, the dark icon for "off", the version, and what it knows of Windows
-/// pack setup PROGRAM HOST LICENSE NOTICES...    the same, and the files inside: all the notices become one
+/// pack window PROGRAM                           the same without the dark icon
+/// pack setup PROGRAM HOST WINDOW PLAIN BOLD LICENSE NOTICES...    the files inside too: the two fonts, and all the notices as one
+/// pack fonts FOLDER TO                          the website's two fonts, unpacked, under the names that the window looks for
 /// pack picture FILE                             the icon in its small sizes as one PNG, to look at
 namespace bloodmoon.win.pack
 
@@ -196,26 +198,36 @@ priv fn sheet() -> bloodmoon.app.Pixels {
     out
 }
 
+/// The plain one and the bold one, as the website names them.
+priv const PACKED: [str; 2] = ["openmono-kinky-400.woff2", "openmono-brand-700.woff2"]
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, Parts } {
+    provide { std.sys.Host, std.Unsafe, Parts, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
         let args = std.os.args()
         try {
             if args.len() == 2 && args[0] == "picture" { std.sys.Fs.write(args[1], bloodmoon.app.png(sheet()))?; return 0 }
+            if args.len() == 3 && args[0] == "fonts" {
+                unpack("${args[1]}\\${PACKED[0]}", "${args[2]}\\${bloodmoon.win.door.PLAIN_FONT}")?
+                unpack("${args[1]}\\${PACKED[1]}", "${args[2]}\\${bloodmoon.win.door.BOLD_FONT}")?
+                return 0
+            }
             let is_host = args.len() == 2 && args[0] == "host"
-            if !is_host && (args.len() < 5 || args[0] != "setup") { std.sys.Stdio.eprintln("usage: pack host PROGRAM | setup PROGRAM HOST LICENSE NOTICES... | picture FILE"); return 2 }
+            let is_setup = args.len() >= 8 && args[0] == "setup"
+            if !is_host && !is_setup && !(args.len() == 2 && args[0] == "window") { std.sys.Stdio.eprintln("usage: pack host PROGRAM | window PROGRAM | setup PROGRAM HOST WINDOW PLAIN BOLD LICENSE NOTICES... | fonts FOLDER TO | picture FILE"); return 2 }
             let parts = icon_parts(1, 1, false)
             if is_host { for p in icon_parts(2, 21, true) { parts.push(Part { kind: p.kind, name: p.name, data: p.data.clone() }) } }
-            let name = if is_host { bloodmoon.win.door.host_file() } else { bloodmoon.win.door.setup_file() }
-            parts.push(Part { kind: VERSION, name: 1, data: version(if is_host { bloodmoon.product.NAME } else { "${bloodmoon.product.NAME} Setup" }, name) })
+            let name = if is_host { bloodmoon.win.door.host_file() } else if is_setup { bloodmoon.win.door.setup_file() } else { bloodmoon.win.door.window_file() }
+            parts.push(Part { kind: VERSION, name: 1, data: version(if is_setup { "${bloodmoon.product.NAME} Setup" } else { bloodmoon.product.NAME }, name) })
             parts.push(Part { kind: MANIFEST, name: 1, data: std.bytes.of_str(ABOUT) })
-            if !is_host {
+            if is_setup {
                 let notices: Vec<u8> = []
-                for i in 4..args.len() {
-                    if i > 4 { notices.push_bytes(b"\n\n----------------------------------------\n\n") }
+                for i in 7..args.len() {
+                    if i > 7 { notices.push_bytes(b"\n\n----------------------------------------\n\n") }
                     notices.push_bytes(std.sys.Fs.read(args[i])?)
                 }
-                parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.Host).to_u64(), data: std.sys.Fs.read(args[2])? })
-                parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.License).to_u64(), data: std.sys.Fs.read(args[3])? })
+                for (p, i) in [(bloodmoon.win.door.Piece.Host, 2u64), (.Window, 3), (.PlainFont, 4), (.BoldFont, 5), (.License, 6)] {
+                    parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(p).to_u64(), data: std.sys.Fs.read(args[i])? })
+                }
                 parts.push(Part { kind: DATA, name: bloodmoon.win.door.piece_number(.Notices).to_u64(), data: move notices })
             }
             // See scripts/build-setup.cmd. Such a program doesn't start on a computer without Visual C++'s runtime.
@@ -227,6 +239,7 @@ pub fn main() -> u8 {
             0
         } catch {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: ${path}"); 1 }
+            bloodmoon.win.decode.WinError { what, code } => { std.sys.Stdio.eprintln("Windows didn't unpack a font: ${what} ${code}"); 1 }
             Bad { what, code } => { std.sys.Stdio.eprintln("Windows didn't ${what}: ${code}"); 1 }
         }
     }

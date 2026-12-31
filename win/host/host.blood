@@ -5,7 +5,7 @@
 ///     host screen PIPE MEMORY PERSON    sees the screen and presses keys. The service starts it.
 ///     host try MEMORY PERSON            makes one picture and says whether that works. The service starts it during an update.
 ///     host icon                         the icon next to the clock. A task starts it when the person signs in.
-///     host open                         what the Start menu calls.
+///     host open                         opens the window. What the Start menu called up to 0.3.0.
 namespace bloodmoon.win.host
 
 @derive(Eq, Show)
