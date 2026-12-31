@@ -1,0 +1,142 @@
+/// Frames that wait for the decoder. Normally none does. When the decoder is so far behind that catching up would take longer than
+/// starting anew, the queue throws them away: it goes on with a complete picture if one waits, or says what the host has to
+/// build on. So a slow computer shows fewer pictures, and not old ones.
+namespace bloodmoon.queue
+
+/// Work that would take longer than this isn't done any more.
+pub const MOST_BEHIND_US: u64 = 150_000
+/// The pace is that of about this many frames.
+priv const MEMORY: u64 = 64
+/// A decoder without a history is taken to need this long for one frame.
+priv const FIRST_PACE_US: u64 = 5_000
+
+pub struct Queue {
+    priv waiting: Vec<Waiting>,
+    /// The newest frame that `next` gave, and so the newest that the host can build on.
+    priv given: u32,
+    /// Frames that the decoder finished lately while it was busy, and how long that took. A stop of the whole computer is spread
+    /// over many frames, because after it the decoder is as quick as before.
+    priv done: u64,
+    priv done_us: u64,
+    priv dropped: Vec<u32>,
+    priv late: u64,
+}
+
+priv struct Waiting { frame: bloodmoon.wire.Frame, at_us: u64 }
+
+@derive(Eq, Show)
+pub enum Next {
+    /// Decode this one. It has waited since `at_us`.
+    Decode { frame: bloodmoon.wire.Frame, at_us: u64 },
+    /// `frame` and all behind it are gone. Tell the session as `SinkEvent.Broken`.
+    Behind { frame: u32, last_good: u32 },
+}
+
+pub fn Queue.new() -> Queue { Queue { waiting: [], given: 0, done: MEMORY / 2, done_us: MEMORY / 2 * FIRST_PACE_US, dropped: [], late: 0 } }
+
+pub fn Queue.push(mut q: Queue, move frame: bloodmoon.wire.Frame, now_us: u64) { q.waiting.push(Waiting { frame, at_us: now_us }) }
+pub fn Queue.len(q: Queue) -> u64 { q.waiting.len() }
+
+/// The decoder finished `count` frames `us` after the ones before, and was busy all the time.
+pub fn Queue.finished(mut q: Queue, count: u64, us: u64) {
+    if count == 0 { return }
+    q.done += count
+    q.done_us += std.num.min(us, 1_000_000)
+    if q.done >= MEMORY {
+        q.done_us = q.done_us / q.done * (MEMORY / 2)
+        q.done = MEMORY / 2
+    }
+}
+
+/// How long the decoder takes for one more frame while others wait.
+pub fn Queue.pace_us(q: Queue) -> u64 { q.done_us / q.done }
+
+/// What to do next, when the decoder can take a frame.
+pub fn Queue.next(mut q: Queue) -> Option<Next> {
+    if q.waiting.len() * q.pace_us() > MOST_BEHIND_US && q.waiting.len() > 1 {
+        let start: Option<u64> = .None
+        for i in 0..q.waiting.len() { if q.waiting[i].frame.base == 0 { start = .Some(i) } }
+        match start {
+            // A complete picture needs nothing from before it.
+            .Some(at) => for _ in 0..at { q.drop_first() }
+            .None => {
+                let first = q.waiting[0].frame.frame
+                while !q.waiting.is_empty() { q.drop_first() }
+                q.late += 1
+                // The first of them is told as broken, the others as skipped.
+                q.dropped.retain({ n => n != first })
+                return .Some(.Behind { frame: first, last_good: q.given })
+            }
+        }
+    }
+    let .Some(w) = q.waiting.try_remove(0) else { return .None }
+    let Waiting { frame, at_us } = move w
+    q.given = frame.frame
+    .Some(.Decode { frame: move frame, at_us })
+}
+
+priv fn Queue.drop_first(mut q: Queue) { if q.waiting.try_remove(0) is .Some(w) { q.dropped.push(w.frame.frame) } }
+
+/// Frames that were thrown away since the last call. They count as skipped.
+pub fn Queue.take_dropped(mut q: Queue) -> Vec<u32> { std.mem.take(mut q.dropped) }
+
+/// The decoder can't build on anything now, or a new stream begins.
+pub fn Queue.forget(mut q: Queue) { q.given = 0 }
+
+/// How often the host was asked to start anew because of a slow decoder.
+pub fn Queue.times_behind(q: Queue) -> u64 { q.late }
+
+priv fn frame(n: u32, base: u32) -> bloodmoon.wire.Frame { bloodmoon.wire.Frame { config: 1, frame: n, base, shown_us: 1, encoded_us: 1, data: [1] } }
+
+test "frames go through in order while the decoder keeps up" {
+    let q = Queue.new()
+    for n in 1..40u32 {
+        q.push(frame(n, n - 1), 7)
+        assert q.next() == .Some(.Decode { frame: frame(n, n - 1), at_us: 7 })
+        q.finished(1, 60_000)
+    }
+    assert q.next() is .None && q.take_dropped().is_empty() && q.times_behind() == 0
+}
+
+test "a burst after a pause is decoded when the decoder is quick, and thrown away when it is slow" {
+    let quick = Queue.new()
+    for n in 1..=12u32 { quick.push(frame(n, n - 1), 0) }
+    assert quick.next() is .Some(.Decode { .. }) && quick.len() == 11
+    let slow = Queue.new()
+    slow.push(frame(1, 0), 0)
+    assert slow.next() is .Some(.Decode { .. })
+    for _ in 0..200u64 { slow.finished(1, 40_000) }
+    for n in 2..=7u32 { slow.push(frame(n, n - 1), 0) }
+    assert slow.next() == .Some(.Behind { frame: 2, last_good: 1 })
+    assert slow.take_dropped() == [3u32, 4, 5, 6, 7]
+    assert slow.next() is .None
+    // What the host sends next goes through.
+    slow.push(frame(8, 1), 0)
+    assert slow.next() is .Some(.Decode { .. })
+    assert slow.times_behind() == 1
+}
+
+test "one long stop doesn't make a quick decoder look slow" {
+    let q = Queue.new()
+    for _ in 0..200u64 { q.finished(1, 4_000) }
+    q.finished(1, 250_000)
+    for n in 1..=12u32 { q.push(frame(n, n - 1), 0) }
+    assert q.next() is .Some(.Decode { .. })
+}
+
+test "a complete picture that waits is taken at once" {
+    let q = Queue.new()
+    for _ in 0..200u64 { q.finished(1, 60_000) }
+    for n in 1..=3u32 { q.push(frame(n, n), 0) }
+    q.push(frame(4, 0), 5)
+    q.push(frame(5, 4), 6)
+    assert q.next() is .Some(.Decode { at_us: 5, .. })
+    assert q.take_dropped() == [1u32, 2, 3] && q.times_behind() == 0
+}
+
+test "a single frame is always decoded, however slow the decoder is" {
+    let q = Queue.new()
+    for _ in 0..200u64 { q.finished(1, 200_000) }
+    q.push(frame(1, 0), 0)
+    assert q.next() is .Some(.Decode { .. })
+}

@@ -1,0 +1,8 @@
+/// Mac: threads that the system makes, how urgent they are, and a bell to wake them.
+Package {
+    name: "bloodmoon.mac.threads"
+    ffi: Ffi { symbols: [
+        "pthread_create", "pthread_join", "pthread_set_qos_class_self_np", "pthread_self", "pthread_mach_thread_np", "thread_policy_set",
+        "mach_timebase_info", "dispatch_semaphore_create", "dispatch_semaphore_signal", "dispatch_semaphore_wait", "dispatch_time", "dispatch_release",
+    ] }
+}

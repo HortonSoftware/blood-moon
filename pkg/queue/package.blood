@@ -1,0 +1,5 @@
+/// Frames between the session and a decoder that runs on a thread of its own.
+Package {
+    name: "bloodmoon.queue"
+    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }]
+}

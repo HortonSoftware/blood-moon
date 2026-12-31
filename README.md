@@ -71,6 +71,8 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows | missing |
 | `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
 | `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
+| `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |
+| `mac/plain`, `win/plain` | `bloodmoon.mac.plain`, `bloodmoon.win.plain` | Plain UDP between the two computers, to compare with | done |
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
 | `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |

@@ -5,13 +5,20 @@ namespace bloodmoon.session
 pub struct HostSettings {
     /// What this host can make.
     pub codecs: bloodmoon.wire.CodecSet,
-    /// The encoder's bitrate. It is fixed for now.
+    /// The encoder's bitrate at the start, and the most it gets. When the connection carries less, it goes down.
     pub bits_per_second: u32,
 }
 
 /// Packets may leave at this many percent of the encoder's bitrate, so that a large frame doesn't hold up the next ones and
 /// repeated parts have room.
 pub const PACE_PERCENT: u64 = 150
+
+/// When more than this waits to go out, the source stops making frames, and goes on with the newest picture when it is less than
+/// the second. A picture that isn't encoded costs nothing, while one that is dropped later costs a repair. But it isn't free either: after
+/// a gap a scrolling picture has moved so far that its next frame is as large as a complete one. So a single large frame, such as the
+/// first one, must not start it.
+priv const HOLD_ABOVE_US: u64 = 150_000
+priv const HOLD_BELOW_US: u64 = 50_000
 
 /// What the host's app has to do.
 @derive(Eq, Show)
@@ -26,6 +33,10 @@ pub enum HostEvent {
     Stop,
     /// Call `HostSource.build_on`.
     BuildOn(u32),
+    /// Call `HostSource.set_bitrate`. After `Start` it is the rate in `Wanted` again.
+    Bitrate(u32),
+    /// Call `HostSource.hold`. After `Start` it isn't held.
+    Hold(bool),
     Input(bloodmoon.wire.InputEvent),
     /// Call `HostInput.motion`. The scroll totals count from the last `ReleaseAll`.
     Motion(bloodmoon.wire.Motion),
@@ -53,6 +64,11 @@ pub struct HostNumbers {
     pub repeated: u64,
     /// Packets sent in this session.
     pub sent: u64,
+    /// The bitrate now, and the lowest one so far.
+    pub bits_per_second: u64,
+    pub lowest_bits: u64,
+    /// Times that the source had to wait because too much was still on its way out.
+    pub holds: u64,
 }
 
 /// Someone at the door.
@@ -130,6 +146,10 @@ pub struct Host {
     priv place: Option<bloodmoon.wire.PointerPlace>,
     priv status: bloodmoon.wire.HostStatus,
     priv pace: Pace,
+    priv rate: Rate,
+    priv held: bool,
+    priv holds: u64,
+    priv lowest: u64,
     priv bad: u64,
     priv last_bad: Option<bloodmoon.wire.WireError>,
     priv strange: u64,
@@ -157,6 +177,10 @@ pub fn Host.new(settings: HostSettings, seed: u64) -> Host {
         place: .None,
         status: .Showing,
         pace: Pace { bits_per_second: rate * PACE_PERCENT / 100 },
+        rate: rate_new(rate),
+        held: false,
+        holds: 0,
+        lowest: rate,
         bad: 0,
         last_bad: .None,
         strange: 0,
@@ -175,6 +199,9 @@ pub fn Host.numbers(h: Host) -> HostNumbers {
         skipped: h.picture.skipped,
         repeated: h.picture.repeated,
         sent: h.guest.number,
+        bits_per_second: h.rate.now,
+        lowest_bits: h.lowest,
+        holds: h.holds,
     }
 }
 
@@ -323,6 +350,9 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
     h.guest.welcome = true
     h.guest.followed = true
     pout_restart(mut h.picture)
+    rate_restart(mut h.rate)
+    h.held = false
+    h.pace.bits_per_second = h.rate.now * PACE_PERCENT / 100
     if h.place is .Some(p) { newest_set(mut h.guest.pointer, p, now_us) }
     if !resumed {
         let_go(mut h)
@@ -407,10 +437,19 @@ priv fn from_guest(mut h: Host, p: bloodmoon.wire.Packet, now_us: u64) {
             .Shape(n) => sout_resend(mut h.shapes, n, m.ranges, rtt, now_us)
         }
         .Refresh(m) => if pout_refresh(mut h.picture, m, rtt, now_us) is .Some(good) { h.events.push_back(.BuildOn(good)) }
-        .Report(m) => pout_report(mut h.picture, m, rtt, now_us)
+        .Report(m) => {
+            pout_report(mut h.picture, mut h.rate, m, rtt, now_us)
+            if rate_judge(mut h.rate, now_us) is .Some(bits) { set_rate(mut h, bits) }
+        }
         .Control(b) => guest_control(mut h, b, now_us)
         _ => ()
     }
+}
+
+priv fn set_rate(mut h: Host, bits_per_second: u64) {
+    h.lowest = std.num.min(h.lowest, bits_per_second)
+    h.pace.bits_per_second = bits_per_second * PACE_PERCENT / 100
+    h.events.push_back(.Bitrate(bits_per_second.to_u32()))
 }
 
 priv fn input(mut h: Host, b: bloodmoon.wire.InputBatch, number: u64) {
@@ -459,6 +498,11 @@ pub fn Host.frame(mut h: Host, move frame: bloodmoon.wire.Frame, now_us: u64) {
     if pout_frame(mut h.picture, move frame, h.pace.bits_per_second, now_us) is .Some(good) {
         h.events.push_back(.BuildOn(good))
     }
+    if !h.held && pout_backlog(h.picture, h.pace.bits_per_second) > HOLD_ABOVE_US {
+        h.held = true
+        h.holds += 1
+        h.events.push_back(.Hold(true))
+    }
 }
 
 /// Where the host's pointer is.
@@ -502,7 +546,12 @@ pub fn Host.next_packet(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<st
         pace_spend(mut h.pace, out.len(), now_us)
         return to
     }
-    picture(mut h, now_us, mut out)
+    let sent = picture(mut h, now_us, mut out)
+    if h.held && pout_backlog(h.picture, h.pace.bits_per_second) < HOLD_BELOW_US {
+        h.held = false
+        h.events.push_back(.Hold(false))
+    }
+    sent
 }
 
 /// Tells viewers whose session ended.

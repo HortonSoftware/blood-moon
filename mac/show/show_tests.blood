@@ -350,3 +350,46 @@ test "a place in the window becomes a part of the picture" {
     let .Some(above) = place_in(Point { x: 500.0, y: 599.0 }, 600.0, 2.0, area) else { assert false; return () }
     assert above.y < 0.0
 }
+
+@target(os: "macos")
+test "on its own thread every frame is told once, and the last one is drawn" {
+    provide {
+        std.sys.Host, std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock,
+        bloodmoon.mac.threads.Threads, Workers
+    } {
+        provide { MetalThread(.Texture { width: 640, height: 360 }) } {
+            let frames = clip("spare")?
+            bloodmoon.seams.ViewerSink.open(stream(.Hevc420, .Bt709, .Limited))?
+            let nap = bloodmoon.mac.threads.Threads.new_bell(0)
+            defer bloodmoon.mac.threads.Threads.drop_bell(nap)
+            let told: Vec<u32> = []
+            let broken: Vec<u32> = []
+            let last_shown: u32 = 0
+            let count = std.num.min(frames.len(), 12)
+            for i in 0..count {
+                let n = i.to_u32() + 1
+                let base: u32 = if n == 1 { 0 } else if n == 2 { 1 } else if n % 2 == 0 { n - 2 } else { n - 1 }
+                bloodmoon.seams.ViewerSink.show(frame(n, base, frames[i]))?
+            }
+            // Nothing had to wait for the decoder until here. Then all of it comes, on a busy Mac after a while.
+            let tries: u64 = 0
+            while told.len() < count && tries < 2000 {
+                tries += 1
+                while bloodmoon.seams.ViewerSink.poll() is .Some(e) {
+                    match e {
+                        .Shown { frame: n, .. } => { told.push(n); last_shown = std.num.max(last_shown, n) }
+                        .Skipped { frame: n } => told.push(n)
+                        .Broken { frame: n, .. } => { told.push(n); broken.push(n) }
+                        _ => ()
+                    }
+                }
+                bloodmoon.mac.threads.wait_for(nap, 5000)
+            }
+            told.sort()
+            assert told.len() == count
+            for i in 0..count { assert told[i].to_u64() == i + 1 }
+            assert broken.is_empty() && last_shown.to_u64() == count
+            assert SinkMeter.sink_times().decode.count() == count
+        }
+    }
+}

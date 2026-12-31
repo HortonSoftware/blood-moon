@@ -1,0 +1,10 @@
+/// Mac: takes plain numbered UDP packets from `bloodmoon.win.plain` and says where they were lost or late. For measuring.
+Package {
+    name: "bloodmoon.mac.plain"
+    entry: "bloodmoon.mac.plain.main"
+    deps: [Dep { name: "bloodmoon.meter" }]
+    ffi: Ffi { symbols: [
+        "socket", "bind", "recvmsg", "setsockopt", "getsockopt", "close", "calloc", "mach_absolute_time", "mach_timebase_info",
+        "pthread_set_qos_class_self_np", "pthread_self", "pthread_mach_thread_np", "thread_policy_set",
+    ] }
+}

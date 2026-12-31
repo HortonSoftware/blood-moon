@@ -33,6 +33,10 @@ priv struct Kept {
     given_us: u64,
 }
 
+/// Packets remembered until a report tells of them: more than a second of them at 300 Mbit/s, because with a long queue on the way
+/// the answer takes that long.
+priv const MOST_LOGGED: u64 = 40_000
+
 /// Which part a packet held.
 @derive(Copy)
 priv struct Logged { number: u64, frame: u32, index: u16, sent_us: u64 }
@@ -162,21 +166,40 @@ priv fn pout_resend(mut p: PictureOut, frame: u32, ranges: Vec<bloodmoon.wire.Pa
     }
 }
 
+priv const MOST_LATE: u64 = 128
+
 /// Goes through what arrived. The viewer asks by itself for what it knows is missing, so only parts that are late by more
-/// than its question takes go out again. That repairs the last packets before the screen comes to rest.
-priv fn pout_report(mut p: PictureOut, r: bloodmoon.wire.Report, rtt_us: u64, now_us: u64) {
+/// than its question takes go out again. That repairs the last packets before the screen comes to rest. `rate` hears of each
+/// packet once.
+priv fn pout_report(mut p: PictureOut, mut rate: Rate, r: bloodmoon.wire.Report, rtt_us: u64, now_us: u64) {
     let late: Vec<(u32, u16)> = []
     let end = r.first + r.ages.len()
     p.log.retain { l =>
-        if l.number < r.first || l.number >= end { return true }
-        if r.ages[l.number - r.first] != bloodmoon.wire.MISSING { return false }
-        if since(now_us, l.sent_us) < rtt_us + 20_000 { return true }
+        if l.number >= end { return true }
+        if l.number < r.first { return false }
+        let age = r.ages[l.number - r.first]
+        if age != bloodmoon.wire.MISSING {
+            rate_came(mut rate, l.sent_us, std.u64.saturating_sub(r.at_us, age.to_u64() * bloodmoon.wire.AGE_STEP_US))
+            return false
+        }
+        // Perhaps it is only late. The next report tells, unless that begins behind it.
+        if since(now_us, l.sent_us) < rtt_us + 20_000 && l.number + REPORT_STEP > end { return true }
+        rate_lost(mut rate)
         late.push((l.frame, l.index))
         false
     }
+    // After a long stop much is missing, and most of it is of no use any more. The viewer asks for what it wants.
+    if late.len() > MOST_LATE { return () }
     for l in late {
         if pout_find(p, l.0) is .Some(at) { pout_ask(mut p, at, l.1.to_u64(), rtt_us, now_us) }
     }
+}
+
+/// How long all that waits takes to go out, in microseconds.
+priv fn pout_backlog(p: PictureOut, bits_per_second: u64) -> u64 {
+    let parts = p.again.len()
+    for k in p.kept { parts += k.sent_us.len() - k.next }
+    parts * bloodmoon.wire.MAX_PACKET * 8_000_000 / bits_per_second
 }
 
 /// Whether a part waits to go out.
@@ -208,7 +231,7 @@ priv fn pout_next(mut p: PictureOut, number: u64, now_us: u64) -> Option<(u64, u
     }
     let .Some(f) = found else { return .None }
     p.kept[f.0].sent_us[f.1] = std.num.max(now_us, 1)
-    if p.log.len() >= 4096 { p.log.drop_front(1024) }
+    if p.log.len() >= MOST_LOGGED { p.log.drop_front(MOST_LOGGED / 4) }
     p.log.push(Logged { number, frame: p.kept[f.0].frame.frame, index: f.1.to_u16(), sent_us: now_us })
     .Some(f)
 }

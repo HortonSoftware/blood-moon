@@ -1,0 +1,230 @@
+/// Mac: the decoder and the drawing on a thread of their own, as `ViewerSink`. The session's thread hands frames over and goes
+/// back to the network at once: on a busy Mac one call to VideoToolbox can take a third of a second, and the packets that came
+/// meanwhile used to overflow the socket.
+namespace bloodmoon.mac.show
+
+@target(os: "macos")
+pub shareable extern service Workers {
+    @c_symbol("bloodmoon_mac_sink") fn sink() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+/// What the session wants from the other thread.
+priv enum Order {
+    Open(bloodmoon.wire.StreamConfig),
+    Frame { frame: bloodmoon.wire.Frame, at_us: u64 },
+    Pointer(bloodmoon.wire.PointerPlace),
+    Shape(bloodmoon.wire.PointerImage),
+    Status(bloodmoon.wire.HostStatus),
+}
+
+/// How long frames took on this side.
+pub struct SinkTimes {
+    /// From handed over until the decoder got it.
+    pub wait: bloodmoon.meter.Samples,
+    /// From there until its picture was finished.
+    pub decode: bloodmoon.meter.Samples,
+    /// How often frames were thrown away because the decoder was too far behind.
+    pub behind: u64,
+    /// How long one more frame lately took while others waited.
+    pub pace_us: u64,
+}
+
+/// The two threads' boxes. Whoever opens one holds `lock`.
+priv struct Boxes { orders: std.VecDeque<Order>, events: std.VecDeque<bloodmoon.seams.SinkEvent>, times: SinkTimes }
+
+/// It lies outside Blood's memory. `state`: 0 starting, 1 running, 2 couldn't start.
+@derive(Copy) @repr(C)
+priv struct Desk { lock: u64, boxes: u64, bell: u64, ready: u64, target: u64, width: u32, height: u32, board: u64, thread: u64, state: u32, stop: u32 }
+
+priv const STATE_AT: u64 = 64
+priv const STOP_AT: u64 = 68
+
+priv fn with_boxes<R>(at: u64, f: (mut Boxes) -> R) -> R needs { std.Unsafe, Metal } {
+    let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
+    Metal.lock(at)
+    let out = std.hot.with_box_mut<Boxes, R>(d.boxes, f)
+    Metal.unlock(at)
+    out
+}
+
+priv fn open_desk(target: Target) -> u64 needs { std.Unsafe, Metal, Workers, bloodmoon.mac.threads.Threads } fails { bloodmoon.seams.SinkError } {
+    let at = Metal.new_memory(1, std.mem.size_of<Desk>())
+    let boxes = Boxes {
+        orders: std.VecDeque.new(), events: std.VecDeque.new(),
+        times: SinkTimes { wait: bloodmoon.meter.Samples.new(), decode: bloodmoon.meter.Samples.new(), behind: 0, pace_us: 0 },
+    }
+    let (layer, board, width, height) = match target { .Layer { layer, board } => (layer, board, 0u32, 0u32), .Texture { width, height } => (0u64, 0u64, width, height) }
+    let place = std.ffi.MutPtr.from_raw<Desk>(at)
+    let d = Desk {
+        lock: 0, boxes: std.hot.box_new_shared<Boxes>(move boxes), bell: bloodmoon.mac.threads.Threads.new_bell(0), ready: bloodmoon.mac.threads.Threads.new_bell(0),
+        target: layer, width, height, board, thread: 0, state: 0, stop: 0,
+    }
+    place.write(d)
+    let thread: u64 = 0
+    if bloodmoon.mac.threads.Threads.create(mut thread, 0, Workers.sink(), at) != 0 { fail .System { code: 8 } }
+    bloodmoon.mac.threads.wait_for(d.ready, 60_000_000)
+    if std.ffi.Ptr.from_raw<u32>(at + STATE_AT).read() != 1 {
+        let _ = bloodmoon.mac.threads.Threads.join(thread, 0)
+        fail .System { code: 9 }
+    }
+    std.ffi.MutPtr.from_raw<u64>(at + 56).write(thread)
+    at
+}
+
+priv fn close_desk(at: u64) needs { std.Unsafe, Metal, bloodmoon.mac.threads.Threads } {
+    let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
+    with_boxes<()>(at) { mut _b => std.ffi.MutPtr.from_raw<u32>(at + STOP_AT).write(1) }
+    let _ = bloodmoon.mac.threads.Threads.ring(d.bell)
+    let _ = bloodmoon.mac.threads.Threads.join(d.thread, 0)
+    let _ = std.hot.try_box_drop<Boxes>(d.boxes)
+    bloodmoon.mac.threads.Threads.drop_bell(d.bell)
+    bloodmoon.mac.threads.Threads.drop_bell(d.ready)
+    Metal.free(at)
+}
+
+/// What the other thread measured.
+pub service SinkMeter { fn sink_times() -> SinkTimes; }
+
+/// `Screen` on a thread of its own, behind the interface that the session uses. No call waits for the decoder. A stream that this Mac
+/// can't decode is refused by `open`; what fails later comes as `Broken`.
+pub layer MetalThread(target: Target): bloodmoon.seams.ViewerSink, SinkMeter
+    needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.threads.Threads, Workers, bloodmoon.seams.PacketClock } fails { bloodmoon.seams.SinkError } {
+    let at: u64 = open_desk(target)?
+    defer close_desk(at)
+    fn open(stream: bloodmoon.wire.StreamConfig) fails { bloodmoon.seams.SinkError } {
+        if !bloodmoon.mac.decode.can_decode(stream.codec) { fail .NoDecoder }
+        send_order(at, .Open(stream))
+    }
+    fn show(move frame: bloodmoon.wire.Frame) fails { bloodmoon.seams.SinkError } {
+        send_order(at, .Frame { frame: move frame, at_us: bloodmoon.seams.PacketClock.now_us() })
+    }
+    fn pointer(place: bloodmoon.wire.PointerPlace) { send_order(at, .Pointer(place)) }
+    fn shape(move image: bloodmoon.wire.PointerImage) { send_order(at, .Shape(move image)) }
+    fn status(now: bloodmoon.wire.HostStatus) { send_order(at, .Status(now)) }
+    fn poll() -> Option<bloodmoon.seams.SinkEvent> { with_boxes<Option<bloodmoon.seams.SinkEvent>>(at) { mut b => b.events.pop_front() } }
+    fn sink_times() -> SinkTimes {
+        with_boxes<SinkTimes>(at) { mut b => SinkTimes { wait: b.times.wait.clone(), decode: b.times.decode.clone(), behind: b.times.behind, pace_us: b.times.pace_us } }
+    }
+}
+
+priv fn send_order(at: u64, move order: Order) needs { std.Unsafe, Metal, bloodmoon.mac.threads.Threads } {
+    let box: Option<Order> = .Some(move order)
+    with_boxes<()>(at) { mut b => if std.mem.replace(mut box, .None) is .Some(o) { b.orders.push_back(move o) } }
+    let _ = bloodmoon.mac.threads.Threads.ring(std.ffi.MutPtr.from_raw<Desk>(at).read().bell)
+}
+
+@target(os: "macos")
+@c_fn("bloodmoon_mac_sink")
+pub fn sink_entry(at: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide {
+            std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.mac.threads.Threads
+        } {
+            let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
+            // Its own work is short: VideoToolbox and the card do theirs elsewhere.
+            let _ = bloodmoon.mac.threads.promise_time(4000, 1000)
+            let target: Target = if d.target != 0 { .Layer { layer: d.target, board: d.board } } else { .Texture { width: d.width, height: d.height } }
+            let screen = Screen.open(target) catch { bloodmoon.seams.SinkError.NoDecoder | bloodmoon.seams.SinkError.System { .. } => {
+                std.ffi.MutPtr.from_raw<u32>(at + STATE_AT).write(2)
+                let _ = bloodmoon.mac.threads.Threads.ring(d.ready)
+                return 1
+            } }
+            screen.set_bell(d.bell)
+            std.ffi.MutPtr.from_raw<u32>(at + STATE_AT).write(1)
+            let _ = bloodmoon.mac.threads.Threads.ring(d.ready)
+            work(at, mut screen)
+            Screen.close(move screen)
+        }
+    }
+    0
+}
+
+/// How often it looks at the screen while pictures come, and while none do.
+priv const LOOK_US: u64 = 2000
+priv const REST_US: u64 = 20_000
+
+priv fn work(at: u64, mut s: Screen)
+    needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.mac.threads.Threads, bloodmoon.seams.PacketClock } {
+    let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
+    let q = bloodmoon.queue.Queue.new()
+    // Frames in the decoder: number, and when it got them.
+    let inside: Vec<(u32, u64)> = []
+    let wait = bloodmoon.meter.Samples.new()
+    let decode = bloodmoon.meter.Samples.new()
+    let busy_us: u64 = 0
+    let active_us: u64 = 0
+    loop {
+        let orders = with_boxes<std.VecDeque<Order>>(at) { mut b => std.mem.replace(mut b.orders, std.VecDeque.new()) }
+        if std.ffi.Ptr.from_raw<u32>(at + STOP_AT).read() != 0 { return }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        if !orders.is_empty() { active_us = now }
+        let events: Vec<bloodmoon.seams.SinkEvent> = []
+        while orders.pop_front() is .Some(o) {
+            match move o {
+                .Open(stream) => {
+                    // What waits belongs to the old stream. Nothing builds on it.
+                    feed(mut s, mut q, mut inside, mut wait, mut events, true)
+                    for i in inside { events.push(.Skipped { frame: i.0 }) }
+                    inside.clear()
+                    q.forget()
+                    // Without a decoder every frame that follows is told as broken.
+                    s.start(stream) catch { bloodmoon.seams.SinkError.NoDecoder | bloodmoon.seams.SinkError.System { .. } => s.close_decoder() }
+                }
+                .Frame { frame, at_us } => q.push(move frame, at_us)
+                .Pointer(place) => s.point(place)
+                .Shape(image) => s.learn(image)
+                .Status(status) => s.tell(status)
+            }
+        }
+        feed(mut s, mut q, mut inside, mut wait, mut events, false)
+        let had = inside.len()
+        let done = s.collect()
+        if done > 0 {
+            let at_us = bloodmoon.seams.PacketClock.now_us()
+            if busy_us != 0 && had > 1 { q.finished(done, at_us - std.num.min(busy_us, at_us)) }
+            for i in 0..std.num.min(done, inside.len()) { decode.gap(at_us, inside[i].1) }
+            inside.drop_front(std.num.min(done, inside.len()))
+            busy_us = if inside.is_empty() { 0 } else { at_us }
+        } else if inside.is_empty() { busy_us = 0 } else if busy_us == 0 { busy_us = now }
+        feed(mut s, mut q, mut inside, mut wait, mut events, false)
+        for n in q.take_dropped() { events.push(.Skipped { frame: n }) }
+        while s.poll() is .Some(e) { events.push(e) }
+        if !events.is_empty() || done > 0 {
+            let behind = q.times_behind()
+            let pace_us = q.pace_us()
+            with_boxes<()>(at) { mut b =>
+                for e in events { b.events.push_back(e) }
+                b.times.wait.append(wait)
+                b.times.decode.append(decode)
+                b.times.behind = behind
+                b.times.pace_us = pace_us
+            }
+            wait = bloodmoon.meter.Samples.new()
+            decode = bloodmoon.meter.Samples.new()
+        }
+        let resting = inside.is_empty() && q.len() == 0 && bloodmoon.seams.PacketClock.now_us() > active_us + 250_000
+        bloodmoon.mac.threads.wait_for(d.bell, if resting { REST_US } else { LOOK_US })
+    }
+}
+
+/// Gives the decoder what it can take. With `drop_all` it throws away what waits instead.
+priv fn feed(mut s: Screen, mut q: bloodmoon.queue.Queue, mut inside: Vec<(u32, u64)>, mut wait: bloodmoon.meter.Samples, mut events: Vec<bloodmoon.seams.SinkEvent>, drop_all: bool)
+    needs { std.Unsafe, Metal, bloodmoon.mac.decode.Media, bloodmoon.seams.PacketClock } {
+    while drop_all || !s.is_full() {
+        let .Some(next) = q.next() else { return () }
+        match move next {
+            .Behind { frame, last_good } => events.push(.Broken { frame, last_good })
+            .Decode { frame, at_us } => {
+                if drop_all { events.push(.Skipped { frame: frame.frame }); continue }
+                let now = bloodmoon.seams.PacketClock.now_us()
+                wait.gap(now, at_us)
+                let number = frame.frame
+                match try s.submit(frame) {
+                    .Ok(true) => inside.push((number, now))
+                    .Ok(false) => ()
+                    .Err(_) => events.push(.Broken { frame: number, last_good: 0 })
+                }
+            }
+        }
+    }
+}

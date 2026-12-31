@@ -110,6 +110,9 @@ pub service HostSource {
     /// complete picture, so the session drops repeated requests.
     fn build_on(last_good: u32);
     fn set_bitrate(bits_per_second: u32);
+    /// While `on`, make no more frames: what was made is still on its way out. Afterwards go on with the newest picture. Up to
+    /// about two frames may still come. `start` ends it.
+    fn hold(on: bool);
     fn stop();
 }
 

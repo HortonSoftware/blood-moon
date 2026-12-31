@@ -1,5 +1,5 @@
-/// The viewer's parts put together: the loop between the network, the session, the window and the hands. One thread runs all
-/// of it.
+/// The viewer's parts put together: the loop between the network, the session, the window and the hands. One thread runs it. A sink
+/// that decodes should do so on a thread of its own, or packets wait here and overflow the socket.
 namespace bloodmoon.view
 
 /// The program around the loop.
@@ -31,29 +31,31 @@ pub struct Record {
     pub frames: u64,
     pub complete: u64,
     pub bytes: u64,
+    /// New pictures that were drawn. The host also sends the same picture again to make it sharper; `again` counts those.
     pub shown: u64,
+    pub again: u64,
     pub skipped: u64,
     pub broken: u64,
     /// By the host's clock alone.
     pub encode: bloodmoon.meter.Samples,
-    /// From encoded there to whole here, by comparing the clocks: see `Viewer.local_time`.
+    /// From encoded there to whole here, which is the network alone as long as `rounds` stays short, by comparing the clocks: see `Viewer.local_time`.
     pub way: bloodmoon.meter.Samples,
-    /// By our own clock alone: decoding, then drawing.
+    /// By our own clock alone: waiting for the decoder and decoding, then drawing.
     pub decode: bloodmoon.meter.Samples,
     pub draw: bloodmoon.meter.Samples,
-    /// From shown there to drawn here, by comparing the clocks.
+    /// From shown there to drawn here, by comparing the clocks. New pictures only.
     pub total: bloodmoon.meter.Samples,
-    /// Between two pictures that were drawn.
+    /// Between two new pictures that were drawn.
     pub between: bloodmoon.meter.Samples,
     /// Round trips, asked about four times a second.
     pub round_trip: bloodmoon.meter.Samples,
     /// How wrong the comparison of the clocks can be at most, either way.
     pub doubt: bloodmoon.meter.Samples,
     pub sizes: bloodmoon.meter.Samples,
-    /// How long one round of the loop took. Longer than `nap_us` means that decoding took long or that this computer didn't let
-    /// the thread run: packets then wait here, not in the network.
+    /// How long one round of the loop took. Longer than `nap_us` means that the sink made it wait or that this computer didn't
+    /// let the thread run: packets then wait here, not in the network.
     pub rounds: bloodmoon.meter.Samples,
-    /// Pictures drawn in each whole second since the first.
+    /// New pictures drawn in each whole second since the first.
     pub seconds: Vec<u32>,
     /// Acts of the person that went to the host, and those that didn't because there was no session or it only looks.
     pub acts: u64,
@@ -64,13 +66,15 @@ pub struct Record {
     priv trips: std.VecDeque<Trip>,
     priv first_us: u64,
     priv last_us: u64,
+    /// When the host showed the newest picture that was drawn here.
+    priv drawn_us: u64,
 }
 
 priv fn record_new(numbers: bloodmoon.session.ViewerNumbers) -> Record {
     Record {
-        frames: 0, complete: 0, bytes: 0, shown: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
+        frames: 0, complete: 0, bytes: 0, shown: 0, again: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
         between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
-        first_us: 0, last_us: 0,
+        first_us: 0, last_us: 0, drawn_us: 0,
     }
 }
 
@@ -175,18 +179,7 @@ priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, move f: bloodmoon.
 priv fn from_sink(mut v: bloodmoon.session.Viewer, mut r: Record, began: u64) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink } {
     while bloodmoon.seams.ViewerSink.poll() is .Some(e) {
         match e {
-            .Shown { frame: number, decoded_us, shown_us } => {
-                r.shown += 1
-                if r.first_us == 0 {
-                    r.first_us = shown_us
-                    r.start_us = std.u64.saturating_sub(shown_us, began)
-                } else { r.between.gap(shown_us, r.last_us) }
-                r.last_us = shown_us
-                let second = std.u64.saturating_sub(shown_us, r.first_us) / 1_000_000
-                while r.seconds.len() <= second && r.seconds.len() < 100_000 { r.seconds.push(0) }
-                if second < r.seconds.len() { r.seconds[second] += 1 }
-                note(v, mut r, number, decoded_us, shown_us)
-            }
+            .Shown { frame: number, decoded_us, shown_us } => drawn(v, mut r, number, decoded_us, shown_us, began)
             .Skipped { .. } => r.skipped += 1
             .Broken { frame: number, last_good } => {
                 r.broken += 1
@@ -197,7 +190,7 @@ priv fn from_sink(mut v: bloodmoon.session.Viewer, mut r: Record, began: u64) ne
     }
 }
 
-priv fn note(v: bloodmoon.session.Viewer, mut r: Record, number: u32, decoded_us: u64, shown_us: u64) {
+priv fn drawn(v: bloodmoon.session.Viewer, mut r: Record, number: u32, decoded_us: u64, shown_us: u64, began: u64) {
     let trip: Option<Trip> = .None
     while r.trips.pop_front() is .Some(t) {
         if t.frame == number { trip = .Some(t) }
@@ -207,22 +200,34 @@ priv fn note(v: bloodmoon.session.Viewer, mut r: Record, number: u32, decoded_us
     r.decode.gap(decoded_us, t.whole_us)
     r.draw.gap(shown_us, decoded_us)
     if v.local_time(t.encoded_us) is .Some(at) { r.way.gap(t.whole_us, at) }
+    // A repeat carries the time of the picture that it repeats. If that one never came, the repeat is the new picture.
+    if t.shown_us == r.drawn_us { r.again += 1; return }
+    r.drawn_us = t.shown_us
+    r.shown += 1
     if v.local_time(t.shown_us) is .Some(at) { r.total.gap(shown_us, at) }
+    if r.first_us == 0 {
+        r.first_us = shown_us
+        r.start_us = std.u64.saturating_sub(shown_us, began)
+    } else { r.between.gap(shown_us, r.last_us) }
+    r.last_us = shown_us
+    let second = std.u64.saturating_sub(shown_us, r.first_us) / 1_000_000
+    while r.seconds.len() <= second && r.seconds.len() < 100_000 { r.seconds.push(0) }
+    if second < r.seconds.len() { r.seconds[second] += 1 }
 }
 
 /// All of it as text.
 pub fn Record.text(r: Record) -> str {
     let n = r.numbers
-    let out = "frames whole ${r.frames}, complete pictures ${r.complete}, drawn ${r.shown}, not drawn ${r.skipped}, decode errors ${r.broken}\n"
+    let out = "frames whole ${r.frames}, complete pictures ${r.complete}, new pictures drawn ${r.shown}, the same picture again ${r.again}, not drawn ${r.skipped}, decode errors ${r.broken}\n"
     let whole: Vec<u32> = []
     for i in 0..r.seconds.len() { if i + 1 < r.seconds.len() { whole.push(r.seconds[i]) } }
     let sum: u64 = 0
     for x in whole { sum += x.to_u64() }
     let count = std.num.max(whole.len(), 1)
-    out.push("drawn a second: ${bloodmoon.meter.hundredths(sum * 100 / count)} on average over ${whole.len()} whole seconds; each: ${std.text.join([std.text.show(x) for x in whole], " ")}\n")
+    out.push("new pictures a second: ${bloodmoon.meter.hundredths(sum * 100 / count)} on average over ${whole.len()} whole seconds; each: ${std.text.join([std.text.show(x) for x in whole], " ")}\n")
     out.push("first picture ${bloodmoon.meter.ms(r.start_us)} ms after the first hello\n")
     out.push(r.encode.line("host: shown -> encoded (host's clock)"))
-    out.push(r.way.line("encoded -> whole here (clocks compared)"))
+    out.push(r.way.line("encoded -> whole here, the network (clocks compared)"))
     out.push(r.decode.line("whole -> decoded (our clock)"))
     out.push(r.draw.line("decoded -> drawn (our clock)"))
     out.push(r.total.line("shown there -> drawn here (clocks compared)"))

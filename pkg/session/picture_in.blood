@@ -33,6 +33,8 @@ priv struct Open {
     ask_us: u64,
     /// When it was asked for first. 0: never.
     asked_us: u64 = 0,
+    /// When all of it was asked for last, while only its number is known.
+    last_us: u64 = 0,
 }
 
 priv struct PictureIn {
@@ -54,6 +56,8 @@ priv struct PictureIn {
     late_us: u64 = 0,
     given_up: u64 = 0,
     asked: u64 = 0,
+    /// When anything came from the host last. While nothing comes at all, asking only makes a stopped network fuller.
+    heard_us: u64 = 0,
 }
 
 priv fn pin_new() -> PictureIn { PictureIn { open: [], handed: [], streams: [] } }
@@ -85,6 +89,15 @@ priv fn hole_wait(p: PictureIn) -> u64 { std.num.clamp(p.late_us * 5 / 4, 3000, 
 
 /// With no part for this long, the rest of a frame may be lost.
 priv const QUIET_US: u64 = 15_000
+
+/// Without any packet for this long, it is asked for all the same.
+priv const SILENCE_US: u64 = 100_000
+/// How soon to look again while nothing comes.
+priv const LOOK_US: u64 = 5000
+
+/// Whether what should have come since `at_us` is missing, and not only waiting on the way with everything else. Packets keep
+/// their order on nearly every network, so something that came later tells.
+priv fn is_told(heard_us: u64, at_us: u64, now_us: u64) -> bool { heard_us > at_us || now_us >= at_us + SILENCE_US }
 
 /// Notes that the parts before `end` should be here by now.
 priv fn miss(mut o: Open, end: u64, wait_us: u64, now_us: u64) {
@@ -229,10 +242,10 @@ priv fn pin_expire(mut p: PictureIn, t: Timing, now_us: u64) {
     p.need = true
 }
 
-/// When a frame is given up: some time after the first question or after the last part, whichever is later.
+/// When a frame is given up. The encoder can build only on the last quarter of a second, so not much later: some time after the first question or after the last part, whichever is later.
 priv fn expires(o: Open, t: Timing) -> u64 {
     if is_whole(o) || o.asked_us == 0 { return std.u64.MAX }
-    let wait = std.num.clamp(3 * time_rtt(t) + 60_000, 150_000, 1_000_000)
+    let wait = std.num.clamp(3 * time_rtt(t) + 60_000, 100_000, 1_000_000)
     std.num.min(std.num.max(o.asked_us, o.moved_us) + wait, o.asked_us + 3_000_000)
 }
 
@@ -285,13 +298,15 @@ priv fn pin_ask(mut p: PictureIn, t: Timing, now_us: u64) -> Option<bloodmoon.wi
         let again = now_us + std.num.clamp(time_rtt(t) + 2 * t.var_us + hole_wait(p), 20_000, 300_000)
         let ranges: Vec<bloodmoon.wire.Parts> = [bloodmoon.wire.Parts { first: 0, count: 65_535 }]
         if p.open[i].known {
-            if now_us >= p.open[i].moved_us + QUIET_US {
+            if now_us >= p.open[i].moved_us + QUIET_US && is_told(p.heard_us, p.open[i].moved_us, now_us) {
                 let all = p.open[i].parts.len()
                 miss(mut p.open[i], all, 0, now_us)
             }
-            ranges = overdue(mut p.open[i], again, now_us)
+            ranges = overdue(mut p.open[i], p.heard_us, again, now_us)
             if ranges.is_empty() { continue }
         } else {
+            if p.open[i].asked_us != 0 && !is_told(p.heard_us, p.open[i].last_us, now_us) { p.open[i].ask_us = now_us + LOOK_US; continue }
+            p.open[i].last_us = now_us
             p.open[i].ask_us = again
         }
         if p.open[i].asked_us == 0 { p.open[i].asked_us = std.num.max(now_us, 1) }
@@ -302,7 +317,12 @@ priv fn pin_ask(mut p: PictureIn, t: Timing, now_us: u64) -> Option<bloodmoon.wi
 }
 
 /// The parts to ask for now. Notes that this was done, and when to look again.
-priv fn overdue(mut o: Open, again_us: u64, now_us: u64) -> Vec<bloodmoon.wire.Parts> {
+priv fn overdue(mut o: Open, heard_us: u64, again_us: u64, now_us: u64) -> Vec<bloodmoon.wire.Parts> {
+    for i in 0..o.reach {
+        // Asked already, and nothing at all came since.
+        let s = o.parts[i]
+        if !s.have && s.asked_us != 0 && now_us >= s.due_us && !is_told(heard_us, s.asked_us, now_us) { o.parts[i].due_us = now_us + LOOK_US }
+    }
     let fine: Vec<bool> = []
     for s in o.parts { fine.push(s.have || s.seen_us == 0 || now_us < s.due_us) }
     let ranges = gaps(fine, fine.len())
@@ -313,7 +333,7 @@ priv fn overdue(mut o: Open, again_us: u64, now_us: u64) -> Vec<bloodmoon.wire.P
         }
     }
     let soonest = now_us + 1000
-    let next = if o.reach == o.parts.len() { std.u64.MAX } else { std.num.max(o.moved_us + QUIET_US, soonest) }
+    let next = if o.reach == o.parts.len() { std.u64.MAX } else { if now_us < o.moved_us + QUIET_US { o.moved_us + QUIET_US } else { now_us + LOOK_US } }
     for i in 0..o.reach { if !o.parts[i].have { next = std.num.min(next, std.num.max(o.parts[i].due_us, soonest)) } }
     o.ask_us = next
     ranges

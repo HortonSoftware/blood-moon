@@ -61,7 +61,7 @@ priv fn frame(p: Play, n: u64) -> bloodmoon.wire.Frame {
 }
 
 /// Finds out the size of the clip's pictures.
-priv fn measure_size(mut p: Play) needs { std.Unsafe, bloodmoon.mac.decode.Media, bloodmoon.seams.PacketClock } fails { Bad } {
+priv fn measure_size(mut p: Play) needs { std.Unsafe, bloodmoon.mac.decode.Media } fails { Bad } {
     let d = bloodmoon.mac.decode.Decoder.open(p.stream) catch { e => fail .Sink(e) }
     defer bloodmoon.mac.decode.Decoder.close(move d)
     let picture = d.decode(frame(p, 0)) catch { e => fail .Decoder(e) }

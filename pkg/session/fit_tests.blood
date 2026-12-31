@@ -72,10 +72,11 @@ test "measured: delays and stops on five networks" {
         let freeze: u64 = 0
         let complete: u64 = 0
         let repeated: u64 = 0
+        let lowest = std.u64.MAX
         for seed in 0..4u64 {
             let w = pair(net.1, seed)
-            // The mean of a 40 Mbit/s stream.
-            w.screen.small_len = 80_000
+            // The mean of a 40 Mbit/s stream, or of what the host makes of it.
+            w.screen.fills = true
             let first = w.screen.frame.to_u64()
             let before = w.seats[0].decoded.len()
             w.seats[0].delays = []
@@ -95,9 +96,10 @@ test "measured: delays and stops on five networks" {
             shown += s.decoded.len() - before
             freeze = std.num.max(freeze, s.freeze_us)
             complete += w.screen.complete - 1
+            lowest = std.num.min(lowest, w.host.numbers().lowest_bits)
             repeated += w.host.numbers().repeated
         }
-        let _ = dbg("${net.0}: frames $shown of $made, picture ${share(delays, 50)} / ${share(delays, 95)} / ${share(delays, 99)} us, longest stop $freeze us, key ${share(keys, 50)} / ${share(keys, 95)} / ${share(keys, 100)} us, parts again $repeated, complete again $complete")
+        let _ = dbg("${net.0}: frames $shown of $made, picture ${share(delays, 50)} / ${share(delays, 95)} / ${share(delays, 99)} us, longest stop $freeze us, key ${share(keys, 50)} / ${share(keys, 95)} / ${share(keys, 100)} us, parts again $repeated, lowest Mbit/s ${lowest / 1_000_000}, complete again $complete")
         assert shown * 100 >= made * 90
     }
 }

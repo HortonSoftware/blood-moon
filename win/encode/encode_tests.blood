@@ -8,7 +8,7 @@ priv const NO_OUT: Out = Out {
 
 priv fn empty_desk() -> Desk {
     Desk {
-        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, content: 0, test_rate: 0, stop: 0, renew: 0, state: 0, step: .None,
+        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, content: 0, test_rate: 0, stop: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
         code: 0, over: 0, config: 0, next_frame: 0, waiting: 0, waiting_shown_us: 0, waiting_captured_us: 0, used: [0, 0, 0, 0],
         status: 0, status_now: 0, place_new: 0, place_shape: 0, place_x: 0, place_y: 0, shape: 0, shape_number: 0, shape_last: 0, shape_blend: 0,
         shape_width: 0, shape_height: 0, shape_hot_x: 0, shape_hot_y: 0, first: 0, count: 0, frames: 0,
@@ -73,6 +73,19 @@ test "a slow caller stops the encoder, not the capture, and loses nothing" {
     assert next_job(mut d, true, false) is .New { .. }
 }
 
+test "while it is held nothing is encoded, and then the newest picture is" {
+    let d = empty_desk()
+    d.held = 1
+    d.wish(0)
+    let .Some(a) = d.claim() else { assert false; return }
+    d.offer(a, 10, 11)
+    assert next_job(mut d, true, true) == .Rest
+    let .Some(b) = d.claim() else { assert false; return }
+    d.offer(b, 20, 21)
+    d.held = 0
+    assert next_job(mut d, true, true) == .New { texture: b, shown_us: 20, captured_us: 21, complete: true }
+}
+
 test "stopping comes before everything" {
     let d = empty_desk()
     d.renew = 1
@@ -103,4 +116,27 @@ test "failures get the caller's names" {
     assert source_error(bloodmoon.win.capture.Fault { step: .NvencStart, code: 0 }) == .NoCodec
     assert source_error(bloodmoon.win.capture.Fault { step: .NotNvidia, code: 0 }) == .NoEncoder
     assert source_error(bloodmoon.win.capture.Fault { step: .NvencLock, code: 8 }) == .System { code: 8 }
+}
+
+test "of two wishes for a frame to build on, the older one counts" {
+    let d = empty_desk()
+    d.wish(40)
+    d.wish(38)
+    d.wish(39)
+    assert d.renew == 1 && d.good == 38
+    d.wish(0)
+    d.wish(41)
+    assert d.good == 0
+}
+
+test "an older frame serves as base only while the encoder has it" {
+    let h = History { first: 1, gone: [] }
+    assert h.can_use(95, 100, 15)
+    assert !h.can_use(85, 100, 15)
+    assert !h.can_use(100, 100, 15) && !h.can_use(0, 100, 15) && !h.can_use(95, 100, 0)
+    h.forget(95, 100)
+    // 96 to 100 are gone for good.
+    assert !h.can_use(98, 103, 15) && h.can_use(95, 103, 15) && h.can_use(101, 103, 15)
+    h.restart(104)
+    assert !h.can_use(103, 106, 15) && h.can_use(104, 106, 15)
 }

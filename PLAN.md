@@ -5,20 +5,21 @@ they stand. **done** was run and passed. **unproven** is written but not shown t
 
 ## Milestone 1a: the picture and the keys
 
-State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.md).
+State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.md), and
+[docs/proofs/net.md](docs/proofs/net.md) for loss and stalls.
 
 | Item | State | What is so |
 |---|---|---|
 | Open the app, see the AI PC, click it | **missing** | There is one command instead. No app, no list of computers |
 | No PIN: who may come in | **done** | Tailscale says who calls. The Mac was let in, a program on the PC was not |
-| HEVC 4:2:0 at one fixed bitrate | **done** offscreen | 4K at 60 a second, 0 decode errors |
+| HEVC 4:2:0 | **done** offscreen | 4K at 60 a second, 0 decode errors. The bitrate goes down when the connection carries less |
 | In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
 | Full screen | **unproven** | Compile-checked only |
-| Smooth | **unproven** | Median about 30 ms, but stalls of 0.3 to 1.8 seconds. Cause only partly known |
+| Smooth | **unproven** on a very busy Mac | At load under 30: 60 new pictures a second for 150 s. The stalls came from decoding on the network's thread, fixed. At load 200 an earlier version decoded only 13 to 26 a second |
 | Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. A real keyboard wasn't used, and the window only looks for now |
 | Keys, number pad, buttons, scrolling: into Windows | **missing** | `win/input` with `SendInput` |
 | Pointer drawn by the viewer | **unproven** | Built and tested with made-up images. Nobody has seen it over the real desktop |
-| Lost packets sent again | **unproven** on a real network | Works in simulation. Short runs lost none and asked needlessly for late ones. Two 150 s runs lost 3.6% and 12.9%, with frames given up |
+| Lost packets sent again | **done** | Real losses, and losses made on purpose, up to 60 ms of each second without a missed second |
 | Automatic reconnect | **done** for a silent viewer | A 4 second stop came back into the same session |
 | One viewer at a time | **done** | A new viewer took over from a killed one |
 | Supervisor and worker as two processes | **unproven** together | `bloodmoon.who` has them; the host's program is one process for now |
@@ -33,13 +34,13 @@ The design's checks:
 | 2 | Back after sleep and after a Tailscale restart, no key stuck | **unproven**. Only the 4 second stop was tried; its held key was let go |
 | 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
 | 4 | A second device takes over | **unproven**. A second viewer on the same Mac did |
-| 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 60 seconds. The meter is done |
+| 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 150 seconds. The meter is done |
 | 6 | Its owner uses it for real work | **missing** |
 
 ### Next
 
 1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time the person at that Mac agrees to.
-2. Find the stalls: the same run on a quiet Mac, and one with a cable. Then ask for late parts less eagerly.
+2. The 150 second run once more when the Mac is at load 200, and one with a cable.
 3. `win/input`, tried in a virtual machine or at an agreed time.
 4. The app around it: the list of computers and the click.
 5. Checks 1 to 5.

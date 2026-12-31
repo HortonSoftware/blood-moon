@@ -1,0 +1,70 @@
+/// plain FROM TO PORT MBIT SECONDS LENGTH [BURST_US]
+///
+/// Sends packets of LENGTH bytes from this computer's own address FROM to TO, with a number and the time in each. Those that are due
+/// leave together at most every BURST_US microseconds, 1000 if not given. No answer is read.
+namespace bloodmoon.win.plain
+
+@target(os: "windows")
+pub extern service Timers { fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod" }
+
+priv fn put(mut b: Vec<u8>, at: u64, n: u64) { for i in 0..8u64 { b[at + i] = ((n >> (56 - i * 8)) & 255).to_u8() } }
+
+priv struct Order { from: std.sys.SocketAddr, to: std.sys.SocketAddr, mbit: u64, seconds: u64, len: u64, burst_us: u64 }
+
+priv fn whole(s: str) -> Option<u64> { try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None } }
+
+priv fn order(a: Vec<str>) -> Option<Order> {
+    if a.len() < 6 || a.len() > 7 { return .None }
+    let from = std.sys.Ipv4Addr.parse(a[0]) catch { std.Malformed { .. } => return .None }
+    let to = std.sys.Ipv4Addr.parse(a[1]) catch { std.Malformed { .. } => return .None }
+    let port = std.num.clamp(whole(a[2])?, 1, 65_535).to_u16()
+    .Some(Order {
+        from: std.sys.SocketAddr.v4(from, port), to: std.sys.SocketAddr.v4(to, port), mbit: std.num.clamp(whole(a[3])?, 1, 400),
+        seconds: std.num.clamp(whole(a[4])?, 1, 600), len: std.num.clamp(whole(a[5])?, 24, bloodmoon.wire.MAX_PACKET),
+        burst_us: if a.len() == 7 { std.num.clamp(whole(a[6])?, 100, 100_000) } else { 1000 },
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, Timers } {
+        let .Some(o) = order(std.os.args()) else {
+            std.sys.Stdio.eprintln("usage: plain FROM TO PORT MBIT SECONDS LENGTH [BURST_US]")
+            return 2
+        }
+        let _ = Timers.exact_timers(1)
+        try {
+            provide { bloodmoon.win.capture.Win, bloodmoon.win.net.Sock } {
+                provide { bloodmoon.win.capture.WinClock, bloodmoon.win.net.WinNet(o.from, 0) } {
+                    bloodmoon.win.capture.raise_this_thread()
+                    let text = send(o)
+                    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln(text) }
+                }
+            }
+            0
+        } catch { bloodmoon.win.net.NoSocket { code } => { std.sys.Stdio.eprintln("no socket: ${code}"); 1 } }
+    }
+}
+
+priv fn send(o: Order) -> str needs { bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet } {
+    let packet: Vec<u8> = Vec.filled(o.len, 0u8)
+    let into: Vec<u8> = []
+    let refused: u64 = 0
+    let late = bloodmoon.meter.Samples.new()
+    let began = bloodmoon.seams.PacketClock.now_us()
+    let all = o.seconds * o.mbit * 1_000_000 / 8 / o.len
+    let n: u64 = 0
+    while n < all {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let due = began + n * o.len * 8 / o.mbit
+        if now < due {
+            let _ = try bloodmoon.seams.PacketNet.receive(mut into, std.num.max(due - now, o.burst_us))
+            continue
+        }
+        late.gap(now, due)
+        n += 1
+        put(mut packet, 0, n)
+        put(mut packet, 8, now)
+        if (try bloodmoon.seams.PacketNet.send(o.to, packet)) is .Err(_) { refused += 1 }
+    }
+    "sent ${n}, not taken by Windows ${refused}\n${late.line("later than its turn")}"
+}

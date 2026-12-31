@@ -4,12 +4,13 @@ Package {
     entry: "bloodmoon.mac.view.main"
     deps: [
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
-        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.sim" },
+        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.sim" }, Dep { name: "bloodmoon.meter" },
         Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.mac.show", allow_ffi: true },
         Dep { name: "bloodmoon.mac.input", allow_ffi: true }, Dep { name: "bloodmoon.mac.net", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.threads", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["bloodmoon_mac_watch", "pthread_create", "pthread_join", "pthread_set_qos_class_self_np"]
+        symbols: ["bloodmoon_mac_watch", "pthread_create", "pthread_join"]
         macos: Link { frameworks: ["AppKit"] }
     }
 }

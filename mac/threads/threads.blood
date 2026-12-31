@@ -1,0 +1,57 @@
+/// Mac: threads that the system makes, how urgent they are, and a bell to wake them. Blood's own threads can't take
+/// `std.Unsafe` along, so whoever needs it starts a `@c_fn` here with one number.
+namespace bloodmoon.mac.threads
+
+pub shareable extern service Threads {
+    fn create(mut thread: u64, options: u64, call: std.ffi.CFn<fn(u64) -> u64>, argument: u64) -> i32 = "pthread_create"
+    fn join(thread: u64, result: u64) -> i32 = "pthread_join"
+    fn class(class: u32, less: i32) -> i32 = "pthread_set_qos_class_self_np"
+    fn this_thread() -> u64 = "pthread_self"
+    fn thread_number(thread: u64) -> u32 = "pthread_mach_thread_np"
+    fn policy(thread: u32, kind: u32, @ptr policy: [u8], count: u32) -> i32 = "thread_policy_set"
+    fn ticks_info(mut ratio: Ratio) -> i32 = "mach_timebase_info"
+    fn new_bell(count: i64) -> u64 = "dispatch_semaphore_create"
+    fn ring(bell: u64) -> i64 = "dispatch_semaphore_signal"
+    fn wait(bell: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+    fn from_now(base: u64, ns: i64) -> u64 = "dispatch_time"
+    fn drop_bell(bell: u64) = "dispatch_release"
+}
+
+/// Ticks to nanoseconds.
+@derive(Copy) @repr(C)
+pub struct Ratio { pub above: u32, pub below: u32 }
+
+/// Promises this thread `work_us` of the processor in every `period_us`, as macOS does for sound. Ordinary threads of any
+/// class wait up to a tenth of a second on a very busy Mac; this one didn't wait a whole millisecond (docs/proofs/net.md). It
+/// is only for work that is short and then waits: macOS takes the promise back from a thread that goes on for too long. False
+/// when macOS doesn't agree, and then the thread keeps the highest ordinary class.
+pub fn promise_time(period_us: u64, work_us: u64) -> bool needs { Threads } {
+    let _ = Threads.class(0x21, 0)
+    let r = Ratio { above: 1, below: 1 }
+    let _ = Threads.ticks_info(mut r)
+    let policy: Vec<u8> = []
+    for us in [period_us, work_us, std.num.max(period_us / 2, work_us)] {
+        policy.push_u32_le((us * 1000 * r.below.to_u64() / std.num.max(r.above, 1).to_u64()).to_u32())
+    }
+    // It may be interrupted by others of its kind.
+    policy.push_u32_le(1)
+    Threads.policy(Threads.thread_number(Threads.this_thread()), 2, policy, 4) == 0
+}
+
+/// Waits until `bell` rings or `us` have passed. Each ring lets one wait go.
+pub fn wait_for(bell: u64, us: u64) needs { Threads } { let _ = Threads.wait(bell, Threads.from_now(0, (us * 1000).to_i64())) }
+
+@target(os: "macos")
+test "a bell that rang ends the next wait at once, and time ends the others" {
+    provide { Threads, std.sys.Host } {
+        let bell = Threads.new_bell(0)
+        let began = std.time.Timer.start()
+        let _ = Threads.ring(bell)
+        wait_for(bell, 5_000_000)
+        assert began.elapsed_ms() < 4000
+        let again = std.time.Timer.start()
+        wait_for(bell, 2000)
+        assert again.elapsed_ms() >= 1
+        Threads.drop_bell(bell)
+    }
+}

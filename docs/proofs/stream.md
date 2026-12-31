@@ -7,6 +7,8 @@ drew into a texture of 3456x2168 in memory: **no window was opened, and nobody h
 **Result: it works from end to end, with 0 decode errors, and 0 packets lost in the four runs of the table. Longer runs lost many, see below. The middle delay is about 30 ms.
 It isn't smooth yet: on the real desktop one frame in twenty came more than 0.7 seconds after it was shown, and the worst 1.8.**
 
+**The stalls and losses below are explained and fixed: see [net.md](net.md).** This page stays as it was measured with the first version.
+
 ## Numbers
 
 Milliseconds as median / 95% / 99% / worst.
