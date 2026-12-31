@@ -1,0 +1,247 @@
+/// The app's window, on the main thread. It is one window for everything: the list, the way to a computer and its screen. The
+/// other screen lies behind what `ui` draws: see `bloodmoon.mac.show.Pane`.
+///
+///   Blood Moon                    opens the window
+///   Blood Moon look               the same, but other computers are only looked at: no key and no pointer goes to them
+///   Blood Moon check SECONDS [NAME]   the same without ever showing the window or taking the focus: prints what happens and,
+///                                 with NAME, opens that computer. It sends no key and no pointer, and prints the session's numbers.
+namespace bloodmoon.mac.app
+
+/// A session whose thread runs. After `End` it may take a moment until it is over.
+priv struct Running { number: u64, thread: u64, job: u64, board: u64, pane: Option<bloodmoon.mac.show.Pane> }
+
+priv struct App {
+    s: bloodmoon.app.State,
+    acts: Vec<bloodmoon.app.Act>,
+    running: Vec<Running>,
+    mail: u64,
+    /// A byte from here wakes this thread.
+    wake: i32,
+    catcher: u64,
+    unseen: bool,
+    /// For `Job.how`.
+    how: u32,
+    ground: moon.Ground,
+    /// Where the shadow is on the picture of the Moon that the window has.
+    shadow: f32,
+    /// For a check: the views behind and in front of the other screen.
+    between: Option<(u64, u64)>,
+}
+
+priv struct Check { seconds: u64, name: str }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest
+        bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes
+    } {
+        let args = std.os.args()
+        let check: Option<Check> = if args.len() >= 2 && args[0] == "check" {
+            .Some(Check { seconds: std.num.parse_u64(args[1]) ?? 5, name: if args.len() > 2 { args[2].clone() } else { "" } })
+        } else { .None }
+        let look = args.len() == 1 && args[0] == "look"
+        if !args.is_empty() && !look && check is .None { std.sys.Stdio.eprintln("usage: Blood Moon [look | check SECONDS [NAME]]"); return 2 }
+        run_app(check, if check is .Some(_) { MEASURE } else if look { LOOK } else { CONTROL })
+    }
+}
+
+priv fn run_app(check: Option<Check>, how: u32) -> u8 needs {
+    std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.Unsafe, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit
+    bloodmoon.mac.show.Guest, bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes
+} {
+    let ends: [i32; 2] = [0, 0]
+    // Two sockets that only this program has: what goes into one comes out of the other.
+    if Threads.pair(1, 1, 0, mut ends) != 0 { return 1 }
+    let unseen = check is .Some(_)
+    let .Some(catcher) = bloodmoon.mac.input.Catcher.begin(ends[1], unseen) else { return 1 }
+    let a = App {
+        s: bloodmoon.app.State {}, acts: [], running: [], mail: open_mail(ends[1]), wake: ends[0], catcher, unseen, how,
+        ground: moon.ground(moon.SIZE), shadow: -1.0, between: .None,
+    }
+    let job = std.ffi.MutPtr.from_raw<Job>(bloodmoon.mac.show.Metal.new_memory(1, std.mem.size_of<Job>()))
+    job.write(Job { mail: a.mail, layer: 0, board: 0, inbox: 0, news: 0, session: 0, address: 0, how })
+    let finder: u64 = 0
+    if Threads.start(mut finder, 0, Threads.find(), job) != 0 { return 1 }
+
+    let r = ui.app.Runner.open<ui.app.Main, bloodmoon.app.Msg>()
+    let fonts = fonts_folder()
+    r.font(bloodmoon.app.PLAIN, "$fonts/openmono-kinky-400.woff2")
+    r.font(bloodmoon.app.BOLD, "$fonts/openmono-brand-700.woff2")
+    let began = std.sys.Clock.now()
+    if unseen { std.sys.Stdio.eprintln(if fonts.starts_with("website/") { "fonts: the checkout's" } else { "fonts: the app's own" }) }
+    let told = ""
+    let asked = false
+    while r.next(mut a, shell, { _, a, mut v => bloodmoon.app.draw(a.s, mut v) }, update) {
+        round(mut a, mut r)
+        if check is .Some(c) {
+            let now = "${a.s.stage}; ${a.s.computers.len()} computers, ${a.s.computers.filter({ x => x.can == .Open }).len()} can be opened, tailnet ${a.s.tailnet}; ${picture_text(a)}"
+            if now != told { std.sys.Stdio.eprintln("${(std.sys.Clock.now() - began) / 1_000_000} ms: $now"); told = now }
+            if !asked && c.name != "" && a.s.computers.find_index({ x => x.can == .Open && std.text.ascii_lower_str(x.name) == std.text.ascii_lower_str(c.name) }) is .Some(i) {
+                asked = true
+                if bloodmoon.app.step(mut a.s, .Open { at: i }) is .Some(act) { a.acts.push(act) }
+                round(mut a, mut r)
+                r.invalidate_all()
+            }
+            if std.sys.Clock.now() - began > c.seconds * 1_000_000_000 { r.request_quit() }
+        }
+    }
+    // In order: the other computers hear that we go.
+    in_mail<()>(a.mail, { mut m => m.closing = true })
+    end_session(mut a)
+    while a.running.len() > 0 { bury(mut a, 0) }
+    r.close()
+    if unseen { let _ = Threads.join(finder, 0) }
+    0
+}
+
+priv fn picture_text(a: App) -> str needs { std.Unsafe, bloodmoon.mac.show.Metal } {
+    if a.running.is_empty() { return "no session" }
+    let b = bloodmoon.mac.show.Board.look(a.running[a.running.len() - 1].board)
+    "picture ${b.picture_wide} by ${b.picture_high} on ${b.pixels_wide} by ${b.pixels_high}, views behind and in front ${a.between}"
+}
+
+/// In the app they lie beside the program's folder, and in a checkout where the website has them.
+priv fn fonts_folder() -> str needs { std.sys.Process, std.sys.Fs } {
+    let me = std.sys.Process.self_path() ?? ""
+    let inside = std.path.join(std.path.parent(std.path.parent(me) ?? "") ?? "", "Resources/fonts")
+    if std.sys.Fs.exists(inside) ?? false { inside } else { "website/site/files/fonts" }
+}
+
+/// How the window begins, and what wakes it.
+priv fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
+    sh.window_with(ui.app.MAIN, bloodmoon.product.NAME, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 960.0, h: 640.0 }, min: .Some(ui.Size { w: 640.0, h: 480.0 }), visible: !a.unseen },
+    })
+    sh.fd(a.wake, .Mail)
+    if a.s.stage == .Connecting { sh.every("beat", std.time.millis(bloodmoon.app.BEAT_MS.to_i64()), .Beat) }
+    // Some changes of a window send no event.
+    if a.s.has_screen() || a.unseen { sh.every("look", std.time.millis(200), .Mail) }
+}
+
+priv fn update(mut a: App, move msg: bloodmoon.app.Msg, mut cmds: ui.Cmds<bloodmoon.app.Msg>) needs { Threads } {
+    if msg != .Mail {
+        take(mut a, bloodmoon.app.step(mut a.s, msg), mut cmds)
+        return
+    }
+    // Before the mail is read, so that a letter that comes meanwhile rings again.
+    let into: [u8; 64] = [0; 64]
+    while Threads.receive(a.wake, mut into, 0x80) > 0 {}
+    while bloodmoon.mac.input.next_ask(a.catcher) is .Some(ask) {
+        let wish: bloodmoon.app.Msg = match ask { .Leave => .Leave, .FullScreen => .FullScreen, .Top(on) => .Top(on) }
+        take(mut a, bloodmoon.app.step(mut a.s, wish), mut cmds)
+    }
+    let notes = in_mail<Vec<bloodmoon.app.Note>>(a.mail, { mut m => std.mem.replace(mut m.notes, []) })
+    for n in notes { take(mut a, bloodmoon.app.hear(mut a.s, n), mut cmds) }
+}
+
+priv fn take(mut a: App, act: Option<bloodmoon.app.Act>, mut cmds: ui.Cmds<bloodmoon.app.Msg>) {
+    let .Some(x) = act else { return }
+    if x == .FullScreen { cmds.fullscreen() } else { a.acts.push(x) }
+}
+
+/// What has to be done after each round of the window.
+priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs {
+    std.Unsafe, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.input.Events
+} {
+    if a.s.art.sky.is_none() { pictures(mut a, mut r) }
+    let acts = std.mem.replace(mut a.acts, [])
+    for act in acts {
+        match act {
+            .Begin { session, address } => { end_session(mut a); begin_session(mut a, session, address) }
+            .End => end_session(mut a)
+            .FullScreen => ()
+        }
+    }
+    let over = in_mail<Vec<u64>>(a.mail, { mut m => std.mem.replace(mut m.over, []) })
+    for number in over { if a.running.find_index({ x => x.number == number }) is .Some(i) { bury(mut a, i) } }
+    let busy = a.s.stage != .List
+    in_mail<()>(a.mail, { mut m => m.busy = busy })
+
+    let around = bloodmoon.mac.input.catch_refresh(a.catcher, bloodmoon.mac.input.Showing {
+        // In a check nothing may be sent.
+        live: a.s.is_live() && !a.unseen, screen: a.s.has_screen(), inset: a.s.inset().to_f64(), strip: a.s.strip().to_f64(), top: a.s.top,
+    })
+    if around is .Some(w) {
+        a.between = w.between
+        let menu = w.covered.to_f32()
+        if w.full != a.s.full || menu != a.s.menu {
+            a.s.full = w.full
+            a.s.menu = menu
+            if !w.full { a.s.top = false }
+            r.invalidate_all()
+        }
+        if a.s.stage == .Connecting && w.board.picture_wide != 0 {
+            let session = a.s.session
+            let _ = bloodmoon.app.hear(mut a.s, .Picture { session })
+            r.invalidate_all()
+        }
+    }
+    if a.s.stage != .List && !a.s.has_screen() { moon_moves(mut a, mut r) }
+}
+
+/// Starts a thread for a session, with a pane of its own, so that nothing of an older one can be seen.
+priv fn begin_session(mut a: App, session: u64, address: std.sys.Ipv4Addr) needs {
+    std.Unsafe, Threads, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest
+} {
+    let opened = bloodmoon.mac.show.Pane.open(a.unseen)
+    let .Some(pane) = move opened else { post(a.mail, .NoNetwork { session }); return }
+    let hands = bloodmoon.mac.input.Hands.new()
+    if a.how != CONTROL { hands.only_look() }
+    let board = pane.board()
+    let memory = bloodmoon.mac.show.Metal.new_memory(1, std.mem.size_of<Job>())
+    let job = std.ffi.MutPtr.from_raw<Job>(memory)
+    job.write(Job { mail: a.mail, layer: pane.layer(), board, inbox: hands.inbox(), news: hands.news(), session, address: address.bits(), how: a.how })
+    bloodmoon.mac.input.catch_begin(a.catcher, move hands, move pane)
+    let thread: u64 = 0
+    if Threads.start(mut thread, 0, Threads.session(), job) != 0 { post(a.mail, .NoNetwork { session }) }
+    a.running.push(Running { number: session, thread, job: memory, board, pane: .None })
+}
+
+/// Tells the newest session to end, and hides it.
+priv fn end_session(mut a: App) needs { std.Unsafe, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.input.Events } {
+    let back = bloodmoon.mac.input.catch_end(a.catcher)
+    let .Some(pane) = move back else { return }
+    pane.show(false)
+    bloodmoon.mac.show.Board.change(pane.board()) { mut b => b.closed = 1 }
+    let last = a.running.len() - 1
+    a.running[last].pane = .Some(move pane)
+}
+
+/// The session's thread returns, so what it used can go.
+priv fn bury(mut a: App, i: u64) needs { Threads, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.input.Events, std.Unsafe } {
+    // It may have ended by itself.
+    if a.running[i].pane is .None { end_session(mut a) }
+    let removed = a.running.try_remove(i)
+    let .Some(old) = move removed else { return }
+    let Running { thread, job, pane, .. } = move old
+    if thread != 0 { let _ = Threads.join(thread, 0) }
+    if move pane is .Some(p) { bloodmoon.mac.show.Pane.end(move p) }
+    bloodmoon.mac.show.Metal.free(job)
+}
+
+priv fn upload(mut w: ui.Window, old: ui.ImageId, p: bloodmoon.app.Pixels) -> ui.ImageId needs { ui.WindowHost } { w.replace_image(old, p.rgba, p.wide, p.high) }
+
+/// Gives the window its pictures, once.
+priv fn pictures(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs { ui.WindowHost } {
+    let art = bloodmoon.app.Art {}
+    let _ = r.with_window(ui.app.MAIN, { mut w =>
+        art.sky = upload(mut w, ui.ImageId.none(), bloodmoon.app.sky(a.ground))
+        art.open = upload(mut w, ui.ImageId.none(), bloodmoon.app.small(.Open))
+        art.silent = upload(mut w, ui.ImageId.none(), bloodmoon.app.small(.Silent))
+        art.offline = upload(mut w, ui.ImageId.none(), bloodmoon.app.small(.Offline))
+        art.fade = upload(mut w, ui.ImageId.none(), bloodmoon.app.fade())
+    })
+    a.s.art = art
+    r.invalidate_all()
+}
+
+/// Draws the Moon again when the shadow has moved.
+priv fn moon_moves(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs { ui.WindowHost } {
+    let far = bloodmoon.app.shadow(a.s)
+    if far == a.shadow && !a.s.art.moon.is_none() { return }
+    a.shadow = far
+    let id = a.s.art.moon
+    let _ = r.with_window(ui.app.MAIN, { mut w => id = upload(mut w, id, bloodmoon.app.moon_at(a.ground, far)) })
+    a.s.art.moon = id
+    r.invalidate_all()
+}

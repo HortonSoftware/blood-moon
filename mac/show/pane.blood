@@ -1,0 +1,157 @@
+/// A place for the picture in a window that somebody else made, for example Blood's `ui`. It lies behind everything that the
+/// window draws itself, so that window's own buttons and words lie over the picture. Everything here belongs to the main
+/// thread.
+namespace bloodmoon.mac.show
+
+pub extern service Guest {
+    @objc("windows") fn windows(app: Obj) -> Obj
+    @objc("count") fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") fn item(a: Obj, i: u64) -> Obj
+    @objc("contentView") fn content(w: Obj) -> Option<Obj>
+    @objc("subviews") fn children(v: Obj) -> Obj
+    @objc("addSubview:positioned:relativeTo:") fn put(v: Obj, child: Obj, order: i64, other: Obj)
+    @objc("layer") fn layer(v: Obj) -> Option<Obj>
+    @objc("isKindOfClass:") fn is_a(o: Obj, c: Obj) -> bool
+    @objc("removeFromSuperview") fn take_out(v: Obj)
+    @objc("screen") fn screen(w: Obj) -> Option<Obj>
+    @objc("safeAreaInsets") fn safe(s: Obj) -> Edges
+}
+
+/// `NSEdgeInsets`.
+@derive(Copy) @repr(C)
+pub struct Edges { top: f64, left: f64, bottom: f64, right: f64 }
+
+/// How high the title bar is that the Mac brings down in full screen, and its menu bar above it.
+priv const TITLE: f64 = 32.0
+priv const MENU: f64 = 24.0
+
+pub struct Pane {
+    priv app: u64,
+    priv window: u64,
+    priv content: u64,
+    priv view: u64,
+    priv layer: u64,
+    priv board: u64,
+    priv scale: f64,
+    /// How much of the window's top isn't the picture's, in points.
+    priv inset: f64,
+    /// For checks: the window is never shown, and it counts as seen and as having the focus.
+    priv unseen: bool,
+    priv cursor_hidden: bool,
+}
+
+/// Puts a pane into this program's window. `.None` when there is no window that draws with Metal. `Pane.end` ends it, after
+/// the sink that draws into it.
+pub fn Pane.open(unseen: bool) -> Option<Pane> needs { std.Unsafe, Kit, Guest, Metal } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let app = Kit.app(Kit.app_class())
+    let all = Guest.windows(app)
+    for i in 0..Guest.count(all) {
+        let window = Guest.item(all, i)
+        let .Some(content) = Guest.content(window) else { continue }
+        let .Some(front) = drawn_by_metal(content) else { continue }
+        let view = Kit.init_view(Kit.alloc(Kit.view_class()), Kit.frame(content))
+        let layer = Metal.make(Metal.layer_class())
+        Kit.set_layer(view, layer)
+        Kit.wants_layer(view, true)
+        Kit.set_resizing(view, 2 | 16)
+        Kit.set_hidden(view, true)
+        Guest.put(content, view, -1, front)
+        Metal.release(view) // `content` keeps it
+        let p = Pane {
+            app: app.raw, window: window.raw, content: content.raw, view: view.raw, layer: layer.raw, board: Board.make(), scale: 0.0, inset: -1.0,
+            unseen, cursor_hidden: false,
+        }
+        p.refresh(0.0)
+        return .Some(move p)
+    }
+    .None
+}
+
+/// The part of a window that its own code draws. What lies behind it is only a plain ground.
+priv fn drawn_by_metal(content: Obj) -> Option<Obj> needs { Guest, Metal } {
+    let views = Guest.children(content)
+    for i in 0..Guest.count(views) {
+        let v = Guest.item(views, i)
+        if Guest.layer(v) is .Some(l) && Guest.is_a(l, Metal.layer_class()) { return .Some(v) }
+    }
+    .None
+}
+
+/// How many views lie behind the pane and in front of it, or `.None` when it isn't in the window. For checks.
+pub fn Pane.between(p: Pane) -> Option<(u64, u64)> needs { Guest } {
+    let views = Guest.children(Obj { raw: p.content })
+    let n = Guest.count(views)
+    for i in 0..n { if Guest.item(views, i).raw == p.view { return .Some((i, n - i - 1)) } }
+    .None
+}
+
+/// Takes the pane out again. Nothing may draw into it any more.
+pub fn Pane.end(move p: Pane) needs { Kit, Guest, Metal } {
+    p.hide_cursor(false)
+    Guest.take_out(Obj { raw: p.view })
+    Metal.release(Obj { raw: p.layer })
+    Metal.free(p.board)
+}
+
+pub fn Pane.layer(p: Pane) -> u64 { p.layer }
+pub fn Pane.board(p: Pane) -> u64 { p.board }
+pub fn Pane.show(p: Pane, yes: bool) needs { Kit } { Kit.set_hidden(Obj { raw: p.view }, !yes) }
+
+/// Tells the sink's side about the window. Call it after each round of events. `inset` is how much of the top isn't the
+/// picture's, in points.
+pub fn Pane.refresh(mut p: Pane, inset: f64) needs { std.Unsafe, Kit, Metal } {
+    let window = Obj { raw: p.window }
+    let inside = Kit.frame(Obj { raw: p.content })
+    if inset != p.inset {
+        p.inset = inset
+        Kit.set_frame(Obj { raw: p.view }, Rect { x: 0.0, y: 0.0, width: inside.width, height: inside.height - inset })
+    }
+    let scale = Kit.scale(window)
+    if scale != p.scale {
+        p.scale = scale
+        Kit.set_scale(Obj { raw: p.layer }, scale)
+    }
+    let seen = p.unseen || (Kit.is_visible(window) && Kit.occlusion(window) & 2 != 0)
+    let frame = Kit.frame(Obj { raw: p.view })
+    Board.change(p.board) { mut b =>
+        b.visible = if seen { 1 } else { 0 }
+        b.pixels_wide = (std.f64.max(frame.width, 0.0) * scale + 0.5).to_u32()
+        b.pixels_high = (std.f64.max(frame.height, 0.0) * scale + 0.5).to_u32()
+    }
+}
+
+/// Where an event happened on the picture: see `Window.place_of`.
+pub fn Pane.place_of(p: Pane, event: u64) -> Option<Point> needs { std.Unsafe, Kit, Metal } {
+    let b = Board.look(p.board)
+    if b.picture_wide == 0 || b.pixels_wide == 0 { return .None }
+    let frame = Kit.frame(Obj { raw: p.view })
+    place_in(Kit.place(Obj { raw: event }), frame.height, p.scale, fit(b.picture(), b.pixels_wide.to_f64(), b.pixels_high.to_f64()))
+}
+
+/// How far an event is from the window's left, right and top edge, and from the bottom one.
+pub fn Pane.edges_of(p: Pane, event: u64) -> (f64, f64, f64, f64) needs { Kit } {
+    let at = Kit.place(Obj { raw: event })
+    let inside = Kit.frame(Obj { raw: p.content })
+    (at.x, inside.width - at.x, inside.height - at.y, at.y)
+}
+
+pub fn Pane.owns(p: Pane, event: u64) -> bool needs { Kit } { Kit.number(Obj { raw: event }) == Kit.number(Obj { raw: p.window }) }
+/// The keys go to the remote computer now.
+pub fn Pane.has_focus(p: Pane) -> bool needs { Kit } { p.unseen || (Kit.is_active(Obj { raw: p.app }) && Kit.is_key(Obj { raw: p.window })) }
+pub fn Pane.is_full_screen(p: Pane) -> bool needs { Kit } { Kit.style(Obj { raw: p.window }) & FULL_SCREEN != 0 }
+
+/// How much of the top the Mac covers with bars of its own once the pointer is there, in full screen. A display with a camera
+/// in its edge has the menu beside the camera, outside the window.
+pub fn Pane.covered(p: Pane) -> f64 needs { Guest } {
+    let .Some(s) = Guest.screen(Obj { raw: p.window }) else { return TITLE }
+    if Guest.safe(s).top > 0.0 { TITLE } else { TITLE + MENU }
+}
+
+/// See `Window.hide_cursor`.
+pub fn Pane.hide_cursor(mut p: Pane, hidden: bool) needs { Kit } {
+    if hidden == p.cursor_hidden { return () }
+    p.cursor_hidden = hidden
+    if hidden { Kit.hide_cursor(Kit.cursor_class()) } else { Kit.unhide_cursor(Kit.cursor_class()) }
+}

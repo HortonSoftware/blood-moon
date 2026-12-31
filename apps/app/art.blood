@@ -1,0 +1,114 @@
+/// The pictures of the app, drawn with the website's own Moon and letters: a dot of the website is a point here.
+namespace bloodmoon.app
+
+/// How large the piece of the sky at the top of the window is, in dots. The Moon hangs out of it at the top.
+pub const SKY_WIDE: u64 = 600
+pub const SKY_HIGH: u64 = 312
+/// Where the middle of the Moon is.
+priv const MIDDLE: i64 = 120
+
+/// A picture as the window takes it: red, green, blue and how solid.
+pub struct Pixels { pub wide: u64, pub high: u64, pub rgba: Vec<u8> }
+
+/// Four pixels for each dot, for a display with two pixels in a point. All dots stay sharp there.
+priv fn twice(p: press.Picture) -> Pixels {
+    let wide = p.wide * 2
+    let out = Pixels { wide, high: p.high * 2, rgba: Vec.with_capacity<u8>(wide * p.high * 8) }
+    for y in 0..p.high {
+        for _ in 0..2u64 {
+            for x in 0..p.wide {
+                let i = (y * p.wide + x) * 4
+                for _ in 0..2u64 { out.rgba.push_bytes(p.pixels.view_of()[i..i + 4]) }
+            }
+        }
+    }
+    out
+}
+
+/// The Moon with the shadow of the Earth `far` from its middle: see `moon`.
+pub fn moon_at(g: moon.Ground, far: f32) -> Pixels { twice(hung(g, far)) }
+
+priv fn hung(g: moon.Ground, far: f32) -> press.Picture {
+    let p = press.Picture.new(SKY_WIDE, SKY_HIGH)
+    let half = moon.SIZE / 2
+    p.lay(press.Picture { wide: moon.SIZE, high: moon.SIZE, pixels: moon.eclipse(g, far) }, (SKY_WIDE / 2 - half).to_i64(), MIDDLE - half.to_i64())
+    p
+}
+
+/// The Moon of the list, with the name across it.
+pub fn sky(g: moon.Ground) -> Pixels {
+    let p = hung(g, moon.REST)
+    let n = press.name(press.WIDE)
+    p.lay(n, 0, MIDDLE - (n.high / 2).to_i64())
+    twice(p)
+}
+
+/// The small moon of a computer: red when it can be opened, a thin edge of light when it is on, dark when it is off.
+pub fn small(can: Can) -> Pixels { twice(press.phase(match can { .Open => 1.0, .Silent => 0.18, .Offline => 0.0 })) }
+
+/// From nothing at the top to the ground at the bottom. It lies over the end of the list.
+pub fn fade() -> Pixels {
+    let out = Pixels { wide: 2, high: 96, rgba: [] }
+    for y in 0..out.high {
+        let part = y.to_f32() / (out.high - 1).to_f32()
+        for _ in 0..out.wide {
+            for c in press.GROUND { out.rgba.push(c) }
+            out.rgba.push((part * part * (3.0 - 2.0 * part) * 255.0).to_u8())
+        }
+    }
+    out
+}
+
+/// Where the shadow stands. On the way to a computer it goes off the Moon and comes back, beginning where the list left it.
+/// Without a connection the Moon is out of it.
+pub fn shadow(s: State) -> f32 {
+    match s.stage {
+        .Connecting => {
+            let turn = s.beats.to_f32() * BEAT_MS.to_f32() / 4200.0
+            moon.REST + 0.55 * (1.0 - std.f32.cos(turn * 2.0 * std.f32.PI))
+        }
+        .Failed(_) => 3.7
+        .Taken => 3.0
+        .List | .Live { .. } => moon.REST
+    }
+}
+
+/// The app's icon, `side` pixels wide and high: the Moon on a black plate with round corners, with the margin that the Mac wants.
+pub fn icon(side: u64) -> Pixels {
+    // The same dots at every size, so that a small one isn't a grey blur.
+    let dots: u64 = if side >= 512 { 206 } else if side >= 128 { 103 } else { side * 824 / 1024 }
+    let k = side.to_f32() / 1024.0
+    let (from, wide, round) = (100.0 * k, 824.0 * k, 185.0 * k)
+    let size = dots * 86 / 100
+    let ball = moon.eclipse(moon.ground(size), 2.0)
+    let edge = (dots - size) / 2
+    let out = Pixels { wide: side, high: side, rgba: Vec.filled(side * side * 4, 0u8) }
+    for y in 0..side {
+        for x in 0..side {
+            let (px, py) = (x.to_f32() + 0.5 - from, y.to_f32() + 0.5 - from)
+            let solid = plate(px, py, wide, round)
+            if solid <= 0.0 { continue }
+            let (dx, dy) = ((std.f32.max(px, 0.0) / wide * dots.to_f32()).to_u64(), (std.f32.max(py, 0.0) / wide * dots.to_f32()).to_u64())
+            let c: [u8; 3] = press.GROUND
+            if dx >= edge && dy >= edge && dx < edge + size && dy < edge + size {
+                let i = ((dy - edge) * size + dx - edge) * 4
+                if ball[i + 3] != 0 { c = [ball[i], ball[i + 1], ball[i + 2]] }
+            }
+            let o = (y * side + x) * 4
+            for n in 0..3u64 { out.rgba[o + n] = c[n] }
+            out.rgba[o + 3] = (solid * 255.0 + 0.5).to_u8()
+        }
+    }
+    out
+}
+
+/// How much of a pixel lies on the plate, 0 to 1. Its corners are those of the Mac's icons: a little squarer than a circle.
+priv fn plate(x: f32, y: f32, wide: f32, round: f32) -> f32 {
+    let far = std.f32.max(std.f32.abs(x - wide * 0.5), std.f32.abs(y - wide * 0.5)) - wide * 0.5
+    let (cx, cy) = (std.f32.abs(x - wide * 0.5) - wide * 0.5 + round, std.f32.abs(y - wide * 0.5) - wide * 0.5 + round)
+    let out = if cx > 0.0 && cy > 0.0 {
+        let (u, w) = (cx / round, cy / round)
+        (std.f32.pow(std.f32.pow(u, 2.4) + std.f32.pow(w, 2.4), 1.0 / 2.4) - 1.0) * round
+    } else { far }
+    std.f32.clamp(0.5 - out, 0.0, 1.0)
+}

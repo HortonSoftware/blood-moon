@@ -1,0 +1,205 @@
+/// Takes the other computer's events out of a program whose events somebody else handles, for example Blood's `ui`.
+///
+/// The program's `NSApplication` is a class of our own, made while it runs. Whoever asks it for the next event gets only what
+/// isn't meant for the other computer. That happens inside our own program, so the Mac asks for no permission.
+namespace bloodmoon.mac.input
+
+pub extern service Classes {
+    @objc_class("NSApplication") fn app_class() -> Event
+    fn new_class(parent: Event, name: std.ffi.CStr, extra: u64) -> Option<Event> = "objc_allocateClassPair"
+    fn add_field(c: Event, name: std.ffi.CStr, size: u64, align: u8, about: std.ffi.CStr) -> bool = "class_addIvar"
+    fn add_method(c: Event, name: Event, call: std.ffi.CFn<fn(Event, Event, u64, Option<Event>, Option<Event>, bool) -> Option<Event>>, about: std.ffi.CStr) -> bool = "class_addMethod"
+    fn finish(c: Event) = "objc_registerClassPair"
+    fn selector(name: std.ffi.CStr) -> Event = "sel_registerName"
+    fn set_field(o: Event, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
+    fn get_field(o: Event, name: std.ffi.CStr, mut out: u64) -> u64 = "object_getInstanceVariable"
+    @c_symbol("bloodmoon_mac_next_event") fn on_next() -> std.ffi.CFn<fn(Event, Event, u64, Option<Event>, Option<Event>, bool) -> Option<Event>>
+    @objc("sharedApplication") fn app(c: Event) -> Event
+    @objc("setActivationPolicy:") fn set_policy(a: Event, p: i64) -> bool
+    @objc_super("nextEventMatchingMask:untilDate:inMode:dequeue:")
+    fn next(a: Event, of: Event, mask: u64, until: Option<Event>, mode: Option<Event>, take: bool) -> Option<Event>
+    fn send(s: i32, bytes: [u8], flags: i32) -> i64 = "send"
+}
+
+/// What the person asked of this program while the other screen was there.
+@derive(Copy, Eq, Show)
+pub enum Ask {
+    Leave,
+    FullScreen,
+    /// In full screen the pointer reached the top edge, or left what is shown there.
+    Top(bool),
+}
+
+/// How close to the window's edge the pointer still changes the window's size.
+priv const FRAME: f64 = 5.0
+/// How far the pointer may be below the strip before it goes away.
+priv const SLACK: f64 = 10.0
+
+/// The hands and the picture they work on.
+priv struct Session { hands: Hands, pane: bloodmoon.mac.show.Pane, strip: f64, full: bool, top: bool, in_strip: bool, live: bool }
+
+/// What lies behind the program's `NSApplication`. `session` has one entry while another screen is shown, and else none.
+pub struct Catcher { priv session: Vec<Session>, priv asks: Vec<Ask>, priv bell: i32, priv class: u64 }
+
+/// Makes this program's `NSApplication`. It has to come before anything else that uses AppKit. A byte is sent into the
+/// socket `bell` for each `Ask`. `quiet` keeps the program out of the Dock, for checks. Returns the address for the functions below.
+pub fn Catcher.begin(bell: i32, quiet: bool) -> Option<u64> needs { std.Unsafe, Classes } {
+    let class = Classes.new_class(Classes.app_class(), c"BloodmoonApplication", 0)?
+    let good = Classes.add_field(class, c"catcher", 8, 3, c"Q")
+        && Classes.add_method(class, Classes.selector(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), Classes.on_next(), c"@@:Q@@B")
+    Classes.finish(class)
+    let app = Classes.app(class)
+    if !good { return .None }
+    let catcher = std.hot.box_new<Catcher>(Catcher { session: [], asks: [], bell, class: class.raw })
+    // Zero when there was a plain `NSApplication` already.
+    if Classes.set_field(app, c"catcher", catcher) == 0 { return .None }
+    if quiet { let _ = Classes.set_policy(app, 1) }
+    .Some(catcher)
+}
+
+/// The other screen is here: its pane, and hands that begin with nothing held.
+pub fn catch_begin(catcher: u64, move hands: Hands, move pane: bloodmoon.mac.show.Pane) {
+    std.hot.with_box_mut<Catcher, ()>(catcher, { mut c =>
+        c.asks.clear()
+        c.session.push(Session { hands: move hands, pane: move pane, strip: 0.0, full: false, top: false, in_strip: false, live: false })
+    })
+}
+
+/// The session is over. Gives back the pane. Whatever was held is let go of.
+pub fn catch_end(catcher: u64) -> Option<bloodmoon.mac.show.Pane> needs { Events, bloodmoon.mac.show.Kit } {
+    std.hot.with_box_mut<Catcher, Option<bloodmoon.mac.show.Pane>>(catcher, { mut c =>
+        c.asks.clear()
+        match try c.session.pop() {
+            .Err(_) => Option<bloodmoon.mac.show.Pane>.None
+            .Ok(s) => {
+                s.hands.focus(false, 0)
+                s.pane.hide_cursor(false)
+                let Session { pane, .. } = move s
+                .Some(move pane)
+            }
+        }
+    })
+}
+
+/// What the program shows right now.
+@derive(Copy)
+pub struct Showing {
+    /// The person's keys and pointer belong to the other computer.
+    pub live: bool,
+    /// The pane is to be seen.
+    pub screen: bool,
+    /// How much of the window's top isn't the picture's, and how far down the strip there goes.
+    pub inset: f64,
+    pub strip: f64,
+    pub top: bool,
+}
+
+/// The window as it is now: in full screen, and how much of its top the Mac covers.
+@derive(Copy)
+pub struct Around { pub full: bool, pub covered: f64, pub board: bloodmoon.mac.show.Board, pub between: Option<(u64, u64)> }
+
+/// Brings pane and hands up to date, once for each round of the window's loop.
+pub fn catch_refresh(catcher: u64, now: Showing) -> Option<Around>
+    needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.show.Metal } {
+    std.hot.with_box_mut<Catcher, Option<Around>>(catcher, { mut c =>
+        if c.session.is_empty() { Option<Around>.None } else { .Some(c.session[0].refresh(now)) }
+    })
+}
+
+priv fn Session.refresh(mut s: Session, now: Showing) -> Around
+    needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.show.Metal } {
+    s.pane.show(now.screen)
+    s.pane.refresh(now.inset)
+    s.strip = now.strip
+    s.top = now.top
+    s.live = now.live
+    s.full = s.pane.is_full_screen()
+    let board = bloodmoon.mac.show.Board.look(s.pane.board())
+    s.hands.set_size(board.picture())
+    s.settle()
+    Around { full: s.full, covered: s.pane.covered(), board, between: s.pane.between() }
+}
+
+/// The oldest thing that the person asked for.
+pub fn next_ask(catcher: u64) -> Option<Ask> {
+    std.hot.with_box_mut<Catcher, Option<Ask>>(catcher, { mut c => if c.asks.is_empty() { Option<Ask>.None } else { c.asks.try_remove(0) } })
+}
+
+/// The focus, and buttons that went up where no event told us.
+priv fn Session.settle(mut s: Session) needs { Events, bloodmoon.mac.show.Kit } {
+    s.hands.catch_up(Events.flags_now(Events.event_class()))
+    s.hands.settle(Events.pressed(Events.event_class()))
+    s.hands.focus(s.live && s.pane.has_focus(), Events.flags_now(Events.event_class()))
+    if !s.hands.focused { s.pane.hide_cursor(false) }
+}
+
+priv fn Catcher.ask(mut c: Catcher, a: Ask) needs { Classes } {
+    c.asks.push(a)
+    let _ = Classes.send(c.bell, [1u8], 0x80)
+}
+
+/// Looks at one event. True when it was meant for the other computer, so that nobody else gets it.
+priv fn Catcher.take(mut c: Catcher, event: u64) -> bool
+    needs { std.Unsafe, Events, Classes, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+    if c.session.is_empty() { return false }
+    let (wish, top, ours) = c.session[0].take(event)
+    match wish {
+        .Leave => c.ask(.Leave)
+        .FullScreen => c.ask(.FullScreen)
+        .Nothing => ()
+    }
+    if top is .Some(t) { c.ask(.Top(t)) }
+    ours
+}
+
+priv fn Session.take(mut s: Session, event: u64) -> (Wish, Option<bool>, bool)
+    needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+    s.settle()
+    let seen = see(event)
+    // A modifier can come without a window.
+    if !s.pane.owns(event) && !(s.hands.focused && seen is .Modifier { .. }) { return (.Nothing, .None, false) }
+    match seen {
+        .Other => (.Nothing, .None, false)
+        .Key { .. } | .Modifier { .. } => if s.hands.focused { (s.hands.take(seen, .None), .None, true) } else { (.Nothing, .None, false) }
+        .Button { .. } | .Move { .. } | .Scroll { .. } => s.point(event, seen)
+    }
+}
+
+/// The pointer: on the strip and on the window's frame it is this Mac's, and else the other computer's.
+priv fn Session.point(mut s: Session, event: u64, seen: Seen) -> (Wish, Option<bool>, bool)
+    needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+    let (left, right, up, down) = s.pane.edges_of(event)
+    let top: Option<bool> = if !s.full { .None } else if !s.top && up <= 1.0 && !s.hands.holds() { .Some(true) } else if s.top && up > s.strip + SLACK { .Some(false) } else { .None }
+    let outside = left < 0.0 || right < 0.0 || up < 0.0 || down < 0.0
+    let frame = !s.full && (left < FRAME || right < FRAME || down < FRAME)
+    let here = !s.hands.holds() && (outside || frame || up < s.strip || top == .Some(true))
+    if here || !s.hands.focused {
+        s.pane.hide_cursor(false)
+        s.in_strip = true
+        return (.Nothing, top, false)
+    }
+    let place = s.pane.place_of(event)
+    let wish = s.hands.take(seen, place)
+    s.pane.hide_cursor(!s.hands.only_looks && is_on_picture(place))
+    // The first event after the strip also goes to the window, so that no button there stays lit.
+    let first = s.in_strip && seen is .Move { .. }
+    s.in_strip = false
+    (wish, top, !first)
+}
+
+/// AppKit's own way to the next event, and then ours.
+@c_fn("bloodmoon_mac_next_event")
+pub fn on_next_event(app: Event, _name: Event, mask: u64, until: Option<Event>, mode: Option<Event>, take: bool) -> Option<Event> {
+    provide { std.Unsafe, Events, Classes, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+        let catcher: u64 = 0
+        let _ = Classes.get_field(app, c"catcher", mut catcher)
+        let class = std.hot.try_with_box_mut<Catcher, u64>(catcher, { mut c => c.class }) ?? 0
+        loop {
+            let e = Classes.next(app, Event { raw: class }, mask, until, mode, take)
+            let .Some(event) = e else { return .None }
+            if !take { return e }
+            // While the window's own code holds the catcher there is nothing to take.
+            if !(std.hot.try_with_box_mut<Catcher, bool>(catcher, { mut c => c.take(event.raw) }) ?? false) { return e }
+        }
+    }
+}

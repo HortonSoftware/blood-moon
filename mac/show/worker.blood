@@ -83,6 +83,14 @@ priv fn close_desk(at: u64) needs { std.Unsafe, Metal, bloodmoon.mac.threads.Thr
 }
 
 /// What the other thread measured.
+/// The times as lines of text.
+pub fn SinkTimes.text(t: SinkTimes) -> str {
+    let text = t.wait.line("whole -> decoder has it (our clock)")
+    text.push(t.decode.line("decoder has it -> picture taken (our clock)"))
+    text.push("decoder too far behind, so the host started anew: ${t.behind} times (counted as decode errors above); lately ${bloodmoon.meter.ms(t.pace_us)} ms for one more frame while others wait")
+    text
+}
+
 pub service SinkMeter { fn sink_times() -> SinkTimes; }
 
 /// `Screen` on a thread of its own, behind the interface that the session uses. No call waits for the decoder. A stream that this Mac

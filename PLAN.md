@@ -10,11 +10,11 @@ State on December 30, 2026. Numbers: [docs/proofs/stream.md](docs/proofs/stream.
 
 | Item | State | What is so |
 |---|---|---|
-| Open the app, see the AI PC, click it | **missing** | There is one command instead. No app, no list of computers |
+| Open the app, see the AI PC, click it | **unproven** | The app found and opened the PC in a window that is never shown. Nobody has clicked. See [docs/proofs/app.md](docs/proofs/app.md) |
 | No PIN: who may come in | **done** | Tailscale says who calls. The Mac was let in, a program on the PC was not |
 | HEVC 4:2:0 | **done** offscreen | 4K at 60 a second, 0 decode errors. The bitrate goes down when the connection carries less |
 | In a window | **unproven** | Ran with a window that is never shown. Nobody has seen it |
-| Full screen | **unproven** | Compile-checked only |
+| Full screen | **unproven** | In the app, with a strip at the top edge. Compile-checked and drawn as a picture only |
 | Smooth | **unproven** on a very busy Mac | At load under 30: 60 new pictures a second for 150 s. The stalls came from decoding on the network's thread, fixed. At load 200 an earlier version decoded only 13 to 26 a second |
 | Keys, number pad, buttons, scrolling: Mac to host | **unproven** | Made-up keys arrived as the right Windows codes. `try.sh control` sends the real keyboard and mouse, but is only compile-checked |
 | Keys, number pad, buttons, scrolling: into Windows | **unproven** | `win/input` is built and tested up to the call of `SendInput`, which has never been made. Off unless `share` gets `--inject`. [docs/proofs/input.md](docs/proofs/input.md) |
@@ -35,16 +35,16 @@ The design's checks:
 | 1 | Number pad types 0 to 9 in Notepad with Num Lock off | **unproven**. `win/typeproof/run.ps1 -Type` is ready for an agreed time |
 | 2 | Back after sleep and after a Tailscale restart, no key stuck | **unproven**. Only the 4 second stop was tried; its held key was let go |
 | 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
-| 4 | A second device takes over | **unproven**. A second viewer on the same Mac did |
+| 4 | A second device takes over | **unproven**. A second copy of the app on the same Mac did, and the first one said so |
 | 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 150 seconds. The meter is done |
 | 6 | Its owner uses it for real work | **missing** |
 
 ### Next
 
 1. Watch the live picture once: `mac/view/try.sh window desktop 300`, at a time the person at that Mac agrees to.
-2. The 150 second run once more when the Mac is at load 200, and one with a cable.
-3. The number pad in Notepad, then `mac/view/try.sh control`, both at an agreed time.
-4. The app around it: the list of computers and the click.
+2. Open the app once and click: `mac/app/open.sh look`. It only looks, at a time the person at that Mac agrees to.
+3. The 150 second run once more when the Mac is at load 200, and one with a cable.
+4. The number pad in Notepad, then `mac/app/open.sh control`, both at an agreed time.
 5. Checks 1 to 5.
 
 ## Later

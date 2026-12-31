@@ -125,11 +125,7 @@ priv fn with_sink(o: Order, only_look: bool) needs {
     bloodmoon.view.Watcher
 } fails { Bad } {
     provide { Holes(o.lose) } { run(o, only_look, 1000)? }
-    let t = bloodmoon.mac.show.SinkMeter.sink_times()
-    let text = t.wait.line("whole -> decoder has it (our clock)")
-    text.push(t.decode.line("decoder has it -> picture taken (our clock)"))
-    text.push("decoder too far behind, so the host started anew: ${t.behind} times (counted as decode errors above); lately ${bloodmoon.meter.ms(t.pace_us)} ms for one more frame while others wait")
-    std.sys.Stdio.eprintln(text)
+    std.sys.Stdio.eprintln(bloodmoon.mac.show.SinkMeter.sink_times().text())
 }
 
 priv fn explain(e: Bad) -> str {

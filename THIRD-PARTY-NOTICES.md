@@ -1,12 +1,18 @@
 # Third-party notices
 
-No third-party code is in this repository, except numbers taken from the header below.
+No third-party code is in this repository, except numbers taken from the header below, and two typefaces.
 
 Before copying any, add its name, source address, exact version and full licence text here. Code under GPL or AGPL, and code
 without a licence, may not be copied or opened: see "Source rules" in the design, section 4.
 
 The compiler (Blood, MIT) builds its own standard library and runtime into our programs. A release must carry the
 `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` that come with Blood 0.0.28.
+
+## Typefaces
+
+Open Mono and Anton, both under the SIL Open Font License 1.1. The files and the full licences are in `website/site/files/fonts`
+(`OpenMono-OFL.txt`, `anton-OFL.txt`), and `scripts/build-app.sh` puts the licences and the notices of Blood into the app. Open
+Mono's fonts are in the app. The name's letters are drawn after Anton.
 
 ## NVIDIA Video Codec SDK header, `nvEncodeAPI.h`
 

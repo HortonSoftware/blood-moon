@@ -1,0 +1,162 @@
+namespace bloodmoon.app
+
+priv const STATUS: str = """
+{"BackendState":"Running","Self":{"UserID":7,"HostName":"Here"},"Peer":{
+"a":{"ID":"n1","HostName":"Studio","DNSName":"studio.example.ts.net.","UserID":7,"TailscaleIPs":["100.64.0.1","fd7a::1"],"Online":false},
+"b":{"ID":"n2","HostName":"Kitchen PC","DNSName":"kitchen-pc.example.ts.net.","UserID":7,"TailscaleIPs":["fd7a::2","100.64.0.2"],"Online":true},
+"c":{"ID":"n3","HostName":"Desk","DNSName":"desk.example.ts.net.","UserID":8,"TailscaleIPs":["100.64.0.3"],"Online":true},
+"d":{"ID":"n4","HostName":"Server","DNSName":"server.example.ts.net.","UserID":7,"Tags":["tag:server"],"TailscaleIPs":["100.64.0.4"],"Online":true},
+"e":{"ID":"n5","HostName":"Lent","DNSName":"lent.example.ts.net.","UserID":7,"ShareeNode":true,"TailscaleIPs":["100.64.0.5"],"Online":true},
+"f":{"ID":"n6","HostName":"DESKTOP-1","DNSName":"attic.example.ts.net.","UserID":7,"TailscaleIPs":["100.64.0.6"],"Online":true},
+"g":{"ID":"n7","HostName":"Studio","DNSName":"studio-1.example.ts.net.","UserID":7,"TailscaleIPs":["100.64.0.7"],"Online":true},
+"h":{"HostName":"Broken","UserID":7}
+}}
+"""
+
+test "only the person's own computers are listed, those that are on first" {
+    let all = read_status(std.bytes.of_str(STATUS)) ?? []
+    let names = all.map({ c => c.name.clone() })
+    assert names == ["attic", "Kitchen PC", "Studio 1", "Studio"]
+    assert all[1].address == std.sys.Ipv4Addr.from_octets([100, 64, 0, 2])
+    assert all[0].can == .Silent && all[3].can == .Offline
+}
+
+test "a stopped Tailscale and nonsense are no list" {
+    assert read_status(b"{\"BackendState\":\"Stopped\",\"Self\":{\"UserID\":7}}") is .None
+    assert read_status(b"not running") is .None
+    assert read_status(b"{\"BackendState\":\"Running\",\"Self\":{\"UserID\":7},\"Peer\":null}") == .Some([])
+}
+
+priv fn some() -> State {
+    let s = State {}
+    let _ = hear(mut s, .Found([
+        Computer { id: "1", name: "Studio", address: std.sys.Ipv4Addr.from_octets([100, 64, 0, 1]), can: .Open },
+        Computer { id: "2", name: "Attic", address: std.sys.Ipv4Addr.from_octets([100, 64, 0, 2]), can: .Offline },
+    ]))
+    s
+}
+
+test "a click opens a computer, a break is told, and leaving ends it" {
+    let s = some()
+    assert step(mut s, .Open { at: 1 }) is .None
+    assert step(mut s, .Open { at: 9 }) is .None
+    assert step(mut s, .Open { at: 0 }) is .Some(.Begin { session: 1, .. })
+    assert s.stage == .Connecting
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false } })
+    assert s.stage == .Connecting
+    let _ = hear(mut s, .Picture { session: 1 })
+    assert s.is_live()
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    assert s.stage == .Live { lost: true } && s.is_dim()
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true } })
+    assert s.is_live() && !s.is_dim()
+    let _ = hear(mut s, .News { session: 1, news: .Status(.Locked) })
+    assert s.is_dim()
+    assert step(mut s, .Leave) is .Some(.End)
+    assert s.stage == .List && s.target is .None
+    // What the old session still says changes nothing.
+    assert hear(mut s, .News { session: 1, news: .Ended(.TakenOver) }) is .None
+    assert s.stage == .List
+}
+
+test "a computer that says nothing gives up after a while, and a second try is a new session" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    for _ in 0..PATIENCE - 1 { assert step(mut s, .Beat) is .None }
+    assert step(mut s, .Beat) is .Some(.End)
+    assert s.stage == .Failed(.NoAnswer)
+    let first = s.session
+    assert step(mut s, .Again) is .Some(.Begin { .. })
+    assert s.session > first && s.stage == .Connecting && s.beats == 0
+    // One that lets us in but shows nothing is another matter.
+    let _ = hear(mut s, .News { session: s.session, news: .Connected { resumed: false } })
+    for _ in 0..PATIENCE { let _ = step(mut s, .Beat) }
+    assert s.stage == .Failed(.NoPicture)
+}
+
+test "each end has its own words" {
+    for (news, stage) in [
+        (bloodmoon.view.News.Ended(.TakenOver), Stage.Taken), (.Ended(.Blocked), .Failed(.Blocked)), (.Ended(.Stopping), .Failed(.Stopped)),
+        (.Refused(.Version), .Failed(.Version)), (.Refused(.Codec), .Failed(.NoPicture)), (.SinkFailed(.NoDecoder), .Failed(.NoPicture)),
+    ] {
+        let s = some()
+        let _ = step(mut s, .Open { at: 0 })
+        assert hear(mut s, .News { session: 1, news }) is .Some(.End)
+        assert s.stage == stage
+    }
+}
+
+test "the strip takes room in a window and none in full screen" {
+    let s = some()
+    assert s.inset() == STRIP && s.strip() == STRIP
+    s.full = true
+    assert s.inset() == 0.0 && s.strip() == 0.0
+    s.top = true
+    s.menu = 24.0
+    assert s.strip() == STRIP + 24.0
+}
+
+test "the icon is a plate with clear corners and the red Moon in the middle" {
+    for side in [16u64, 128, 512] {
+        let p = icon(side)
+        assert p.rgba.len() == side * side * 4
+        assert p.rgba[3] == 0
+        let mid = (side / 2 * side + side / 2) * 4
+        assert p.rgba[mid + 3] == 255
+        let red: u64 = 0
+        for i in 0..side * side { if p.rgba[i * 4] > 150 && p.rgba[i * 4 + 1] < 90 { red += 1 } }
+        assert red * 9 > side * side
+    }
+}
+
+test "asking whether a computer shares its screen neither opens a session nor disturbs one" {
+    let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000 }
+    let host = bloodmoon.session.Host.new(settings, 9)
+    let them = std.sys.SocketAddr.localhost(5000)
+    let guest = std.sys.SocketAddr.localhost(5001)
+    let packet: Vec<u8> = []
+    // Somebody is watching.
+    let hello = bloodmoon.wire.Hello {
+        oldest_version: bloodmoon.wire.OLDEST_VERSION, newest_version: bloodmoon.wire.VERSION, nonce: 77, resume: 0, codecs: settings.codecs,
+        largest: bloodmoon.picture.Size { width: 1920, height: 1080 }, view_only: false,
+    }
+    bloodmoon.wire.write(mut packet, .Viewer, bloodmoon.wire.Packet { session: 0, number: 1, message: .Hello(hello) })?
+    host.receive(guest, packet, 1000)
+    host.answer(guest, .Allowed { device: "other" }, 1000)
+    while host.next_event() is .Some(_) {}
+    while host.next_packet(1000, mut packet) is .Some(_) {}
+
+    host.receive(them, question(5), 2000)
+    assert host.next_event() is .Some(.Ask { .. })
+    host.answer(them, .Allowed { device: "mac" }, 2000)
+    // Nothing starts, stops or is taken over.
+    assert host.next_event() is .None
+    let answers: u64 = 0
+    while host.next_packet(2000, mut packet) is .Some(to) { if to == them { assert is_answer(packet, [4, 5]) && !is_answer(packet, [6]); answers += 1 } }
+    assert answers == 1
+
+    // A device that may not come in hears nothing.
+    host.receive(them, question(6), 3000)
+    while host.next_event() is .Some(_) {}
+    host.answer(them, .Refused(.ThisComputer), 3000)
+    while host.next_packet(3000, mut packet) is .Some(to) { assert to != them }
+}
+
+test "one lost answer doesn't change the list" {
+    let s = some()
+    s.computers[0].can = .Silent
+    let one = s.computers[0].address
+    let a = Answers {}
+    let round = s.computers.clone()
+    a.round(mut round, [one])
+    assert round[0].can == .Open && round[1].can == .Offline
+    round = s.computers.clone()
+    // In the middle of a round nobody is missing yet.
+    assert a.so_far(s.computers, [])[0].can == .Open && Answers.new().so_far(s.computers, [])[0].can == .Silent
+    assert Answers.new().so_far(s.computers, [one])[0].can == .Open
+    a.round(mut round, [])
+    assert round[0].can == .Open
+    round = s.computers.clone()
+    a.round(mut round, [])
+    assert round[0].can == .Silent
+}

@@ -1,0 +1,24 @@
+namespace bloodmoon.mac.bundle
+
+test "the icon file names its parts and their lengths" {
+    let all = icons()
+    assert all.view_of()[0..4] == b"icns" && u32_at(all, 4) == all.len()
+    let at: u64 = 8
+    let n: u64 = 0
+    while at < all.len() {
+        // Each picture says its own width in the header.
+        assert all.view_of()[at + 9..at + 12] == b"PNG"
+        assert u32_at(all, at + 24) == KINDS[n].1
+        at += u32_at(all, at + 4)
+        n += 1
+    }
+    assert at == all.len() && n == 8
+}
+
+test "the app's own description has the product's name and identifier" {
+    let text = info()
+    assert text.starts_with("<?xml")
+    assert text.contains("<string>${bloodmoon.product.BUNDLE_ID}</string>") && text.contains("<string>${bloodmoon.product.NAME}</string>")
+}
+
+priv fn u32_at(b: Vec<u8>, at: u64) -> u64 { (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64() }

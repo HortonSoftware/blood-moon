@@ -5,7 +5,8 @@
 #   -NameKeys  the report names the first keys that came. Only for viewers that make them up
 #   -Inject    THE VIEWER PRESSES REAL KEYS AND BUTTONS ON THIS PC. Only when the person at this PC agreed to that
 #   -Ask       only says how things are
-param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$NameKeys, [switch]$Inject, [switch]$Ask)
+#   -Stop      ends the share.exe beside this script. The run that started it then cleans up
+param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$NameKeys, [switch]$Inject, [switch]$Ask, [switch]$Stop)
 $ErrorActionPreference = 'Stop'
 $out = $PSScriptRoot
 $exe = "$out\share.exe"; $report = "$out\share-report.txt"
@@ -15,6 +16,7 @@ function State {
     "left: task $([bool](Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)), firewall rule $([bool](Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)), programs $((Ours).Count), port $(@(Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue).Count)"
 }
 if ($Ask) { State; return }
+if ($Stop) { foreach ($p in Ours) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; return }
 if (Ours) { throw 'share.exe is running already' }
 # One host at a time on this PC, whichever checkout it comes from.
 if (Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue) { throw 'UDP port 24870 is in use: another checkout is measuring' }
@@ -45,7 +47,11 @@ try {
     }
     [Console]::Out.Flush()
     $until = (Get-Date).AddSeconds($Seconds + 15)
-    while (-not (Test-Path $report) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 300 }
+    # Somebody may end the program before its time.
+    while (-not (Test-Path $report) -and (Get-Date) -lt $until) {
+        Start-Sleep -Milliseconds 300
+        if (-not (Get-Process -Name share -ErrorAction SilentlyContinue)) { break }
+    }
     Start-Sleep -Milliseconds 500
     if (Test-Path $report) { Get-Content $report } else { 'no report' }
 } finally {

@@ -4,6 +4,7 @@
 #   what Tailscale dropped or relayed on both computers, and how busy both computers were.
 # It also pings the PC through Tailscale and the router, once every 0.5 seconds. Everything goes to out/runs/NAME.txt.
 #   mac/view/measure.sh NAME HOW CONTENT SECONDS [CODEC [MBIT]]
+#   HOW is as in try.sh, or `app`: then the whole app does it, through mac/app/check.sh.
 #   mac/view/measure.sh keep NAME       keeps the two programs built last as NAME, for KEPT=NAME
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -34,7 +35,8 @@ ping -i 0.5 "$address" > "$work/ping-pc" & pids+=($!)
 ping -i 0.5 "$router" > "$work/ping-router" & pids+=($!)
 (while :; do uptime | sed 's/.*averages*: //' | cut -d' ' -f1; sleep 5; done) > "$work/load" & pids+=($!)
 ssh "$PC" "typeperf \"\\Processor(_Total)\\% Processor Time\" -si 5 -sc $((${3:-60} / 5))" > "$work/pc-load" & pids+=($!)
-mac/view/try.sh "$@" > "$work/run" 2>&1 || true
+if [ "$1" = app ]; then mac/app/check.sh "$2" "$3" > "$work/run" 2>&1 || true
+else mac/view/try.sh "$@" > "$work/run" 2>&1 || true; fi
 count > "$work/b"
 {
   echo "$name: $* ${KEPT:+kept $KEPT} $(date '+%-I:%M %p')"

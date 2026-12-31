@@ -113,7 +113,7 @@ pub fn tell_connection(news: u64) { while std.hot.try_with_box_mut<u64, ()>(news
 
 /// After the connection has come or gone, the host has nothing down and may not know about Caps Lock. Fingers that are still on
 /// a modifier press it again with the next key. A button has to be pressed again.
-priv fn Hands.catch_up(mut h: Hands, flags: u64) {
+fn Hands.catch_up(mut h: Hands, flags: u64) {
     let now = loop { if std.hot.try_with_box_mut<u64, u64>(h.news, { mut n => n }) is .Some(n) { break n } }
     if now == h.known { return () }
     h.known = now
@@ -249,6 +249,9 @@ priv fn Hands.press(mut h: Hands, number: i64, down: bool) {
 pub fn Hands.settle(mut h: Hands, pressed: u64) {
     for n in h.buttons.clone() { if (pressed >> n.to_u64()) & 1 == 0 { h.press(n, false) } }
 }
+
+/// A button is down on the host. Until it is up, the pointer belongs to the host even beside the picture.
+pub fn Hands.holds(h: Hands) -> bool { !h.buttons.is_empty() }
 
 /// One round of the window's thread: takes the events that are there, waiting up to `seconds` for the first, and brings
 /// everything up to date.

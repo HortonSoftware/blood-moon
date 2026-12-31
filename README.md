@@ -7,10 +7,10 @@ One app that shows and controls your own computers from each other, written in [
 - What the parts agree on: [docs/CONTRACTS.md](docs/CONTRACTS.md)
 - Install, block a device, run for long: [docs/RUNNING.md](docs/RUNNING.md)
 - Compiler and tools: [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md)
-- The website: [website](website), a workspace of its own
+- The website: [website](website), a workspace of its own. The app draws with its `moon` and `press`
 
-State: the AI PC's desktop is captured, sent over Tailscale, decoded and drawn on the MacBook, so far only in memory. Nobody has
-seen it in a window, and no key has been pressed on Windows yet: that is built, and off. What is done and what isn't: [PLAN.md](PLAN.md).
+State: the app lists the computers and opens the AI PC's screen on the MacBook, so far only in a window that is never shown.
+Nobody has seen it, and no key has been pressed on Windows yet: that is built, and off. What is done and what isn't: [PLAN.md](PLAN.md).
 
 ## Settings
 
@@ -24,6 +24,7 @@ On the Mac, in any checkout:
 
 ```sh
 scripts/check.sh                  # check, lint and test the app
+scripts/build-app.sh              # out/Blood Moon.app, for this Mac only. Opens nothing
 scripts/website.sh check          # the same for the website
 scripts/website.sh build          # makes website/docs again; -- --dev is faster
 ```
@@ -38,7 +39,7 @@ blood test                        # everything; `blood test bloodmoon.wire` for 
 blood build bloodmoon.NAME.main -o out/NAME      # for a package with a `pub fn main`
 ```
 
-On the AI PC, started from the Mac. This copies the working tree to `PC_ROOT\src\BRANCH` first, without the website:
+On the AI PC, started from the Mac. This copies the working tree to `PC_ROOT\src\BRANCH` first, without the website's pages:
 
 ```sh
 scripts/to-windows.sh 'scripts\check.cmd'
@@ -50,6 +51,7 @@ scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.NAME.main -
 ```sh
 scripts/build-share.sh                    # once in each checkout, and after changes: builds the host's program on the AI PC
 mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
+mac/app/check.sh                          # the whole app against the AI PC, without showing it
 mac/view/try.sh window desktop 300        # opens a window here and takes the focus. It only looks
 mac/view/try.sh control desktop 300       # the same, and this keyboard and mouse work on the PC. Ask at both computers first
 ```
@@ -83,7 +85,9 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
 | `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |
-| `apps/app` | `bloodmoon.app` | The app that people open | missing |
+| `apps/app` | `bloodmoon.app` | The app that people open: its states and how they look | done |
+| `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done, never seen |
+| `mac/shots` | `bloodmoon.mac.shots` | Draws every state into a picture | done |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard, the service,
 updates and Android get theirs when their milestone starts.
