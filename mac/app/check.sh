@@ -1,7 +1,7 @@
 #!/bin/bash
-# Runs the whole app against the PC of local.env without ever showing its window: mac/app/check.sh [CONTENT [SECONDS]]
+# Runs the whole app against the PC of local.env without ever showing its window: mac/app/check.sh [CONTENT [SECONDS [hevc420]]]
 # It finds the PC in Tailscale's list, asks whether it shares its screen, opens it and says what happens. Nothing is sent to
-# the PC but the session itself: no key and no pointer. CONTENT is as in mac/view/try.sh. The program on the PC starts for
+# the PC but the session itself: no key and no pointer. CONTENT is as in mac/view/try.sh. hevc420 allows only that, and else it is what the app takes by itself. The program on the PC starts for
 # this and ends by itself. Run scripts/build-share.sh in this checkout first. HOST_SECONDS ends the program there earlier.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -23,7 +23,7 @@ if [ "${TAKEOVER:-0}" = 1 ]; then
   (sleep 12; "$app" check $((seconds - 14)) "${PC#*@}" 2>&1 | sed 's/^/second: /') &
   second=$!
 fi
-"$app" check "$seconds" "${PC#*@}" &
+"$app" check "$seconds" "${PC#*@}" ${3:-} &
 first=$!
 # PAUSE=1 stops the app for 5 seconds, so both ends think that the connection broke.
 if [ "${PAUSE:-0}" = 1 ]; then

@@ -47,6 +47,9 @@ pub struct Record {
     pub total: bloodmoon.meter.Samples,
     /// Between two new pictures that were drawn.
     pub between: bloodmoon.meter.Samples,
+    /// The same two up to the decoded picture, whether or not it was drawn, so that a window that nobody sees can be measured.
+    pub ready: bloodmoon.meter.Samples,
+    pub ready_between: bloodmoon.meter.Samples,
     /// Round trips, asked about four times a second.
     pub round_trip: bloodmoon.meter.Samples,
     /// How wrong the comparison of the clocks can be at most, either way.
@@ -68,13 +71,16 @@ pub struct Record {
     priv last_us: u64,
     /// When the host showed the newest picture that was drawn here.
     priv drawn_us: u64,
+    /// The same for decoded pictures, and when the last one was finished.
+    priv ready_shown_us: u64,
+    priv ready_us: u64,
 }
 
 priv fn record_new(numbers: bloodmoon.session.ViewerNumbers) -> Record {
     Record {
         frames: 0, complete: 0, bytes: 0, shown: 0, again: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
-        between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
-        first_us: 0, last_us: 0, drawn_us: 0,
+        between: none(), ready: none(), ready_between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
+        first_us: 0, last_us: 0, drawn_us: 0, ready_shown_us: 0, ready_us: 0,
     }
 }
 
@@ -219,8 +225,14 @@ priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, mut s: Shown, move
 priv fn from_sink(mut v: bloodmoon.session.Viewer, mut r: Record, began: u64) needs { bloodmoon.seams.PacketClock, bloodmoon.seams.ViewerSink } {
     while bloodmoon.seams.ViewerSink.poll() is .Some(e) {
         match e {
-            .Shown { frame: number, decoded_us, shown_us } => drawn(v, mut r, number, decoded_us, shown_us, began)
-            .Skipped { .. } => r.skipped += 1
+            .Shown { frame: number, decoded_us, shown_us } => {
+                ready(v, mut r, number, decoded_us)
+                drawn(v, mut r, number, decoded_us, shown_us, began)
+            }
+            .Skipped { frame: number, decoded_us } => {
+                if decoded_us != 0 { ready(v, mut r, number, decoded_us) }
+                r.skipped += 1
+            }
             .Broken { frame: number, last_good } => {
                 r.broken += 1
                 v.broken(number, last_good)
@@ -228,6 +240,18 @@ priv fn from_sink(mut v: bloodmoon.session.Viewer, mut r: Record, began: u64) ne
             .Closed => v.close(bloodmoon.seams.PacketClock.now_us())
         }
     }
+}
+
+/// A picture is decoded. One that repeats the last one doesn't count.
+priv fn ready(v: bloodmoon.session.Viewer, mut r: Record, number: u32, decoded_us: u64) {
+    let shown_us: u64 = 0
+    for i in 0..r.trips.len() { if r.trips.get(i) is .Some(t) && t.frame == number { shown_us = t.shown_us } }
+    if shown_us == 0 { return }
+    if shown_us == r.ready_shown_us { return }
+    r.ready_shown_us = shown_us
+    if v.local_time(shown_us) is .Some(at) { r.ready.gap(decoded_us, at) }
+    if r.ready_us != 0 { r.ready_between.gap(decoded_us, r.ready_us) }
+    r.ready_us = decoded_us
 }
 
 priv fn drawn(v: bloodmoon.session.Viewer, mut r: Record, number: u32, decoded_us: u64, shown_us: u64, began: u64) {
@@ -272,6 +296,8 @@ pub fn Record.text(r: Record) -> str {
     out.push(r.draw.line("decoded -> drawn (our clock)"))
     out.push(r.total.line("shown there -> drawn here (clocks compared)"))
     out.push(r.between.line("between two pictures"))
+    out.push(r.ready.line("shown there -> decoded here, drawn or not (clocks compared)"))
+    out.push(r.ready_between.line("between two decoded pictures"))
     out.push(r.round_trip.line("round trip, smoothed"))
     out.push(r.doubt.line("clocks compared: wrong by at most"))
     out.push(r.rounds.line("one round of the viewer's loop"))

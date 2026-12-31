@@ -172,7 +172,7 @@ priv fn work(at: u64, mut s: Screen)
                 .Open(stream) => {
                     // What waits belongs to the old stream. Nothing builds on it.
                     feed(mut s, mut q, mut inside, mut wait, mut events, true)
-                    for i in inside { events.push(.Skipped { frame: i.0 }) }
+                    for i in inside { events.push(.Skipped { frame: i.0, decoded_us: 0 }) }
                     inside.clear()
                     q.forget()
                     // Without a decoder every frame that follows is told as broken.
@@ -195,7 +195,7 @@ priv fn work(at: u64, mut s: Screen)
             busy_us = if inside.is_empty() { 0 } else { at_us }
         } else if inside.is_empty() { busy_us = 0 } else if busy_us == 0 { busy_us = now }
         feed(mut s, mut q, mut inside, mut wait, mut events, false)
-        for n in q.take_dropped() { events.push(.Skipped { frame: n }) }
+        for n in q.take_dropped() { events.push(.Skipped { frame: n, decoded_us: 0 }) }
         while s.poll() is .Some(e) { events.push(e) }
         if !events.is_empty() || done > 0 {
             let behind = q.times_behind()
@@ -223,7 +223,7 @@ priv fn feed(mut s: Screen, mut q: bloodmoon.queue.Queue, mut inside: Vec<(u32, 
         match move next {
             .Behind { frame, last_good } => events.push(.Broken { frame, last_good })
             .Decode { frame, at_us } => {
-                if drop_all { events.push(.Skipped { frame: frame.frame }); continue }
+                if drop_all { events.push(.Skipped { frame: frame.frame, decoded_us: 0 }); continue }
                 let now = bloodmoon.seams.PacketClock.now_us()
                 wait.gap(now, at_us)
                 let number = frame.frame

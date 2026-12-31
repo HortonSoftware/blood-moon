@@ -105,7 +105,7 @@ test "every frame is reported once, and the picture is drawn from the decoder's 
                     assert decoded_us >= began && shown_us >= decoded_us && shown_us <= ended
                     told.push(frame)
                 }
-                .Skipped { frame } => told.push(frame)
+                .Skipped { frame, .. } => told.push(frame)
                 _ => assert false
             }
         }
@@ -126,7 +126,7 @@ test "late frames are skipped, and frames that can't be decoded are broken" {
         screen.show(frame(5, 0, frames[0]))?
         assert drain(mut screen)[0] is .Shown { frame: 5, .. }
         screen.show(frame(4, 0, frames[0]))?
-        assert drain(mut screen) == [.Skipped { frame: 4 }]
+        assert drain(mut screen) == [.Skipped { frame: 4, decoded_us: 0 }]
         screen.show(frame(7, 6, frames[2]))?
         assert drain(mut screen) == [.Broken { frame: 7, last_good: 5 }]
         screen.show(frame(8, 5, frames[1]))?
@@ -212,7 +212,8 @@ test "a layer that nobody sees never makes the caller wait, and every frame is s
         assert Board.look(board).picture() == bloodmoon.picture.Size { width: 640, height: 360 }
         // The window is hidden, so nothing is drawn.
         screen.show(frame(1, 0, frames[0]))?
-        assert screen.poll() == .Some(.Skipped { frame: 1 })
+        let hidden = screen.poll()
+        assert hidden is .Some(.Skipped { frame: 1, decoded_us }) && decoded_us != 0
         Board.change(board) { mut b => b.visible = 1; b.pixels_wide = 640; b.pixels_high = 360 }
         assert screen.poll() is .None
         let told: Vec<u32> = []
@@ -223,7 +224,7 @@ test "a layer that nobody sees never makes the caller wait, and every frame is s
         let until = bloodmoon.seams.PacketClock.now_us() + 5_000_000
         while told.len() < 29 && bloodmoon.seams.PacketClock.now_us() < until {
             if screen.poll() is .Some(e) {
-                match e { .Shown { frame, .. } | .Skipped { frame } => told.push(frame), _ => assert false }
+                match e { .Shown { frame, .. } | .Skipped { frame, .. } => told.push(frame), _ => assert false }
             }
         }
         told.sort()
@@ -298,7 +299,7 @@ test "a stream in real packets over a lossy link shows every frame that can be s
             while shown.len() + skipped.len() < handed.len() && bloodmoon.seams.PacketClock.now_us() < until {
                 match bloodmoon.seams.ViewerSink.poll() {
                     .Some(.Shown { frame, .. }) => shown.push(frame)
-                    .Some(.Skipped { frame }) => skipped.push(frame)
+                    .Some(.Skipped { frame, .. }) => skipped.push(frame)
                     .Some(_) => assert false
                     .None => ()
                 }
@@ -378,7 +379,7 @@ test "on its own thread every frame is told once, and the last one is drawn" {
                 while bloodmoon.seams.ViewerSink.poll() is .Some(e) {
                     match e {
                         .Shown { frame: n, .. } => { told.push(n); last_shown = std.num.max(last_shown, n) }
-                        .Skipped { frame: n } => told.push(n)
+                        .Skipped { frame: n, .. } => told.push(n)
                         .Broken { frame: n, .. } => { told.push(n); broken.push(n) }
                         _ => ()
                     }

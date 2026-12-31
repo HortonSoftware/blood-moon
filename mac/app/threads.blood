@@ -10,6 +10,8 @@ const CONTROL: u32 = 0
 const LOOK: u32 = 1
 /// Looks, and prints its numbers at the end.
 const MEASURE: u32 = 2
+/// The same with HEVC 4:2:0 only, to compare with older numbers.
+const MEASURE_420: u32 = 3
 
 pub shareable extern service Threads {
     @c_symbol("bloodmoon_mac_app_session") fn session() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>

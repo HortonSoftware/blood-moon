@@ -243,13 +243,13 @@ priv fn Screen.settle_frame(mut s: Screen, frame: u32, move picture: Result<bloo
     match held {
         .Ok(h) => {
             if s.held is .Some(old) {
-                if !old.told { s.events.push_back(.Skipped { frame: old.stamps.frame }) }
+                if !old.told { s.events.push_back(.Skipped { frame: old.stamps.frame, decoded_us: old.stamps.ready_us }) }
                 Metal.release(Obj { raw: old.buffer })
             }
             s.held = .Some(h)
             s.dirty = true
         }
-        .Err(.Late) => s.events.push_back(.Skipped { frame })
+        .Err(.Late) => s.events.push_back(.Skipped { frame, decoded_us: 0 })
         .Err(_) => s.events.push_back(.Broken { frame, last_good })
     }
 }
@@ -342,7 +342,7 @@ priv fn Screen.reap(mut s: Screen) needs { std.Unsafe, Metal, bloodmoon.seams.Pa
             .None => { still.push(u); continue }
             .Some(t) => if u.frame != 0 {
                 let ago = ((seconds - t) * 1_000_000.0).to_u64()
-                s.events.push_back(if t <= 0.0 || ago > now { .Skipped { frame: u.frame } }
+                s.events.push_back(if t <= 0.0 || ago > now { .Skipped { frame: u.frame, decoded_us: u.decoded_us } }
                     else { .Shown { frame: u.frame, decoded_us: u.decoded_us, shown_us: now - ago } })
             }
         }
@@ -384,7 +384,7 @@ priv fn Screen.draw(mut s: Screen) needs { std.Unsafe, Metal, bloodmoon.seams.Pa
                 // Nobody can see it. The newest picture is drawn once the window comes back.
                 if s.held is .Some(h) {
                     if !h.told {
-                        s.events.push_back(.Skipped { frame: h.stamps.frame })
+                        s.events.push_back(.Skipped { frame: h.stamps.frame, decoded_us: h.stamps.ready_us })
                         s.held = .Some(Held { told: true, ..h })
                         s.dirty = true
                     }

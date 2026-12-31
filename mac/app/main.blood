@@ -3,7 +3,7 @@
 ///
 ///   Blood Moon                    opens the window
 ///   Blood Moon look               the same, but other computers are only looked at: no key and no pointer goes to them
-///   Blood Moon check SECONDS [NAME]   the same without ever showing the window or taking the focus: prints what happens and,
+///   Blood Moon check SECONDS [NAME [hevc420]]   the same without ever showing the window or taking the focus: prints what happens and,
 ///                                 with NAME, opens that computer. It sends no key and no pointer, and prints the session's numbers.
 namespace bloodmoon.mac.app
 
@@ -28,7 +28,7 @@ priv struct App {
     between: Option<(u64, u64)>,
 }
 
-priv struct Check { seconds: u64, name: str }
+priv struct Check { seconds: u64, name: str, light: bool }
 
 pub fn main() -> u8 {
     provide {
@@ -37,11 +37,11 @@ pub fn main() -> u8 {
     } {
         let args = std.os.args()
         let check: Option<Check> = if args.len() >= 2 && args[0] == "check" {
-            .Some(Check { seconds: std.num.parse_u64(args[1]) ?? 5, name: if args.len() > 2 { args[2].clone() } else { "" } })
+            .Some(Check { seconds: std.num.parse_u64(args[1]) ?? 5, name: if args.len() > 2 { args[2].clone() } else { "" }, light: args.len() > 3 && args[3] == "hevc420" })
         } else { .None }
         let look = args.len() == 1 && args[0] == "look"
-        if !args.is_empty() && !look && check is .None { std.sys.Stdio.eprintln("usage: Blood Moon [look | check SECONDS [NAME]]"); return 2 }
-        run_app(check, if check is .Some(_) { MEASURE } else if look { LOOK } else { CONTROL })
+        if !args.is_empty() && !look && check is .None { std.sys.Stdio.eprintln("usage: Blood Moon [look | check SECONDS [NAME [hevc420]]]"); return 2 }
+        run_app(check, if check is .Some(c) { if c.light { MEASURE_420 } else { MEASURE } } else if look { LOOK } else { CONTROL })
     }
 }
 

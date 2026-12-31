@@ -2,10 +2,11 @@
 namespace bloodmoon.mac.app
 
 /// Passes the news on, and looks for the end.
-priv layer Reporter(mail: u64, session: u64, board: u64, connection: u64): bloodmoon.view.Watcher needs { std.Unsafe, bloodmoon.mac.show.Metal, Threads } {
+priv layer Reporter(mail: u64, session: u64, board: u64, connection: u64, how: u32): bloodmoon.view.Watcher needs { std.sys.Stdio, std.Unsafe, bloodmoon.mac.show.Metal, Threads } {
     fn should_stop() -> bool { bloodmoon.mac.show.Board.look(board).closed != 0 }
     fn hear(news: bloodmoon.view.News) {
         if news is .Connected { .. } | .Lost { bloodmoon.mac.input.tell_connection(connection) }
+        if how >= MEASURE && news is .Stream(_) { std.sys.Stdio.eprintln("$news") }
         post(mail, .News { session, news })
     }
 }
@@ -14,15 +15,16 @@ priv fn run(j: Job) needs {
     std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
     bloodmoon.view.Watcher, Threads, bloodmoon.mac.threads.Threads, bloodmoon.mac.show.SinkMeter, std.sys.Stdio
 } {
+    let light = bloodmoon.wire.CodecSet.new().with(.Hevc420)
     let settings = bloodmoon.session.ViewerSettings {
-        codecs: bloodmoon.wire.CodecSet.new().with(.Hevc444).with(.Hevc420).with(.H264), largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
+        codecs: if j.how == MEASURE_420 { light } else { light.with(.Hevc444).with(.H264) }, largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
         view_only: j.how != CONTROL,
     }
     // Without it a busy Mac lets packets wait here. When macOS says no, the session goes on at the highest ordinary class.
     let promised = bloodmoon.mac.threads.promise_time(4000, 1500)
     let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(settings, host_of(j), random(), 1000)
     match watched {
-        .Ok(r) => if j.how == MEASURE { std.sys.Stdio.eprintln("time promised by macOS: $promised\n${r.text()}${bloodmoon.mac.show.SinkMeter.sink_times().text()}") }
+        .Ok(r) => if j.how >= MEASURE { std.sys.Stdio.eprintln("time promised by macOS: $promised\n${r.text()}${bloodmoon.mac.show.SinkMeter.sink_times().text()}") }
         .Err(_) => post(j.mail, .NoNetwork { session: j.session })
     }
 }
@@ -40,7 +42,7 @@ pub fn session_entry(job: std.ffi.MutPtr<Job>) -> u64 {
             try {
                 provide {
                     bloodmoon.mac.net.MacNet(host_of(j)), bloodmoon.mac.show.MetalThread(.Layer { layer: j.layer, board: j.board })
-                    bloodmoon.mac.input.WindowInput(j.inbox), Reporter(j.mail, j.session, j.board, j.news)
+                    bloodmoon.mac.input.WindowInput(j.inbox), Reporter(j.mail, j.session, j.board, j.news, j.how)
                 } { run(j) }
             } catch {
                 bloodmoon.mac.net.NoSocket { .. } => post(j.mail, .NoNetwork { session: j.session })

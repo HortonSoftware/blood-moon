@@ -85,7 +85,7 @@ priv fn leave(move state: std.sync.Shared<std.sync.Mutex<Stage>>) needs { std.Un
 
 /// Forgets the stream and its pictures. What the window shows stays there.
 priv fn stop_stream(mut s: Stage) needs { std.Unsafe, bloodmoon.win.decode.Com } {
-    if s.waiting is .Some(w) { s.events.push_back(.Skipped { frame: w.frame }) }
+    if s.waiting is .Some(w) { s.events.push_back(.Skipped { frame: w.frame, decoded_us: w.decoded_us }) }
     s.waiting = .None
     let held = s.held
     s.held = .None
@@ -197,7 +197,7 @@ priv fn show_frame(mut s: Stage, frame: bloodmoon.wire.Frame) -> Option<bloodmoo
             return .Some(f)
         }
     }
-    if s.waiting is .Some(old) { s.events.push_back(.Skipped { frame: old.frame }) }
+    if s.waiting is .Some(old) { s.events.push_back(.Skipped { frame: old.frame, decoded_us: old.decoded_us }) }
     s.waiting = .Some(Waiting { frame: frame.frame, decoded_us: bloodmoon.seams.PacketClock.now_us() })
     s.stale = true
     let fault = redraw(mut s)
@@ -229,7 +229,7 @@ priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
     s.stale = done == .Busy || (room.width == 0 && s.stale)
     if done == .Busy { return .None }
     if s.waiting is .Some(w) {
-        s.events.push_back(if done == .Hidden { .Skipped { frame: w.frame } } else {
+        s.events.push_back(if done == .Hidden { .Skipped { frame: w.frame, decoded_us: w.decoded_us } } else {
             .Shown { frame: w.frame, decoded_us: w.decoded_us, shown_us: bloodmoon.seams.PacketClock.now_us() }
         })
     }

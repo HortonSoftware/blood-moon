@@ -35,7 +35,7 @@ ping -i 0.5 "$address" > "$work/ping-pc" & pids+=($!)
 ping -i 0.5 "$router" > "$work/ping-router" & pids+=($!)
 (while :; do uptime | sed 's/.*averages*: //' | cut -d' ' -f1; sleep 5; done) > "$work/load" & pids+=($!)
 ssh "$PC" "typeperf \"\\Processor(_Total)\\% Processor Time\" -si 5 -sc $((${3:-60} / 5))" > "$work/pc-load" & pids+=($!)
-if [ "$1" = app ]; then mac/app/check.sh "$2" "$3" > "$work/run" 2>&1 || true
+if [ "$1" = app ]; then mac/app/check.sh "$2" "$3" ${4:-} > "$work/run" 2>&1 || true
 else mac/view/try.sh "$@" > "$work/run" 2>&1 || true; fi
 count > "$work/b"
 {
