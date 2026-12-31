@@ -64,10 +64,10 @@ pub fn rim(s: Rim) -> Picture {
     let (left, right) = ((w - s.words.to_f32()) * 0.5, (w + s.words.to_f32()) * 0.5)
     let lines: Vec<Line> = []
     if s.stacked {
-        lines.push(Line { words: "NOTHING TO", left, right, top: 0.0, apart: 5.0, space: 17.0 })
-        lines.push(Line { words: "DOWNLOAD YET", left, right, top: 0.0, apart: 5.0, space: 17.0 })
+        lines.push(Line { words: "DOWNLOAD", left, right, top: 0.0, apart: 5.0, space: 17.0 })
+        lines.push(Line { words: "BLOOD MOON", left, right, top: 0.0, apart: 5.0, space: 17.0 })
     } else {
-        lines.push(Line { words: "NOTHING TO DOWNLOAD YET", left, right, top: 0.0, apart: 5.0, space: 17.0 })
+        lines.push(Line { words: "DOWNLOAD BLOOD MOON", left, right, top: 0.0, apart: 5.0, space: 17.0 })
     }
     // From the foot up.
     let foot = s.high.to_f32() - 14.0

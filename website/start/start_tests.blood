@@ -24,12 +24,20 @@ test "no picture has more colours than its file can hold" {
     }
 }
 
-test "the page says that it is not out and whose it is not, once each" {
+test "the page says that it is early and whose it is not, once each" {
     let html = said()
-    assert std.text.split(html, "not out yet").len() == 2
+    assert std.text.split(html, "this is an early version").len() == 2
     assert std.text.split(html, "not connected with Anomaly").len() == 2
-    assert std.text.split(html, "Nothing to download yet").len() == 2
-    assert !html.contains("<button") && !html.contains("<form") && !html.contains(" download=")
+    assert !html.contains("<button") && !html.contains("<form") && !html.contains("Nothing to download")
+}
+
+test "the downloads have the names that the release script makes, and always the newest" {
+    let html = said()
+    let made = provide { std.sys.SystemFs } { std.sys.Fs.read_text("../scripts/release.sh")? }
+    for f in ["Blood-Moon-Mac.dmg", "Blood-Moon-Windows-Setup.exe", "SHA256SUMS.txt"] {
+        assert std.text.split(html, "href=\"https://github.com/HortonSoftware/blood-moon/releases/latest/download/$f\"").len() == 2
+        assert made.contains("out/release/$f ") || made.contains("out/release/$f\n")
+    }
 }
 
 test "every address on the page works below a folder" {

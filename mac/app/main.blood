@@ -3,9 +3,10 @@
 ///
 ///   Blood Moon                    opens the window
 ///   Blood Moon look               the same, but other computers are only looked at: no key and no pointer goes to them
-///   Blood Moon check SECONDS [NAME [hevc420 | low]]   the same without ever showing the window or taking the focus: prints what happens and,
+///   Blood Moon check SECONDS [NAME [hevc420 | CHOICES]]   the same without ever showing the window or taking the focus: prints what happens and,
 ///                                 with NAME, opens that computer. It sends no key and no pointer, and prints the session's numbers.
-///                                 `low` picks Low in the settings after half the time.
+///                                 CHOICES, such as `high+low+20/30/1440/h264`, are picked in the settings one after the other in equal
+///                                 parts of the time: see `bloodmoon.choice.from_word`.
 namespace bloodmoon.mac.app
 
 /// A session whose thread runs. After `End` it may take a moment until it is over.
@@ -31,7 +32,7 @@ priv struct App {
     between: Option<(u64, u64)>,
 }
 
-priv struct Check { seconds: u64, name: str, light: bool, low: bool }
+priv struct Check { seconds: u64, name: str, light: bool, choices: Vec<bloodmoon.choice.Choice> }
 
 pub fn main() -> u8 {
     provide {
@@ -40,10 +41,18 @@ pub fn main() -> u8 {
     } {
         let args = std.os.args()
         let check: Option<Check> = if args.len() >= 2 && args[0] == "check" {
-            .Some(Check { seconds: std.num.parse_u64(args[1]) ?? 5, name: if args.len() > 2 { args[2].clone() } else { "" }, light: args.len() > 3 && args[3] == "hevc420", low: args.len() > 3 && args[3] == "low" })
+            let light = args.len() > 3 && args[3] == "hevc420"
+            let choices: Vec<bloodmoon.choice.Choice> = []
+            if args.len() > 3 && !light {
+                for word in args[3].split("+") {
+                    let .Some(c) = bloodmoon.choice.from_word(word) else { std.sys.Stdio.eprintln("no choice: $word"); return 2 }
+                    choices.push(c)
+                }
+            }
+            .Some(Check { seconds: std.num.parse_u64(args[1]) ?? 5, name: if args.len() > 2 { args[2].clone() } else { "" }, light, choices })
         } else { .None }
         let look = args.len() == 1 && args[0] == "look"
-        if !args.is_empty() && !look && check is .None { std.sys.Stdio.eprintln("usage: Blood Moon [look | check SECONDS [NAME [hevc420 | low]]]"); return 2 }
+        if !args.is_empty() && !look && check is .None { std.sys.Stdio.eprintln("usage: Blood Moon [look | check SECONDS [NAME [hevc420 | CHOICES]]]"); return 2 }
         run_app(check, if check is .Some(c) { if c.light { MEASURE_420 } else { MEASURE } } else if look { LOOK } else { CONTROL })
     }
 }
@@ -80,6 +89,7 @@ priv fn run_app(check: Option<Check>, how: u32) -> u8 needs {
     let told = ""
     let asked = false
     let menu = false
+    let picked: u64 = 0
     while r.next(mut a, shell, { _, a, mut v => bloodmoon.app.draw(a.s, mut v) }, update) {
         round(mut a, mut r)
         if !menu {
@@ -95,9 +105,10 @@ priv fn run_app(check: Option<Check>, how: u32) -> u8 needs {
                 round(mut a, mut r)
                 r.invalidate_all()
             }
-            if c.low && a.s.choice.preset != .Low && std.sys.Clock.now() - began > c.seconds * 500_000_000 {
-                if bloodmoon.app.step(mut a.s, .Pick(.Low)) is .Some(act) { a.acts.push(act) }
+            if picked < c.choices.len() && std.sys.Clock.now() - began >= c.seconds * 1_000_000_000 * picked / c.choices.len() {
+                pick(mut a, c.choices[picked])
                 round(mut a, mut r)
+                picked += 1
             }
             if std.sys.Clock.now() - began > c.seconds * 1_000_000_000 { r.request_quit() }
         }
@@ -109,6 +120,18 @@ priv fn run_app(check: Option<Check>, how: u32) -> u8 needs {
     r.close()
     if unseen { let _ = Threads.join(finder, 0) }
     0
+}
+
+/// Presses what a person would press for this choice.
+priv fn pick(mut a: App, c: bloodmoon.choice.Choice) {
+    let steps: Vec<bloodmoon.app.Msg> = if c.advanced { [.Rate(c.custom.rate), .Lines(c.custom.lines), .Codec(c.custom.codec)] } else { [.Pick(c.preset)] }
+    if c.advanced { for _ in bloodmoon.choice.MEGABITS { steps.push(.Bits { up: true }) } }
+    for m in steps {
+        // Up or down, until it is there.
+        let n = a.s.choice.numbers().megabits
+        let to: bloodmoon.app.Msg = if m is .Bits { .. } { if n == c.custom.megabits { continue }; .Bits { up: n < c.custom.megabits } } else { m }
+        if bloodmoon.app.step(mut a.s, to) is .Some(act) { a.acts.push(act) }
+    }
 }
 
 priv fn picture_text(a: App) -> str needs { std.Unsafe, bloodmoon.mac.show.Metal } {

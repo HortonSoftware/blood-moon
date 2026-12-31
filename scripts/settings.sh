@@ -5,7 +5,7 @@ settings_file="$(git rev-parse --show-toplevel)/local.env"
 if [ -f "$settings_file" ]; then
   while IFS='=' read -r settings_name settings_value || [ -n "$settings_name" ]; do
     case "$settings_name" in
-      PC|PC_ROOT|MAC_TOOLS|STUDY) printenv "$settings_name" >/dev/null || export "$settings_name=$settings_value" ;;
+      PC|PC_ROOT|MAC_TOOLS|STUDY|NOTARY_PROFILE) printenv "$settings_name" >/dev/null || export "$settings_name=$settings_value" ;;
       ''|'#'*) ;;
       *) echo "local.env: unknown setting $settings_name" >&2 ;;
     esac

@@ -1,6 +1,10 @@
 //! What the page says. Nothing here moves: the Moon at the top is site/app.blood.
 namespace start
 
+priv const SOURCE: str = "https://github.com/HortonSoftware/blood-moon"
+/// `scripts/release.sh` of the app makes files with these names, and they never change.
+priv const NEWEST: str = "https://github.com/HortonSoftware/blood-moon/releases/latest"
+
 fn page(wasm: str, mut v: web.View<()>) {
     ink(mut v)
     v.link("#what", web.Attrs { class: "skip" }) { v => v.text("Skip to what it is") }
@@ -8,7 +12,7 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.nav(class: "corner", label: "Links") { v =>
             v.link("#today") { v => v.text("what works today") }
             v.span(class: "between", decorative: true) { _v => }
-            v.link("https://blood-lang.org/") { v => v.text("blood lang") }
+            v.link(SOURCE) { v => v.text("source") }
         }
         v.div(class: "sky") { v =>
             part(mut v, "img", [("src", "moon.png"), ("class", "still"), ("alt", "A huge moon, printed in red dots. The shadow of the Earth lies over most of it. About a third is still white."), ("width", "${moon.SIZE}"), ("height", "${moon.SIZE}"), ("fetchpriority", "high")])
@@ -23,30 +27,76 @@ fn page(wasm: str, mut v: web.View<()>) {
         }
         v.div(class: "words") { v =>
             v.div(class: "lead") { v =>
-                v.p { v => v.text("a remote desktop app, being made so you can use your own computers from any of them.") }
+                v.p { v => v.text("a remote desktop app. see your Windows PC on your Mac, and use it from there.") }
                 v.p { v =>
-                    stamp(mut v, "one app")
+                    stamp(mut v, "one click")
                     stamp(mut v, "no PIN")
                 }
             }
             v.div(class: "state") { v =>
+                v.p { v => plate(mut v, "#download", "Download") }
                 v.p { v =>
-                    hot(mut v, "not out yet.")
-                    v.text(" it is being built now. this page says what it is being made to do.")
+                    v.text("version 0.1.0, ")
+                    hot(mut v, "an early one.")
+                    v.text(" free, and open source.")
                 }
             }
         }
     }
     v.main { v =>
+        v.section(id: "download") { v =>
+            v.h2 { v => v.text("Download") }
+            v.div { v =>
+                v.div(class: "two") { v =>
+                    v.div { v =>
+                        v.p(class: "say") { v => v.text("the Mac you sit at") }
+                        v.p(class: "get") { v => plate(mut v, "$NEWEST/download/Blood-Moon-Mac.dmg", "Blood Moon for Mac") }
+                        v.p(class: "more") { v => v.text("it looks and controls. needs macOS 15 or newer and Apple silicon, so M1 or later. signed, and checked by Apple.") }
+                    }
+                    v.div { v =>
+                        v.p(class: "say") { v => v.text("the PC you want to use") }
+                        v.p(class: "get") { v => plate(mut v, "$NEWEST/download/Blood-Moon-Windows-Setup.exe", "Blood Moon for Windows") }
+                        v.p(class: "more") { v => v.text("it shares its screen. needs Windows 11, an NVIDIA graphics card, and an administrator to install it.") }
+                    }
+                }
+                v.el("ol", web.Attrs { class: "steps" }) { v =>
+                    v.li { v => v.span { v =>
+                        v.text("install ")
+                        v.link("https://tailscale.com/download", web.Attrs { class: "go" }) { v => v.text("Tailscale") }
+                        v.text(" on both, and sign in to the same account.")
+                    } }
+                    v.li { v => v.span { v => v.text("run the setup on the PC.") } }
+                    v.li { v => v.span { v => v.text("open Blood Moon on the Mac, and click the PC.") } }
+                }
+                v.p(class: "more") { v =>
+                    hot(mut v, "Windows will warn you,")
+                    v.text(" because the setup is not signed: choose More info, then Run anyway.")
+                }
+                v.p(class: "more") { v =>
+                    hot(mut v, "this is an early version.")
+                    v.text(" nobody outside has checked its security. it relies on Tailscale to keep strangers out.")
+                }
+                v.p(class: "more") { v =>
+                    v.link("$NEWEST/download/SHA256SUMS.txt", web.Attrs { class: "go" }) { v => v.text("SHA-256 sums") }
+                    v.text(", ")
+                    v.link(NEWEST, web.Attrs { class: "go" }) { v => v.text("what is new") }
+                    v.text(", ")
+                    v.link(SOURCE, web.Attrs { class: "go" }) { v => v.text("source") }
+                    v.text(" under the ")
+                    v.link("$SOURCE/blob/main/LICENSE", web.Attrs { class: "go" }) { v => v.text("MIT licence") }
+                    v.text(".")
+                }
+            }
+        }
         v.section(id: "what") { v =>
-            v.h2 { v => v.text("One app") }
+            v.h2 { v => v.text("One click") }
             v.div { v =>
                 v.p(class: "say") { v =>
-                    v.text("put the ")
-                    stamp(mut v, "same app")
-                    v.text(" on each computer. pick one from the list, and its screen will open.")
+                    v.text("your computers are in a list. ")
+                    stamp(mut v, "click one")
+                    v.text(", and its screen opens. your keyboard and mouse work there.")
                 }
-                v.p(class: "more") { v => v.text("first comes a Windows PC with an NVIDIA graphics card, used from a Mac. sharing a Mac comes last. a phone will be able to look and type, but not be shared.") }
+                v.p(class: "more") { v => v.text("the PC starts sharing by itself when you sign in to Windows. one computer looks at a time: a second one takes over.") }
             }
         }
         v.section { v =>
@@ -54,12 +104,12 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.div { v =>
                 both(mut v, "code", "code", press.code(false), press.code(true), "A row of digits. A dark moon stands in front of them, and the middle ones are gone.")
                 v.p(class: "say") { v =>
-                    v.text("your own computers will let you in. there will be ")
+                    v.text("your own computers let you in. there is ")
                     stamp(mut v, "no code")
                     v.text(" to carry from one screen to the other.")
                 }
-                v.p(class: "more") { v => v.text("it will need Tailscale, a private network you sign in to. that already knows which computers are yours. it is being made to refuse everybody else.") }
-                v.p(class: "more") { v => v.text("it will check whose computer is asking, not who is sitting at it.") }
+                v.p(class: "more") { v => v.text("Tailscale is a private network you sign in to. it already knows which computers are yours, and everybody else is refused.") }
+                v.p(class: "more") { v => v.text("it checks whose computer is asking, not who is sitting at it.") }
             }
         }
         v.section { v =>
@@ -67,11 +117,11 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.div(class: "keys") { v =>
                 v.div { v =>
                     v.p(class: "say") { v =>
-                        v.text("the number pad will type ")
+                        v.text("the number pad is made to type ")
                         stamp(mut v, "numbers")
                         v.text(", not arrows. whatever the other computer is set to.")
                     }
-                    v.p(class: "more") { v => v.text("shortcuts with the Windows key will go to the computer you choose.") }
+                    v.p(class: "more") { v => v.text("shortcuts with the Windows key are made to reach the PC.") }
                     v.p(class: "more") { v =>
                         hot(mut v, "later.")
                         v.text(" one button will lock the computer you are looking at, not the one you are sitting at.")
@@ -81,17 +131,18 @@ fn page(wasm: str, mut v: web.View<()>) {
             }
         }
         v.section { v =>
-            v.h2 { v => v.text("A screen that fits") }
+            v.h2 { v => v.text("A sharp screen") }
             v.div { v =>
                 both(mut v, "screens", "screens", press.screens(false), press.screens(true), "The same red moonrise on screens of different shapes. It fills each of them.")
                 v.p(class: "say") { v =>
-                    v.text("the other computer will ")
-                    stamp(mut v, "fill your screen")
-                    v.text(". no black bars, no tiny text.")
+                    v.text("up to 60 pictures a second, in ")
+                    stamp(mut v, "full colour")
+                    v.text(", so that small text stays sharp.")
                 }
+                v.p(class: "more") { v => v.text("pick low, medium or high to suit your network, or set the numbers yourself. when the connection gets worse, the picture follows.") }
                 v.p(class: "more") { v =>
                     hot(mut v, "later.")
-                    v.text(" on a laptop you will get the shape of a laptop screen, on a phone that of a phone. the phone will have a keyboard button that is always in sight.")
+                    v.text(" the PC will take the shape of the screen you look at it on, a phone's too. no black bars, no tiny text.")
                 }
             }
         }
@@ -101,9 +152,9 @@ fn page(wasm: str, mut v: web.View<()>) {
                 v.p(class: "say") { v =>
                     v.text("Blood is a ")
                     stamp(mut v, "new language")
-                    v.text(" for writing programs. the app is being written in it, at both ends.")
+                    v.text(" for writing programs. the app is written in it, at both ends.")
                 }
-                v.p(class: "more") { v => v.text("a few small pieces that Windows, Android and Blood's own window library need are in other languages.") }
+                v.p(class: "more") { v => v.text("a few small pieces of Blood's own window library are in other languages.") }
                 v.p(class: "more") { v =>
                     v.text("this page is Blood too, but for the small loader that starts it. the moon, the letters and the keys were drawn by a program, dot by dot. ")
                     v.link("https://blood-lang.org/", web.Attrs { class: "go" }) { v => v.text("blood-lang.org") }
@@ -113,7 +164,7 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.section(id: "today") { v =>
             v.div { v =>
                 v.h2 { v => v.text("Where it stands") }
-                v.p(class: "day") { v => v.text("on December 30, 2026.") }
+                v.p(class: "day") { v => v.text("version 0.1.0, on December 31, 2026.") }
             }
             v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li { v =>
                 picture(mut v, "phase-${STAND[i].0}", "", press.phase(press.LIT[STAND[i].0]), 2, "")
@@ -122,28 +173,30 @@ fn page(wasm: str, mut v: web.View<()>) {
             } } }
         }
     }
-    v.p(class: "rim") { v => v.el("picture") { v =>
+    v.p(class: "rim") { v => v.link("#download") { v => v.el("picture") { v =>
         part(mut v, "source", [("media", "(min-width: 1256px)"), ("srcset", "rim-wide.png"), ("width", "${press.RIM_WIDE.wide * 2}"), ("height", "${press.RIM_WIDE.high * 2}")])
         part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "rim-middle.png"), ("width", "${press.RIM_MIDDLE.wide * 2}"), ("height", "${press.RIM_MIDDLE.high * 2}")])
-        part(mut v, "img", [("src", "rim-phone.png"), ("alt", "Nothing to download yet."), ("width", "${press.RIM_PHONE.wide}"), ("height", "${press.RIM_PHONE.high}")])
-    } }
+        part(mut v, "img", [("src", "rim-phone.png"), ("alt", "Download Blood Moon"), ("width", "${press.RIM_PHONE.wide}"), ("height", "${press.RIM_PHONE.high}")])
+    } } }
     v.footer { v =>
         v.p { v => v.text("unofficial. not connected with Anomaly, the makers of Blood.") }
         v.p { v => v.link("licences.txt", web.Attrs { class: "go" }) { v => v.text("fonts and licences") } }
     }
 }
 
-/// Which of the small moons, what, and how far that is. As of December 30, 2026.
+/// Which of the small moons, what, and how far that is. As of December 31, 2026.
 priv const STAND: [(u64, str, str); 6] = [
-    (0, "a Windows screen as video, played on a Mac.", "works in a trial."),
-    (0, "both joined: a Windows PC, seen from a Mac.", "works in a trial, not yet in a window."),
-    (1, "and used: its keys and its pointer.", "being built now"),
+    (0, "a Windows PC, seen and used from a Mac.", "works."),
+    (1, "the number pad and the Windows key.", "being tried"),
+    (1, "on other networks and other PCs than ours.", "being tried"),
     (2, "sound, copy and paste.", "next."),
-    (3, "using it from Windows, then the lock screen.", "after that."),
-    (3, "phones, then a screen that fits, then sharing a Mac.", "later.")
+    (3, "the lock screen. for now the PC has to be unlocked.", "after that."),
+    (3, "using it from Windows, phones, sharing a Mac.", "later.")
 ]
 
 priv fn stamp(mut v: web.View<()>, words: str) { v.span(class: "stamp") { v => v.text(words) } }
+/// A link on a plate of red ink.
+priv fn plate(mut v: web.View<()>, to: str, words: str) { v.link(to, web.Attrs { class: "stamp plate" }) { v => v.text(words) } }
 /// Red words, for what is not there yet.
 priv fn hot(mut v: web.View<()>, words: str) { v.span(class: "hot") { v => v.text(words) } }
 

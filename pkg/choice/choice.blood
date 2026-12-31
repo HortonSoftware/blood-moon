@@ -89,3 +89,12 @@ priv fn number(s: str, most: u64) -> Option<u64> {
     let n = try { Option.Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } | std.Overflow { .. } => Option<u64>.None }
     if n is .Some(x) && x > most { .None } else { n }
 }
+
+/// For trials: `low`, `medium` or `high`, or MEGABITS/RATE/LINES/CODEC such as `20/30/1440/hevc420`.
+pub fn from_word(word: str) -> Option<Choice> {
+    let line = match word {
+        "low" | "medium" | "high" => "1 basic $word 40 60 0 hevc444"
+        _ => "1 advanced high ${word.replace("/", " ")}"
+    }
+    from_text(line)
+}

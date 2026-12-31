@@ -1,6 +1,7 @@
 # Installs into a folder beside it instead of Program Files and the Start menu, and removes it again. Setup prints what it
 # would do to Windows itself and does none of it. It also lets Windows read the task without storing it. No window opens.
 # Build with scripts\build-setup.cmd first and copy this file into out\.
+param([Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Continue'
 $own = "$PSScriptRoot\trial-setup"; $from = "$own\downloads"; $programs = "$own\programs"
 if (Test-Path $own) { Remove-Item -Recurse -Force $own }
@@ -20,7 +21,7 @@ function Windows-Now {
 $before = Windows-Now
 
 $v = (Get-Item $new).VersionInfo
-Check 'Windows reads its name, version and maker' ($v.FileDescription -eq 'Blood Moon Setup' -and $v.ProductVersion -eq '0.1.0' -and $v.CompanyName -eq 'Horton Software')
+Check 'Windows reads its name, version and maker' ($v.FileDescription -eq 'Blood Moon Setup' -and $v.ProductVersion -eq $Version -and $v.CompanyName -eq 'Horton Software')
 Add-Type -AssemblyName System.Drawing
 Check 'and its icon' ([System.Drawing.Icon]::ExtractAssociatedIcon($new).Width -eq 32)
 

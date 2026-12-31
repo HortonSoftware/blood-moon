@@ -101,7 +101,7 @@ change. No setting is changed. `scroll@12 420 12 40 0 0`, five runs of each kind
 - A 1440p mode or any other mode, an idle processor, and Sunshine streaming at the same time.
 - Lock screen, administrator prompts, and losing the screen. The code reopens everything and says so, but it never ran for real.
 - A live pointer: Windows reported none during the runs. Only the conversion of its image has tests.
-- Failures of the encoder half way, a stream longer than three minutes, memory use over time, and the main PC.
+- Failures of the encoder half way, a stream longer than three minutes, memory use over time, and another PC.
 
 ## Limits
 

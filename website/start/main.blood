@@ -2,7 +2,7 @@
 namespace start
 
 priv const ADDRESS: str = "https://hortonsoftware.github.io/blood-moon/"
-priv const ABOUT: str = "A remote desktop app, written in Blood, being made so that you can use your own computers from any of them. It is not out yet."
+priv const ABOUT: str = "A remote desktop app, written in Blood. See your Windows PC on your Mac, and use it from there. An early version, free and open source."
 priv const POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
 
 pub fn main() -> u8 {
@@ -66,7 +66,7 @@ priv fn whole() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let wasm = file("page.wasm")?
     let card = web.Social { card: .LargeImage, site_name: "Blood Moon", image: "${ADDRESS}card.png", image_width: 1200, image_height: 630, image_alt: "BLOOD MOON, cut out of a huge red moon" }
     let head = web.Head {
-        title: "Blood Moon: your computers, from any of them"
+        title: "Blood Moon: your PC, on your Mac"
         description: ABOUT
         canonical: ADDRESS
         icons: web.Icons { svg: "favicon.svg", apple: "touch-icon.png" }

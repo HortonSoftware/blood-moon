@@ -31,6 +31,10 @@ pub enum News {
 @derive(Copy)
 priv struct Trip { frame: u32, shown_us: u64, encoded_us: u64, whole_us: u64 }
 
+/// What came between one answer about the picture's settings and the next.
+@derive(Copy)
+priv struct Part { use: bloodmoon.wire.PictureUse, from_us: u64, to_us: u64, frames: u64, bytes: u64, broken: u64 }
+
 /// Everything that was counted and measured. It holds numbers only.
 pub struct Record {
     /// Frames that came whole, and how many of those were complete pictures.
@@ -72,6 +76,7 @@ pub struct Record {
     /// From the first `Hello` to the first picture.
     pub start_us: u64,
     pub numbers: bloodmoon.session.ViewerNumbers,
+    priv parts: Vec<Part>,
     priv trips: std.VecDeque<Trip>,
     priv first_us: u64,
     priv last_us: u64,
@@ -85,7 +90,7 @@ pub struct Record {
 priv fn record_new(numbers: bloodmoon.session.ViewerNumbers) -> Record {
     Record {
         frames: 0, complete: 0, bytes: 0, shown: 0, again: 0, skipped: 0, broken: 0, encode: none(), way: none(), decode: none(), draw: none(), total: none(),
-        between: none(), ready: none(), ready_between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, trips: std.VecDeque.new(),
+        between: none(), ready: none(), ready_between: none(), round_trip: none(), doubt: none(), sizes: none(), rounds: none(), seconds: [], acts: 0, acts_dropped: 0, start_us: 0, numbers, parts: [], trips: std.VecDeque.new(),
         first_us: 0, last_us: 0, drawn_us: 0, ready_shown_us: 0, ready_us: 0,
     }
 }
@@ -140,7 +145,11 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
                     bloodmoon.seams.ViewerSink.status(s)
                     Watcher.hear(.Status(s))
                 }
-                .Picture(use) => Watcher.hear(.Picture(use))
+                .Picture(use) => {
+                    let at = bloodmoon.seams.PacketClock.now_us()
+                    if r.parts.len() < 1000 { r.parts.push(Part { use, from_us: at, to_us: at, frames: 0, bytes: 0, broken: r.broken }) }
+                    Watcher.hear(.Picture(use))
+                }
                 .PictureFixed => Watcher.hear(.PictureFixed)
                 .Stream(c) => {
                     Watcher.hear(.Stream(c))
@@ -211,6 +220,12 @@ priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, mut s: Shown, move
     r.bytes += f.data.len()
     if f.base == 0 { r.complete += 1 }
     r.sizes.add(f.data.len())
+    if !r.parts.is_empty() {
+        let last = r.parts.len() - 1
+        r.parts[last].frames += 1
+        r.parts[last].bytes += f.data.len()
+        r.parts[last].to_us = bloodmoon.seams.PacketClock.now_us()
+    }
     r.encode.gap(f.encoded_us, f.shown_us)
     if r.trips.len() >= 64 { let _ = r.trips.pop_front() }
     let number = f.frame
@@ -311,6 +326,12 @@ pub fn Record.text(r: Record) -> str {
     out.push(r.doubt.line("clocks compared: wrong by at most"))
     out.push(r.rounds.line("one round of the viewer's loop"))
     out.push(r.sizes.plain("bytes in a frame"))
+    for i in 0..r.parts.len() {
+        let p = r.parts[i]
+        let us = std.num.max(p.to_us - p.from_us, 1)
+        let after = if i + 1 < r.parts.len() { r.parts[i + 1].broken } else { r.broken }
+        out.push("settings ${p.use}: for ${us / 1000} ms came ${bloodmoon.meter.hundredths(p.frames * 100_000_000 / us)} frames a second, ${bloodmoon.meter.hundredths(p.bytes * 800 / us)} Mbit/s, decode errors ${after - p.broken}\n")
+    }
     out.push("packets from the host ${n.sent}, came ${n.came}, lost ${n.sent - n.came}; asked for missing parts ${n.asked} times, frames given up ${n.given_up}, packets refused ${n.bad_packets} ${n.last_bad}\n")
     out.push("megabytes of picture ${bloodmoon.meter.hundredths(r.bytes / 10_000)}; acts sent ${r.acts}, not sent ${r.acts_dropped}\n")
     out

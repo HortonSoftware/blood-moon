@@ -37,7 +37,7 @@ The design's checks:
 |---|---|---|
 | 1 | Number pad types 0 to 9 in Notepad with Num Lock off | **unproven**. `win/typeproof/run.ps1 -Type` is ready for an agreed time |
 | 2 | Back after sleep and after a Tailscale restart, no key stuck | **unproven**. Only the 4 second stop was tried; its held key was let go |
-| 3 | The work Mac and a program on the PC are refused | Program: **done**. Work Mac: **unproven**, only the rule's tests |
+| 3 | Another user's Mac and a program on the PC are refused | Program: **done**. That Mac: **unproven**, only the rule's tests |
 | 4 | A second device takes over | **unproven**. A second copy of the app on the same Mac did, and the first one said so |
 | 5 | One hour with the meter, Sunshine installed | **unproven**. The longest run was 150 seconds. The meter is done |
 | 6 | Its owner uses it for real work | **missing** |

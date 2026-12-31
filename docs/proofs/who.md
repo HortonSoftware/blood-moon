@@ -8,7 +8,7 @@ address to the supervisor, which asked the real Tailscale service and answered. 
 | The MacBook, by its IPv4 and its IPv6 address | Allowed |
 | Two other devices of the same person | Allowed |
 | The host itself, by both Tailscale addresses and by loopback | Refused, `ThisComputer` |
-| The work Mac, the one device here that belongs to another user | Refused, `OtherUser` |
+| A Mac that belongs to another user | Refused, `OtherUser` |
 | An unused Tailscale address, a home-network one, an internet one | Refused, `Unknown` |
 | Everybody, with the client pointed at a pipe that isn't there | Refused, `Unknown` (loopback: `ThisComputer`) |
 
@@ -81,7 +81,7 @@ answer is this computer's own Tailscale IPv4 address, or that there is none.
 
 - **Tailscale was not stopped.** The missing pipe and the pretend services stand in for it. The states "Stopped" and
   "NeedsLogin" were tested with made-up replies only.
-- **No shared or tagged device was there to ask about.** The work Mac shows up as another user's device, without the share
+- **No shared or tagged device was there to ask about.** That other Mac shows up as another user's device, without the share
   mark. The rules for shared and tagged devices are tested with made-up replies, written to Tailscale's field names
   `Sharer` and `Tags`. Before relying on them, ask once about a real one of each.
 - **The worker's few rights are the proof's, not the product's.** It removed its own privileges and lowered itself to

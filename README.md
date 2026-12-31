@@ -1,104 +1,42 @@
 # Blood Moon
 
-One app that shows and controls your own computers from each other, written in [Blood](https://blood-lang.org/). First: the AI PC's screen on the MacBook.
+A remote desktop app: see your Windows PC on your Mac, and use it from there. Written in [Blood](https://blood-lang.org/).
 
-- The design: `DESIGN.md` in the folder of the study, `STUDY` in `local.env`. It is not in this repo
-- Where it stands: [PLAN.md](PLAN.md). Measurements: [docs/proofs](docs/proofs)
-- What the parts agree on: [docs/CONTRACTS.md](docs/CONTRACTS.md)
-- Install, block a device, run for long: [docs/RUNNING.md](docs/RUNNING.md)
-- Compiler and tools: [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md)
-- The website: [website](website), a workspace of its own. The app draws with its `moon` and `press`
+**[Download](https://github.com/HortonSoftware/blood-moon/releases/latest)** · [Website](https://hortonsoftware.github.io/blood-moon/)
 
-State: the app lists the computers, opens the AI PC's screen on the MacBook, and its keyboard and mouse work there. Its owner has used it.
-What is done and what isn't: [PLAN.md](PLAN.md). Licence: [MIT](LICENSE), and [third-party notices](THIRD-PARTY-NOTICES.md).
+**This is an early version, and nobody has audited its security.** It relies on [Tailscale](https://tailscale.com/) for encryption and to
+know whose computer is calling. Read [SECURITY.md](SECURITY.md) before you use it.
 
-## Settings
+## What you need
 
-```sh
-cp local.env.example local.env            # once, in the main checkout, then fill it in. Git ignores it, and all worktrees use it
-```
+| | |
+|---|---|
+| The Mac you sit at | Apple silicon, macOS 15 or newer. Tried on macOS 27 only |
+| The PC you want to use | Windows 11, an NVIDIA graphics card with its driver, an administrator to install it. Tried on one PC |
+| Both | Tailscale, signed in to the same account |
 
-## Check, test, build
+## Get going
 
-On the Mac, in any checkout:
+1. Install Tailscale on both, and sign in to the same account.
+2. On the PC, run `Blood-Moon-Windows-Setup.exe`. It is not signed, so Windows warns you: choose **More info**, then **Run anyway**.
+3. On the Mac, open `Blood-Moon-Mac.dmg`, drag Blood Moon to Applications, open it, and click your PC.
 
-```sh
-scripts/check.sh                  # check, lint and test the app
-scripts/build-app.sh              # out/Blood Moon.app, for this Mac only. Opens nothing
-scripts/website.sh check          # the same for the website
-scripts/website.sh build          # makes website/docs again; -- --dev is faster
-```
+The PC shares its screen from then on, whenever you are signed in to Windows. To remove it: Windows' Settings, Apps, Blood Moon.
 
-or one at a time:
+To block a device of yours, such as a lost laptop, run this on the PC. No restart is needed:
 
-```sh
-. scripts/env.sh                  # our compiler, for this shell only
-blood check --all-errors
-blood lint
-blood test                        # everything; `blood test bloodmoon.wire` for one package, -k TEXT for some tests
-blood build bloodmoon.NAME.main -o out/NAME      # for a package with a `pub fn main`
-```
+    "C:\Program Files\Blood Moon\bloodmoon-setup.exe" block ITS-TAILSCALE-ADDRESS
 
-On the AI PC, started from the Mac. This copies the working tree to `PC_ROOT\src\BRANCH` first, without the website's pages:
+## What it can't do yet
 
-```sh
-scripts/to-windows.sh 'scripts\check.cmd'
-scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.NAME.main -o out\NAME.exe'
-```
+Sound, copy and paste, the lock screen and Windows' administrator questions, more than one screen, sharing a Mac, and phones. It doesn't
+update itself. What was tried and what wasn't: [PLAN.md](PLAN.md).
 
-## Try it
+## Build it
 
-```sh
-scripts/to-windows.sh 'scripts\build-setup.cmd'  # out\bloodmoon-setup.exe, the one file for a person with Windows. Installs nothing
-scripts/build-share.sh                    # once in each checkout, and after changes: builds the host's program on the AI PC
-mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
-mac/app/check.sh                          # the whole app against the AI PC, without showing it
-mac/app/open.sh look                      # OPENS THE APP here and takes the focus. It only looks
-mac/app/open.sh control                   # the same, and this keyboard and mouse work on the PC. Ask at both computers first
-mac/view/try.sh window desktop 300        # opens a window here and takes the focus. It only looks
-mac/view/try.sh control desktop 300       # the same, and this keyboard and mouse work on the PC. Ask at both computers first
-```
+See [docs/BUILDING.md](docs/BUILDING.md).
 
-The PC has one screen, one encoder in use and one port 24870, so only one checkout can measure at a time. A second one is refused.
+## Licence
 
-## Layout
-
-| Folder | Package | Holds | State |
-|---|---|---|---|
-| `pkg/product` | `bloodmoon.product` | The name, and everything made from it | done |
-| `pkg/picture` | `bloodmoon.picture` | `Picture`: a picture on the graphics card | done |
-| `pkg/wire` | `bloodmoon.wire` | Every message and its parser | done |
-| `pkg/choice` | `bloodmoon.choice` | Low, Medium, High, and each number of the picture | done |
-| `pkg/seams` | `bloodmoon.seams` | The interfaces between the parts | done |
-| `pkg/sim` | `bloodmoon.sim` | Simulated clock, network, screen and window | done |
-| `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |
-| `pkg/who` | `bloodmoon.who` | Tailscale lookup and the rule for who may come in | done |
-| `pkg/stream` | `bloodmoon.stream` | HEVC and H.264 headers | done |
-| `pkg/keys` | `bloodmoon.keys` | Key tables, number pad, Caps Lock | done |
-| `win/capture`, `win/encode` | `bloodmoon.win.*` | The host's side on Windows | done |
-| `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows, and which are down when a program crashes | done |
-| `win/typeproof` | `bloodmoon.win.typeproof` | The number pad in Notepad, for an agreed time | not run |
-| `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
-| `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
-| `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |
-| `mac/plain`, `win/plain` | `bloodmoon.mac.plain`, `bloodmoon.win.plain` | Plain UDP between the two computers, to compare with | done |
-| `win/host` | `bloodmoon.win.host` | The host as it is installed: supervisor and worker | done, real keys only through `share` so far |
-| `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, quit | done, never clicked |
-| `win/door` | `bloodmoon.win.door` | The thread that asks who is calling | done |
-| `win/setup` | `bloodmoon.win.setup` | The one file to download: installs, updates, removes, blocks a device | never installed for real |
-| `win/pack` | `bloodmoon.win.pack` | Not shipped: puts the icon and the files into the programs for Windows | done |
-| `apps/soak`, `win/soak`, `apps/far` | `bloodmoon.*soak`, `bloodmoon.far` | Loops that look for growing memory | done |
-| `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
-| `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
-| `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |
-| `apps/app` | `bloodmoon.app` | The app that people open: its states and how they look | done |
-| `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
-| `mac/shots` | `bloodmoon.mac.shots` | Draws every state into a picture | done |
-
-Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard, the service,
-updates and Android get theirs when their milestone starts.
-
-## Names
-
-Text that people see takes the name from `bloodmoon.product`. In code it is `bloodmoon`, in file and task names `blood-moon`. The two bytes that begin
-every packet, `RM`, are older than the name and stay.
+[MIT](LICENSE). Others' work in it: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Unofficial: not connected with Anomaly, the makers of
+Blood, or with Tailscale, NVIDIA, Apple or Microsoft.
