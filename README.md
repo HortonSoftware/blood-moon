@@ -47,6 +47,17 @@ A key counts by its place, as if the Mac's keyboard were plugged into the PC, so
 layout has an AltGr key, that is the right Option key: on a German PC, `@` is right Option and Q, not Option and L. The number pad always types digits.
 Caps Lock on the PC follows the Mac's. If a password is refused, look at the layout in the corner of Windows' lock screen.
 
+**On Windows** a key counts by its place too, and AltGr and dead keys are the other PC's. Every key goes there while its picture is in front, the Windows key and Alt+Tab
+as well. Num Lock decides on your own keyboard what the number pad does. These stay with the PC you sit at:
+
+| Keys | What they do |
+|---|---|
+| Ctrl+Alt+Shift+Q | Disconnect |
+| Ctrl+Alt+Shift+F | Full screen, and back |
+| Ctrl+Alt+Shift+S | Open the settings. Keys and mouse are your own PC's then, until Esc |
+| Ctrl+Alt+Del, Windows+L | Windows keeps these for your own PC, and gives them to no other. To lock the other one, use its Start menu |
+| Volume and media keys, Num Lock | Your own PC's |
+
 ## What it can't do yet
 
 Sound, copy and paste, more than one screen, sharing a Mac, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
