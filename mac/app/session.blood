@@ -4,6 +4,14 @@ namespace bloodmoon.mac.app
 /// Passes the news on, and looks for the end.
 priv layer Reporter(mail: u64, session: u64, board: u64, connection: u64, how: u32): bloodmoon.view.Watcher needs { std.sys.Stdio, std.Unsafe, bloodmoon.mac.show.Metal, Threads } {
     fn should_stop() -> bool { bloodmoon.mac.show.Board.look(board).closed != 0 }
+    fn wish() -> Option<bloodmoon.wire.PictureWish> {
+        in_mail<Option<bloodmoon.wire.PictureWish>>(mail, { mut m =>
+            match m.wish {
+                .Some((to, w)) => if to == session { m.wish = .None; .Some(w) } else { .None }
+                .None => .None
+            }
+        })
+    }
     fn hear(news: bloodmoon.view.News) {
         if news is .Connected { .. } | .Lost { bloodmoon.mac.input.tell_connection(connection) }
         if how >= MEASURE && news is .Stream(_) { std.sys.Stdio.eprintln("$news") }

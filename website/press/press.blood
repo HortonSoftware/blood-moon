@@ -36,7 +36,10 @@ pub fn Picture.lay(mut p: Picture, top: Picture, left: i64, down: i64) {
 pub struct Setting { pub wide: u64, pub stacked: bool, pub below: i64 }
 
 /// The name lies across the Moon: black where it lies on it, and red ink where it reaches past the rim. The Moon itself is not in the picture.
-pub fn name(s: Setting) -> Picture {
+pub fn name(s: Setting) -> Picture { name_over(s, moon.radius(moon.SIZE)) }
+
+/// The same across a Moon of another size, whose radius is `r` dots.
+pub fn name_over(s: Setting, r: f32) -> Picture {
     let w = s.wide.to_f32()
     let lines: Vec<Line> = []
     if s.stacked {
@@ -49,7 +52,7 @@ pub fn name(s: Setting) -> Picture {
     for l in lines { letters.append_move(l.set()) }
     // An even number of dots, or the page would centre it half a dot beside those of the Moon.
     let p = Picture.new(s.wide, (lines[lines.len() - 1].foot().to_u64() + 3) / 2 * 2)
-    let (cx, cy, r) = (w * 0.5, (p.high / 2).to_f32() - s.below.to_f32(), moon.radius(moon.SIZE))
+    let (cx, cy) = (w * 0.5, (p.high / 2).to_f32() - s.below.to_f32())
     for y in 0..p.high {
         for x in 0..p.wide {
             let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)

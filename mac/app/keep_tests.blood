@@ -1,0 +1,20 @@
+namespace bloodmoon.mac.app
+
+@target(os: "macos")
+test "the choice is still there when the app opens again, and nonsense is the usual one" {
+    provide { Defaults } {
+        // Preferences of their own, which go away again.
+        let name = Defaults.string(Defaults.string_class(), c"com.hortonsoftware.bloodmoon.test")
+        let .Some(d) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
+        assert kept(d) == bloodmoon.choice.Choice {}
+        let c = bloodmoon.choice.Choice { preset: .Low }.open_advanced()
+        c.custom.megabits = 15
+        keep(d, c)
+        let .Some(again) = Defaults.open(Defaults.alloc(Defaults.class()), name) else { assert false; return () }
+        assert kept(again) == c
+        Defaults.write(d, Defaults.string(Defaults.string_class(), c"9 something new"), key())
+        assert kept(d) == bloodmoon.choice.Choice {}
+        Defaults.forget(d, name)
+        assert kept(d) == bloodmoon.choice.Choice {}
+    }
+}

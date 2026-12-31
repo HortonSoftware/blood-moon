@@ -27,18 +27,20 @@ priv fn find(mail: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sy
         if closing { return }
         if !busy {
             match tailscale() {
-                .None => { post(mail, .NoTailscale); known = false }
-                .Some(all) => {
+                .No(why) => { post(mail, .NoTailnet(why)); known = false }
+                .Computers(all) => {
                     // The first list goes out at once. Whether they share is known a moment later.
                     if !known { post(mail, .Found(all.clone())) }
                     known = true
                     let answered = ask(all, { some => post(mail, .Found(answers.so_far(all, some))) })
                     answers.round(mut all, answered)
                     post(mail, .Found(all))
+                    post(mail, .Asked)
                 }
             }
         }
-        for _ in 0..PAUSE_MS / 100 {
+        // Without a list the person is about to do something about it.
+        for _ in 0..(if known { PAUSE_MS } else { 2000 }) / 100 {
             std.sys.Clock.sleep(std.time.millis(100))
             let (now, end) = in_mail<(bool, bool)>(mail, { mut m => (m.busy, m.closing) })
             // Back on the list, so it should be right.
@@ -47,8 +49,9 @@ priv fn find(mail: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sy
     }
 }
 
-/// The person's computers, or `.None` when Tailscale can't say.
-pub fn tailscale() -> Option<Vec<bloodmoon.app.Computer>> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// The person's computers, or why Tailscale can't say.
+pub fn tailscale() -> bloodmoon.app.Told needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let told: bloodmoon.app.Told = .No(.Missing)
     for place in PLACES {
         if !(std.sys.Fs.exists(place) ?? false) { continue }
         let c = std.sys.command(place)
@@ -60,9 +63,10 @@ pub fn tailscale() -> Option<Vec<bloodmoon.app.Computer>> needs { std.sys.Proces
         c.stderr = .Null
         std.sys.timeout(mut c, 8_000_000_000)
         let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
-        if ran is .Ok(o) && !o.timed_out && bloodmoon.app.read_status(std.bytes.of_str(o.stdout)) is .Some(all) { return .Some(all) }
+        told = if ran is .Ok(o) && !o.timed_out { bloodmoon.app.read_status(std.bytes.of_str(o.stdout)) } else { .No(.Off) }
+        if told is .Computers(_) { break }
     }
-    .None
+    told
 }
 
 /// The addresses that answered. `on_answer` gets those so far each time there are more, so that nobody waits for the silent ones.

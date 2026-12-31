@@ -30,13 +30,15 @@ pub struct Mail {
     over: Vec<u64>,
     /// The window's thread sleeps until a byte comes out of the other end of this.
     bell: i32,
+    /// How the person wants the picture now, for the session with this number.
+    wish: Option<(u64, bloodmoon.wire.PictureWish)>,
     /// The list isn't to be seen, so nobody needs to look for computers.
     busy: bool,
     /// The program ends.
     closing: bool,
 }
 
-pub fn open_mail(bell: i32) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, busy: false, closing: false }) }
+pub fn open_mail(bell: i32) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, wish: .None, busy: false, closing: false }) }
 
 /// Works on the mailbox. Another thread holds it for a moment at most, so this tries until it is free.
 fn in_mail<R>(mail: u64, f: (mut Mail) -> R) -> R {

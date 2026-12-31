@@ -3,7 +3,7 @@ Package {
     name: "bloodmoon.mac.app"
     entry: "bloodmoon.mac.app.main"
     deps: [
-        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" },
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.choice" },
         Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "moon" },
         Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.mac.show", allow_ffi: true },
         Dep { name: "bloodmoon.mac.input", allow_ffi: true }, Dep { name: "bloodmoon.mac.net", allow_ffi: true },
@@ -14,7 +14,8 @@ Package {
     ffi: Ffi {
         symbols: [
             "bloodmoon_mac_app_session", "bloodmoon_mac_app_find", "pthread_create", "pthread_join", "socketpair",
-            "recv", "send",
+            "recv", "send", "NSUserDefaults", "NSString", "standardUserDefaults", "alloc", "initWithSuiteName:", "removePersistentDomainForName:",
+            "stringWithUTF8String:", "UTF8String", "stringForKey:", "setObject:forKey:",
         ]
         macos: Link { frameworks: ["AppKit"] }
     }

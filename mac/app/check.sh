@@ -1,7 +1,7 @@
 #!/bin/bash
-# Runs the whole app against the PC of local.env without ever showing its window: mac/app/check.sh [CONTENT [SECONDS [hevc420]]]
+# Runs the whole app against the PC of local.env without ever showing its window: mac/app/check.sh [CONTENT [SECONDS [hevc420 | low]]]
 # It finds the PC in Tailscale's list, asks whether it shares its screen, opens it and says what happens. Nothing is sent to
-# the PC but the session itself: no key and no pointer. CONTENT is as in mac/view/try.sh. hevc420 allows only that, and else it is what the app takes by itself. The program on the PC starts for
+# the PC but the session itself: no key and no pointer. CONTENT is as in mac/view/try.sh. low picks Low in the settings after half the time. hevc420 allows only that, and else it is what the app takes by itself. The program on the PC starts for
 # this and ends by itself. Run scripts/build-share.sh in this checkout first. HOST_SECONDS ends the program there earlier.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

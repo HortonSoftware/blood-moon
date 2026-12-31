@@ -2,7 +2,7 @@
 
 The design is `DESIGN.md` in the folder of the study (`STUDY` in `local.env`); its section 16 has the milestones. This file says where
 they stand. Since the tables below were written, the owner used the app with picture, mouse and keyboard and called it good; the numbers and
-single checks below were not repeated then. Now in work for 0.1.0: picture settings, a window that fills when it grows, the release.
+single checks below were not repeated then. For 0.1.0 the app has picture settings, fills its window at every size, and its top works like a title bar: [docs/proofs/app.md](docs/proofs/app.md). The release is in work.
 **done** was run and passed. **unproven** is written but not shown to work as the design asks. **missing** isn't written.
 
 ## Milestone 1a: the picture and the keys

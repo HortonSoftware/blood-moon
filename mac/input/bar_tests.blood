@@ -1,0 +1,11 @@
+namespace bloodmoon.mac.input
+
+test "the top of the window is a title bar everywhere but on its buttons and edges" {
+    let b = Bar { high: 44.0, near: 8.0, far: 98.0, top: 8.0, foot: 32.0 }
+    // In the middle, above and below the button, and beside it.
+    assert b.has(400.0, 400.0, 20.0) && b.has(750.0, 50.0, 6.0) && b.has(750.0, 50.0, 38.0) && b.has(700.0, 100.0, 20.0)
+    // On the button, on the Mac's own three, below, and where the pointer changes the size.
+    assert !b.has(750.0, 50.0, 20.0) && !b.has(40.0, 760.0, 14.0) && !b.has(400.0, 400.0, 44.0) && !b.has(400.0, 400.0, 1.0) && !b.has(3.0, 797.0, 40.0)
+    // In full screen there is none.
+    assert !Bar {}.has(400.0, 400.0, 20.0)
+}

@@ -67,7 +67,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/product` | `bloodmoon.product` | The name, and everything made from it | done |
 | `pkg/picture` | `bloodmoon.picture` | `Picture`: a picture on the graphics card | done |
 | `pkg/wire` | `bloodmoon.wire` | Every message and its parser | done |
-| `pkg/choice` | `bloodmoon.choice` | Low, Medium, High, and each number of the picture | done, not in the app yet |
+| `pkg/choice` | `bloodmoon.choice` | Low, Medium, High, and each number of the picture | done |
 | `pkg/seams` | `bloodmoon.seams` | The interfaces between the parts | done |
 | `pkg/sim` | `bloodmoon.sim` | Simulated clock, network, screen and window | done |
 | `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |
@@ -89,7 +89,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
 | `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |
 | `apps/app` | `bloodmoon.app` | The app that people open: its states and how they look | done |
-| `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done, never seen |
+| `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
 | `mac/shots` | `bloodmoon.mac.shots` | Draws every state into a picture | done |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard, the service,
