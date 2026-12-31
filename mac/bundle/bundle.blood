@@ -53,6 +53,24 @@ pub fn icons() -> Vec<u8> {
     file.into_vec()
 }
 
+/// The same icon as Windows wants it, for the installer: `win/single/moon.ico`.
+pub fn windows_icon() -> Vec<u8> {
+    let sides: [u64; 4] = [16, 32, 48, 256]
+    let (head, body) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    // Here the lowest byte comes first. A side of 256 is written as 0.
+    head.push_bytes(b"\x00\x00\x01\x00\x04\x00")
+    for side in sides {
+        let picture = png(bloodmoon.app.icon(side))
+        let low = (side % 256).to_u8()
+        head.push_bytes([low, low, 0, 0, 1, 0, 32, 0])
+        head.push_u32_le(picture.len().to_u32())
+        head.push_u32_le((6 + 16 * sides.len() + body.len()).to_u32())
+        body.push_bytes(picture)
+    }
+    head.push_bytes(body.view_of())
+    head.into_vec()
+}
+
 /// What the Mac wants to know about the app.
 pub fn info() -> str {
     let out = """
@@ -91,6 +109,7 @@ priv fn make(program: str, folder: str, compiler: str) needs { std.sys.Fs } fail
     copy("THIRD-PARTY-NOTICES.md", "$inside/Resources/notices/THIRD-PARTY-NOTICES.md")?
     for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { copy("$compiler/$f", "$inside/Resources/notices/Blood-$f")? }
     std.sys.Fs.write("$folder/icon.png", png(bloodmoon.app.icon(1024)))?
+    std.sys.Fs.write("$folder/moon.ico", windows_icon())?
     std.sys.Fs.write("$folder/icon-small.png", png(bloodmoon.app.icon(32)))?
 }
 priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } { let _ = std.sys.Fs.copy_file(from, to)? }

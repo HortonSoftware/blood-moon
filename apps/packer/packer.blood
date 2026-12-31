@@ -1,0 +1,19 @@
+/// packer PROGRAM OUT FILE...
+///
+/// Writes OUT: PROGRAM with the files behind it.
+namespace bloodmoon.packer
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 { std.sys.Stdio.eprintln("usage: packer PROGRAM OUT FILE..."); return 2 }
+    try {
+        let files: Vec<bloodmoon.pack.File> = []
+        for i in 2..args.len() {
+            let name = std.path.file_name(args[i]) ?? ""
+            if !bloodmoon.pack.is_plain(name) { std.sys.Stdio.eprintln("packer: no plain name: $name"); return 1 }
+            files.push(bloodmoon.pack.File { name: name.clone(), bytes: std.sys.Fs.read(args[i])? })
+        }
+        std.sys.Fs.write(args[1], bloodmoon.pack.join(std.sys.Fs.read(args[0])?, files))?
+        0
+    } catch { std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("packer: cannot read or write $path"); 1 } }
+}

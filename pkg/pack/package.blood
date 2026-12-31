@@ -1,0 +1,5 @@
+/// Several files in one: how a release puts the Windows programs behind the program that installs them.
+Package {
+    name: "bloodmoon.pack"
+    caps: []
+}

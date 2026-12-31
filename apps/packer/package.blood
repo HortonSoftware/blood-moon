@@ -1,0 +1,7 @@
+/// Puts files behind a program, for `scripts/release.sh`: see `bloodmoon.pack`.
+Package {
+    name: "bloodmoon.packer"
+    entry: "bloodmoon.packer.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [Dep { name: "bloodmoon.pack" }]
+}

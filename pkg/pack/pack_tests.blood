@@ -1,0 +1,38 @@
+namespace bloodmoon.pack
+
+priv fn some() -> Vec<File> {
+    [File { name: "one.exe", bytes: b"MZ first".to_vec() }, File { name: "NOTICES.md", bytes: [] }, File { name: "two-2.exe", bytes: Vec.filled(3000, 7u8) }]
+}
+priv fn why(all: [u8]) -> Option<Bad> {
+    let r: Result<Vec<File>, Bad> = try split(all)
+    match r { .Ok(_) => .None, .Err(e) => .Some(e) }
+}
+
+test "files come out as they went in, and the program in front is unchanged" {
+    let all = join(b"MZ a program", some())
+    assert all.view_of()[0..12] == b"MZ a program"
+    let out = split(all)?
+    let was = some()
+    assert out.len() == 3
+    for i in 0..3 { assert out[i].name == was[i].name && out[i].bytes == was[i].bytes }
+}
+
+test "a program without files says so, and one that was cut or changed anywhere is refused" {
+    assert why(b"MZ a program") == .Some(.Nothing) && why([]) == .Some(.Nothing)
+    let all = join(b"MZ", [File { name: "a.exe", bytes: b"0123456789".to_vec() }])
+    for n in 0..all.len() { assert why(all.view_of()[0..n]) is .Some(_) }
+    // From the first byte behind the program to the last.
+    for i in 2..all.len() {
+        let changed = all.clone()
+        changed[i] = changed[i] ^ 1
+        assert why(changed) is .Some(_)
+    }
+}
+
+test "no name can lead out of the folder" {
+    for name in ["..", "../a", "a/b", "a\\b", "C:a", "", ".hidden", "a b", "\u{E9}.exe"] {
+        assert !is_plain(name)
+        assert why(join(b"MZ", [File { name: name.clone(), bytes: [] }])) == .Some(.Broken)
+    }
+    assert is_plain("bloodmoon-host.exe") && is_plain("THIRD-PARTY-NOTICES.md")
+}

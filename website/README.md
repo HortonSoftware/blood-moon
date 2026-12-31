@@ -1,7 +1,6 @@
 # The website of Blood Moon
 
-Blood Moon is a remote desktop app, written in [Blood](https://blood-lang.org/), being made so that you can use your own computers from any of
-them. It is not out yet. This folder is its page; the app is in the rest of the repo. The folder is a workspace of its own, and its `docs/` has
+Blood Moon is a remote desktop app, written in [Blood](https://blood-lang.org/): see your Windows PC on your Mac, and use it from there. This folder is its page; the app is in the rest of the repo. The folder is a workspace of its own, and its `docs/` has
 nothing to do with the `docs/` of the app.
 
 Unofficial. Not connected with Anomaly, the makers of Blood.
@@ -48,6 +47,8 @@ blood test
 ```
 
 The section "Where it stands" has a date. Change both together, in `start/page.blood`.
+
+How it gets online: [docs/RELEASING.md](../docs/RELEASING.md).
 
 `../scripts/website.sh check` and `../scripts/website.sh build` do these from anywhere.
 

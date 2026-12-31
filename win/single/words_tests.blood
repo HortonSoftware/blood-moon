@@ -1,0 +1,41 @@
+namespace bloodmoon.win.single
+
+test "only the orders that are meant are taken" {
+    assert order([]) == .Some(.Ask { remove: false }) && order(["remove"]) == .Some(.Ask { remove: true })
+    assert order(["install-for", "S-1-5-21-1-2-3-1001"]) == .Some(.Do { remove: false, who: "S-1-5-21-1-2-3-1001" })
+    assert order(["remove-for", "S-1-5-21-1-2-3-1001"]) == .Some(.Do { remove: true, who: "S-1-5-21-1-2-3-1001" })
+    assert order(["trial", "D:\\T"]) == .Some(.Trial { remove: false, folder: "D:\\T" })
+    for bad in [("install-for", "me"), ("install-for", "S-1-"), ("remove-for", "S-1-5 & x"), ("x", "S-1-5-1")] { assert order([bad.0.clone(), bad.1.clone()]) is .None }
+    assert order(["install"]) is .None && order(["trial"]) is .None
+}
+
+test "the person is read from what Windows prints, whatever the name" {
+    assert person_in("\"pc\\pat\",\"S-1-5-21-1-2-3-1001\"\r\n") == .Some("S-1-5-21-1-2-3-1001")
+    assert person_in("\"pc\\pat, sam\",\"S-1-5-21-9-8-7-1002\"") == .Some("S-1-5-21-9-8-7-1002")
+    assert person_in("") is .None && person_in("ERROR: no") is .None && person_in("\"pc\\pat\",\"\"") is .None
+}
+
+test "what is missing is said one thing at a time, the card first" {
+    assert missing(true, true) is .None
+    assert (missing(false, false) ?? "").contains("NVIDIA") && (missing(true, false) ?? "").contains("Tailscale")
+}
+
+test "the last failure of the setup program is what the person reads" {
+    assert failure("make the folder X\n  FAILED: denied: X\r\nStopped. more") == "denied: X"
+    assert failure("fine") == "Windows did not say why."
+}
+
+test "Windows' list of apps gets the version and a way to remove it" {
+    let all = list_calls("C:\\Program Files\\Blood Moon\\bloodmoon-installer.exe")
+    let found: u64 = 0
+    for c in all {
+        assert c[0] == "add" && c[1] == LISTED
+        if c[3] == "UninstallString" { found += 1; assert c[7] == "\"C:\\Program Files\\Blood Moon\\bloodmoon-installer.exe\" remove" }
+        if c[3] == "DisplayVersion" { found += 1; assert c[7] == bloodmoon.product.VERSION }
+    }
+    assert found == 2 && unlist_call()[1] == LISTED
+}
+
+test "the version that Windows shows for the file is the product's" {
+    provide { std.sys.SystemFs } { assert std.sys.Fs.read_text("win/single/package.blood")?.contains("version: \"${bloodmoon.product.VERSION}\"") }
+}

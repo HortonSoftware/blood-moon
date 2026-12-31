@@ -1,0 +1,148 @@
+/// Blood-Moon-Setup.exe                    installs, after a question and Windows' own question
+/// Blood-Moon-Setup.exe remove             removes, as Windows' list of apps calls it
+/// Blood-Moon-Setup.exe trial FOLDER       for tests: FOLDER stands for Program Files. It shows nothing and changes nothing else
+/// Blood-Moon-Setup.exe trial-remove FOLDER
+///
+/// The host, its setup program and the notices lie behind this program in its own file: see `bloodmoon.pack`. What they do
+/// is `bloodmoon-setup`'s business. Exit codes: 0 done, 1 not done, 2 wrong arguments, 3 the person said no.
+namespace bloodmoon.win.single
+
+@target(os: "windows")
+extern service Windows {
+    fn system_folder(@ptr mut into: [u8], n: u32) -> u32 = "GetSystemDirectoryA";
+    fn is_admin() -> i32 = "IsUserAnAdmin";
+    fn box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+    fn open(owner: u64, @ptr verb: [u16], @ptr file: [u16], @ptr args: [u16], folder: u64, show: i32) -> u64 = "ShellExecuteW";
+}
+
+priv const FINE: u32 = 0x40
+priv const WRONG: u32 = 0x30
+/// Two buttons, OK and Cancel.
+priv const ASK: u32 = 0x21
+
+priv fn wide(s: str) -> Vec<u16> {
+    let out = std.utf16.utf8_to_utf16(s)
+    out.push(0)
+    out
+}
+/// Shows a box and waits. True for OK.
+priv fn tell(text: str, kind: u32) -> bool needs { Windows } { Windows.box(0, wide(text), wide(bloodmoon.product.NAME), kind) == 1 }
+
+/// Asked of Windows, not of the environment, which any program of the person can change.
+priv fn system_folder() -> Option<str> needs { Windows } {
+    let into = Vec.filled<u8>(260, 0)
+    let n = Windows.system_folder(mut into, 260).to_u64()
+    if n < 4 || n >= 260 { return .None }
+    let .Ok(s) = try std.text.from_utf8_slice(into[..n]) else { return .None }
+    .Some(s)
+}
+
+priv fn call(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, 120_000_000_000)
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { kind, path } => { return (false, "FAILED: ${kind.message()}: $path") } }
+    (out.status == (.Code { code: 0 }), "${out.stdout}\n${out.stderr}")
+}
+
+priv struct Places { me: str, system: str, programs: str, app: str, kept: str }
+
+priv fn places(folder: Option<str>) -> Option<Places> needs { Windows, std.sys.Process } {
+    let .Ok(me) = try std.sys.Process.self_path() else { return .None }
+    let system = system_folder()?
+    let programs = if folder is .Some(f) { f.clone() } else { "${system[0..3]}Program Files" }
+    let app = "$programs\\${bloodmoon.product.NAME}"
+    .Some(Places { me, system, app: app.clone(), kept: "$app\\${bloodmoon.product.SLUG}-installer.exe", programs })
+}
+
+/// `.None` when all went well, else why not.
+priv fn install(p: Places, trial: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let new = "${p.programs}\\${bloodmoon.product.NAME} new files"
+    let why = try {
+        let files = bloodmoon.pack.split(std.sys.Fs.read(p.me)?)?
+        // Only administrators can write there, so nothing can be changed between now and the copy.
+        if std.sys.Fs.exists(new)? { std.sys.Fs.remove_tree(new)? }
+        std.sys.Fs.make_dir_all(new)?
+        for f in files { std.sys.Fs.write("$new\\${f.name}", f.bytes)? }
+        // Before the rest, so that Windows' list can remove what a failure leaves.
+        std.sys.Fs.make_dir_all(p.app)?
+        if std.text.ascii_lower_str(p.me) != std.text.ascii_lower_str(p.kept) { let _ = std.sys.Fs.copy_file(p.me, p.kept)? }
+        listed(p, trial) ?? setup(p, "$new\\${bloodmoon.product.SLUG}-setup.exe", "install", trial)
+    } catch {
+        std.sys.IoError { kind, path } => .Some("${kind.message()}: $path")
+        bloodmoon.pack.Bad.Nothing | bloodmoon.pack.Bad.Broken => .Some("The download is not complete. Download it again.")
+    }
+    // What stays there does no harm, and the next installation takes it away.
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(new)
+    why
+}
+
+priv fn listed(p: Places, trial: bool) -> Option<Option<str>> needs { std.sys.Process } {
+    if trial { return .None }
+    for c in list_calls(p.kept) { if !call("${p.system}\\reg.exe", c).0 { return .Some(.Some("Windows' list of apps can't be changed.")) } }
+    .None
+}
+
+priv fn setup(p: Places, program: str, what: str, trial: bool) -> Option<str> needs { std.sys.Process } {
+    let args: Vec<str> = [what.clone()]
+    if trial { args.push("--scratch"); args.push(p.programs.clone()) }
+    let (fine, said) = call(program, args)
+    if fine { .None } else { .Some(failure(said)) }
+}
+
+priv fn remove(p: Places, trial: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    try {
+        // This program lies in the folder that has to go. Windows lets a running program be moved, not deleted.
+        if std.sys.Fs.exists(p.kept)? {
+            if std.text.ascii_lower_str(p.me) == std.text.ascii_lower_str(p.kept) {
+                std.sys.Fs.rename(p.kept, "${std.sys.temp_dir()}\\${bloodmoon.product.SLUG}-removed-${std.sys.Clock.wall().ns / 1_000_000}-installer.exe")?
+            } else { std.sys.Fs.remove(p.kept)? }
+        }
+        let program = "${p.app}\\${bloodmoon.product.SLUG}-setup.exe"
+        let why: Option<str> = if std.sys.Fs.exists(program)? { setup(p, program, "remove", trial) } else { .None }
+        if !trial { let _ = call("${p.system}\\reg.exe", unlist_call()) }
+        why
+    } catch { std.sys.IoError { kind, path } => .Some("${kind.message()}: $path") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Windows } {
+        let name = bloodmoon.product.NAME
+        let .Some(o) = order(std.os.args()) else { return 2 }
+        let folder: Option<str> = if o is .Trial { folder, .. } { .Some(folder.clone()) } else { .None }
+        let .Some(p) = places(folder) else { return 1 }
+        match o {
+            .Trial { remove: away, .. } => {
+                let why = if away { remove(p, true) } else { install(p, true) }
+                if why is .Some(w) { std.sys.Stdio.eprintln(w); return 1 }
+                0
+            }
+            .Ask { remove: away } => {
+                if !away {
+                    let nvidia = std.sys.Fs.exists("${p.system}\\nvEncodeAPI64.dll") ?? false
+                    let tailscale = std.sys.Fs.exists("${p.programs}\\Tailscale\\tailscale.exe") ?? false
+                    if missing(nvidia, tailscale) is .Some(what) { let _ = tell(what, WRONG); return 1 }
+                }
+                let ask = if away { "Remove $name from this computer?" } else { "Install $name ${bloodmoon.product.VERSION}?\n\nYour own computers in Tailscale will be able to see this screen and use its keyboard and mouse." }
+                if !tell(ask, ASK) { return 3 }
+                let .Some(who) = person_in(call("${p.system}\\whoami.exe", ["/user", "/fo", "csv", "/nh"]).1) else { let _ = tell("Windows does not say who is signed in.", WRONG); return 1 }
+                let args = "${if away { "remove-for" } else { "install-for" }} $who"
+                // Now Windows asks. A number up to 32 means that it was not started, mostly because the person said no.
+                if Windows.open(0, wide("runas"), wide(p.me), wide(args), 0, 1) > 32 { 0 } else { 3 }
+            }
+            .Do { remove: away, who } => {
+                if Windows.is_admin() == 0 { return 1 }
+                let me = person_in(call("${p.system}\\whoami.exe", ["/user", "/fo", "csv", "/nh"]).1)
+                if me != .Some(who) {
+                    // The task has to belong to the person whose screen it is.
+                    let _ = tell("Another administrator gave the password. Sign in to Windows as an administrator, then start this again.", WRONG)
+                    return 1
+                }
+                let why = if away { remove(p, false) } else { install(p, false) }
+                if why is .Some(w) { let _ = tell("$name was not ${if away { "removed completely" } else { "installed" }}.\n\n$w", WRONG); return 1 }
+                let _ = tell(if away { "$name is removed." } else { "$name is ready.\n\nOpen $name on your Mac and click this computer." }, FINE)
+                0
+            }
+        }
+    }
+}

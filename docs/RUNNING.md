@@ -5,6 +5,10 @@ been made yet. Measurements and what is unproven: [proofs/running.md](proofs/run
 
 ## Install and remove
 
+People get one file, `Blood-Moon-Windows-Setup.exe` (`win/single`). It asks, becomes administrator through Windows' own question,
+unpacks beside our folder in Program Files, where nobody else can write, runs `bloodmoon-setup install` as below, and adds Blood Moon to
+Windows' list of apps with a copy of itself, `bloodmoon-installer.exe`, to remove it again. By hand, without that file:
+
     scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.win.host.main -o out\bloodmoon-host.exe && blood build bloodmoon.win.setup.main -o out\bloodmoon-setup.exe'
 
 Put both programs and `THIRD-PARTY-NOTICES.md` in one folder. Then, as an administrator, signed in as the person whose screen is

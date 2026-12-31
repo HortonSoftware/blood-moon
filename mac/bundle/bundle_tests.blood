@@ -21,4 +21,9 @@ test "the app's own description has the product's name and identifier" {
     assert text.contains("<string>${bloodmoon.product.BUNDLE_ID}</string>") && text.contains("<string>${bloodmoon.product.NAME}</string>")
 }
 
+test "the Windows installer has the icon that is drawn here" {
+    // After a change of the icon: scripts/build-app.sh, then copy out/moon.ico to win/single.
+    provide { std.sys.SystemFs } { assert std.sys.Fs.read("win/single/moon.ico")? == windows_icon() }
+}
+
 priv fn u32_at(b: Vec<u8>, at: u64) -> u64 { (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64() }

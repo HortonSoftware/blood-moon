@@ -1,0 +1,81 @@
+/// A program with files behind it. Windows starts such a program as if nothing followed, and the program finds the files in
+/// its own file:
+///
+///   the program | for each file: length of its name (4), name, length (8), contents | SHA-256 of all files (32) | their length (8) | MARK
+///
+/// Numbers begin with their highest byte. The sum finds a broken download. It is no signature: whoever changes a file can
+/// change the sum as well.
+namespace bloodmoon.pack
+
+priv const MARK: str = "BLOODMOONFILES01"
+priv const END: u64 = 56
+
+pub struct File { pub name: str, pub bytes: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub enum Bad {
+    /// Nothing is behind this program.
+    Nothing,
+    /// It isn't what was put there.
+    Broken,
+}
+
+pub fn join(program: [u8], files: Vec<File>) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for f in files {
+        body.push_u32_be(f.name.len().to_u32())
+        body.push_str(f.name)
+        body.push_u64_be(f.bytes.len())
+        body.push_bytes(f.bytes)
+    }
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(program)
+    all.push_bytes(body.view_of())
+    all.push_bytes(std.crypto.sha256(body.view_of())[0..32])
+    all.push_u64_be(body.len())
+    all.push_str(MARK)
+    all.into_vec()
+}
+
+pub fn split(all: [u8]) -> Vec<File> fails { Bad } {
+    if all.len() < END || all[all.len() - 16..] != std.bytes.of_str(MARK).view_of() { fail .Nothing }
+    let end = all.len() - END
+    let long = number(all[end + 32..end + 40])
+    if long > end { fail .Broken }
+    let body = all[end - long..end]
+    if std.crypto.sha256(body)[0..32] != all[end..end + 32] { fail .Broken }
+    let out: Vec<File> = []
+    let at: u64 = 0
+    while at < long {
+        if long - at < 4 { fail .Broken }
+        let n = number(body[at..at + 4])
+        at += 4
+        if long - at < 8 || n > long - at - 8 { fail .Broken }
+        let name = std.text.from_utf8_slice(body[at..at + n]) catch { std.Malformed { .. } => fail .Broken }
+        if !is_plain(name) { fail .Broken }
+        at += n
+        let size = number(body[at..at + 8])
+        at += 8
+        if size > long - at { fail .Broken }
+        out.push(File { name, bytes: body[at..at + size].to_vec() })
+        at += size
+    }
+    out
+}
+
+/// A name without a folder, so that no file can land outside the folder it is meant for.
+pub fn is_plain(name: str) -> bool {
+    if name.is_empty() || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let fine = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95
+        if !fine { return false }
+    }
+    true
+}
+
+priv fn number(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for x in b { n = (n << 8) | x.to_u64() }
+    n
+}

@@ -1,0 +1,70 @@
+/// What the installer decides and says, without doing any of it.
+namespace bloodmoon.win.single
+
+@derive(Eq, Show)
+pub enum Order {
+    /// Started by a person: from the browser, or from Windows' list of apps with `remove`.
+    Ask { remove: bool },
+    /// The same program again, now as an administrator. `who` is the Windows ID of the person who said yes.
+    Do { remove: bool, who: str },
+    /// Unpacks into a folder that stands for Program Files, changes nothing in Windows, and shows nothing.
+    Trial { remove: bool, folder: str },
+}
+
+pub fn order(args: Vec<str>) -> Option<Order> {
+    if args.is_empty() { return .Some(.Ask { remove: false }) }
+    if args.len() == 1 && args[0] == "remove" { return .Some(.Ask { remove: true }) }
+    if args.len() == 2 && is_person(args[1]) {
+        if args[0] == "install-for" { return .Some(.Do { remove: false, who: args[1].clone() }) }
+        if args[0] == "remove-for" { return .Some(.Do { remove: true, who: args[1].clone() }) }
+    }
+    if args.len() == 2 && args[0] == "trial" { return .Some(.Trial { remove: false, folder: args[1].clone() }) }
+    if args.len() == 2 && args[0] == "trial-remove" { return .Some(.Trial { remove: true, folder: args[1].clone() }) }
+    .None
+}
+
+/// An ID as Windows writes it, such as S-1-5-21-1-2-3-1001.
+pub fn is_person(s: str) -> bool {
+    if !s.starts_with("S-1-") { return false }
+    for i in 4..s.len() { let c = s.byte(i); if c != 45 && (c < 48 || c > 57) { return false } }
+    s.len() > 4
+}
+
+/// The ID in what `whoami /user /fo csv /nh` prints: "computer\name","S-1-...".
+pub fn person_in(said: str) -> Option<str> {
+    let parts = std.text.split(said.trim(), ",\"")
+    let last = parts[parts.len() - 1].replace("\"", "")
+    if parts.len() >= 2 && is_person(last) { .Some(last) } else { .None }
+}
+
+/// Why this computer can't share its screen, if it can't.
+pub fn missing(nvidia: bool, tailscale: bool) -> Option<str> {
+    if !nvidia { return .Some("This computer has no NVIDIA graphics card, or no driver for it. ${bloodmoon.product.NAME} needs one to share a screen.") }
+    if !tailscale { return .Some("${bloodmoon.product.NAME} needs Tailscale. Install it from tailscale.com and sign in, then start this again.") }
+    .None
+}
+
+/// The reason in what the setup program printed: its last line that says FAILED.
+pub fn failure(said: str) -> str {
+    let why = "Windows did not say why."
+    for line in std.text.split(said, "\n") {
+        let l = line.trim()
+        if l.starts_with("FAILED: ") { why = l[8..l.len()].clone() }
+    }
+    why
+}
+
+/// Under this key Windows' list of apps finds the name, the version and how to remove it.
+pub const LISTED: str = "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BloodMoon"
+
+/// Each is one call of reg.exe.
+pub fn list_calls(installer: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for (name, kind, value) in [
+        ("DisplayName", "REG_SZ", bloodmoon.product.NAME.clone()), ("DisplayVersion", "REG_SZ", bloodmoon.product.VERSION.clone()),
+        ("Publisher", "REG_SZ", "Horton Software"), ("DisplayIcon", "REG_SZ", installer.clone()), ("UninstallString", "REG_SZ", "\"$installer\" remove"),
+        ("NoModify", "REG_DWORD", "1"), ("NoRepair", "REG_DWORD", "1"),
+    ] { out.push(["add", LISTED.clone(), "/v", name.clone(), "/t", kind.clone(), "/d", value.clone(), "/f", "/reg:64"]) }
+    out
+}
+pub fn unlist_call() -> Vec<str> { ["delete", LISTED.clone(), "/f", "/reg:64"] }
