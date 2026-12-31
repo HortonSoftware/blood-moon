@@ -1,0 +1,18 @@
+namespace bloodmoon.win.host
+
+test "only the plain host presses keys, and no other words are taken" {
+    assert order([]) == .Some(.Supervise(.Real)) && order(["work"]) == .Some(.Work(.Real))
+    assert order(["look"]) == .Some(.Supervise(.Look)) && order(["work", "pattern"]) == .Some(.Work(.Pattern))
+    assert order(["open"]) == .Some(.Open)
+    for bad in ["real", "look work", "work look pattern", "open look", "work open"] {
+        let args: Vec<str> = []
+        for w in bad.split(" ") { args.push(w.clone()) }
+        assert order(args) is .None
+    }
+    // What the supervisor hands to its worker comes back as the same.
+    for m in [Mode.Real, .Look, .Pattern] {
+        let args: Vec<str> = ["work"]
+        if mode_word(m) is .Some(w) { args.push(w) }
+        assert order(args) == .Some(.Work(m))
+    }
+}

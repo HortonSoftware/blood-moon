@@ -2,13 +2,13 @@
 namespace bloodmoon.win.encode
 
 priv const NO_OUT: Out = Out {
-    is_frame: 0, config: 1, codec: 0, width: 0, height: 0, rate: 0, frame: 0, base: 0, shown_us: 0, data: 0, len: 0,
+    is_frame: 0, config: 1, codec: 0, width: 0, height: 0, screen_width: 0, screen_height: 0, rate: 0, frame: 0, base: 0, shown_us: 0, data: 0, len: 0,
     step: FrameTimes { shown_us: 0, captured_us: 0, taken_us: 0, submitted_us: 0, encoded_us: 0, qp: 0, repeated: 0 },
 }
 
 priv fn empty_desk() -> Desk {
     Desk {
-        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, content: 0, test_rate: 0, stop: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
+        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, codec: 0, most_rate: 0, lines: 0, content: 0, test_rate: 0, stop: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
         code: 0, over: 0, config: 0, next_frame: 0, waiting: 0, waiting_shown_us: 0, waiting_captured_us: 0, used: [0, 0, 0, 0],
         status: 0, status_now: 0, place_new: 0, place_shape: 0, place_x: 0, place_y: 0, shape: 0, shape_number: 0, shape_last: 0, shape_blend: 0,
         shape_width: 0, shape_height: 0, shape_hot_x: 0, shape_hot_y: 0, first: 0, count: 0, frames: 0,
@@ -26,8 +26,8 @@ test "the newest picture replaces one that still waits, and its texture is free 
     d.offer(b, 20, 21)
     assert d.used[a] == 0 && d.used[b] == 1
     assert d.counts.replaced == 1
-    assert next_job(mut d, false, false) == .New { texture: b, shown_us: 20, captured_us: 21, complete: false }
-    assert next_job(mut d, true, false) == .Rest
+    assert next_job(mut d, false, false, true) == .New { texture: b, shown_us: 20, captured_us: 21, complete: false }
+    assert next_job(mut d, true, false, true) == .Rest
 }
 
 test "four textures are enough: there is always one to capture into" (seed: u64) {
@@ -40,7 +40,7 @@ test "four textures are enough: there is always one to capture into" (seed: u64)
         if random / 65_536 % 2 == 0 {
             let .Some(t) = d.claim() else { assert false; return }
             d.offer(t, 1, 1)
-        } else if next_job(mut d, kept.is_some(), false) is .New { texture, .. } {
+        } else if next_job(mut d, kept.is_some(), false, true) is .New { texture, .. } {
             if kept is .Some(old) { d.used[old] = 0 }
             kept = .Some(texture)
             encoded += 1
@@ -53,10 +53,10 @@ test "a complete picture is made once for each wish, also when the screen rests"
     let d = empty_desk()
     d.renew = 1
     // Nothing was encoded yet, so there is nothing to repeat.
-    assert next_job(mut d, false, false) == .Rest
-    assert next_job(mut d, true, false) == .Again { complete: true }
-    assert next_job(mut d, true, false) == .Rest
-    assert next_job(mut d, true, true) == .Again { complete: false }
+    assert next_job(mut d, false, false, true) == .Rest
+    assert next_job(mut d, true, false, true) == .Again { complete: true }
+    assert next_job(mut d, true, false, true) == .Rest
+    assert next_job(mut d, true, true, true) == .Again { complete: false }
 }
 
 test "a slow caller stops the encoder, not the capture, and loses nothing" {
@@ -64,13 +64,13 @@ test "a slow caller stops the encoder, not the capture, and loses nothing" {
     let .Some(t) = d.claim() else { assert false; return }
     for i in 1..=3u32 { assert d.push(Out { is_frame: 1, frame: i, ..NO_OUT }) }
     d.offer(t, 1, 1)
-    assert next_job(mut d, true, true) == .Rest
+    assert next_job(mut d, true, true, true) == .Rest
     for i in 1..=3u32 {
         let .Some(o) = d.pop() else { assert false; return }
         assert o.frame == i
     }
     assert d.pop() is .None
-    assert next_job(mut d, true, false) is .New { .. }
+    assert next_job(mut d, true, false, true) is .New { .. }
 }
 
 test "while it is held nothing is encoded, and then the newest picture is" {
@@ -79,18 +79,18 @@ test "while it is held nothing is encoded, and then the newest picture is" {
     d.wish(0)
     let .Some(a) = d.claim() else { assert false; return }
     d.offer(a, 10, 11)
-    assert next_job(mut d, true, true) == .Rest
+    assert next_job(mut d, true, true, true) == .Rest
     let .Some(b) = d.claim() else { assert false; return }
     d.offer(b, 20, 21)
     d.held = 0
-    assert next_job(mut d, true, true) == .New { texture: b, shown_us: 20, captured_us: 21, complete: true }
+    assert next_job(mut d, true, true, true) == .New { texture: b, shown_us: 20, captured_us: 21, complete: true }
 }
 
 test "stopping comes before everything" {
     let d = empty_desk()
     d.renew = 1
     d.over = 1
-    assert next_job(mut d, true, true) == .End
+    assert next_job(mut d, true, true, true) == .End
 }
 
 test "a status is told once" {
@@ -139,4 +139,42 @@ test "an older frame serves as base only while the encoder has it" {
     assert !h.can_use(98, 103, 15) && h.can_use(95, 103, 15) && h.can_use(101, 103, 15)
     h.restart(104)
     assert !h.can_use(103, 106, 15) && h.can_use(104, 106, 15)
+}
+
+test "fewer pictures than the screen shows come evenly, and a lost one is mended at once" {
+    // What the screen shows, what is wanted, and how many of 10 seconds' pictures get through.
+    for (shown, most, want) in [(60u32, 30u32, 300u64), (144, 60, 600), (60, 50, 500), (60, 10, 100), (60, 60, 600), (60, 0, 600), (30, 60, 300)] {
+        let p = new_pace(most, shown)
+        let made: u64 = 0
+        let last: u64 = 0
+        let longest: u64 = 0
+        for i in 1..=(shown * 10).to_u64() {
+            // Up to 2 ms early or late, as Windows is.
+            let now = 5_000_000 + i * 1_000_000 / shown.to_u64() + i * 7919 % 4001 - 2000
+            if now < p.open_us() { continue }
+            p.took(now)
+            if made > 0 { longest = std.num.max(longest, now - last) }
+            last = now
+            made += 1
+        }
+        assert made + 3 >= want && made <= want + 3
+        // Never more than one of the screen's pictures later than the even step.
+        let step = 1_000_000 / std.num.max(want / 10, 1)
+        assert longest <= step + 1_000_000 / shown.to_u64() + 4000
+    }
+    let d = empty_desk()
+    let .Some(t) = d.claim() else { assert false; return }
+    d.offer(t, 1, 1)
+    assert next_job(mut d, true, true, false) == .Rest && d.waiting != 0
+    d.wish(0)
+    assert next_job(mut d, true, true, false) == .New { texture: t, shown_us: 1, captured_us: 1, complete: true }
+}
+
+test "the wanted codec is tried first, then the best that both know" {
+    let all: u32 = 7
+    assert codec_order(all, .None) == [bloodmoon.wire.Codec.Hevc444, .Hevc420, .H264]
+    assert codec_order(all, .Some(.Hevc420)) == [bloodmoon.wire.Codec.Hevc420, .Hevc444, .H264]
+    assert codec_order(all, .Some(.H264)) == [bloodmoon.wire.Codec.H264, .Hevc444, .Hevc420]
+    // One that the viewer doesn't know is no wish.
+    assert codec_order(3, .Some(.Hevc444)) == [bloodmoon.wire.Codec.Hevc420, .H264]
 }

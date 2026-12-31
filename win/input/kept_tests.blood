@@ -1,0 +1,84 @@
+namespace bloodmoon.win.input
+
+priv fn told_kept() -> str needs { Noted } { std.text.join([s.brief() for s in Noted.take()], " ") }
+
+test "a word says all of what lets go, and nothing else comes back out" {
+    for s in [
+        key_stroke(.Scan { code: 0x1E, extended: false }, true), key_stroke(.Scan { code: 0x4D, extended: true }, true), key_stroke(.Meaning(0x67), true),
+        button_stroke(.Left, true, false), button_stroke(.Right, true, false), button_stroke(.Middle, true, false), button_stroke(.Back, true, false), button_stroke(.Forward, true, false),
+    ] {
+        let .Some(e) = end_of(s) else { fail std.NotFound {} }
+        assert lets_go(e) && from_word(to_word(e)) == .Some(e) && end_of(e) is .None
+        // A press never comes out, so nobody can be made to press a key by this memory.
+        assert from_word(to_word(s)) is .None
+    }
+    assert end_of(button_stroke(.Left, true, false)) == .Some(button_stroke(.Left, false, false))
+    assert end_of(button_stroke(.Forward, true, false)) == .Some(button_stroke(.Forward, false, false))
+    for w in [0u64, 1, 0xFFFF_FFFF_FFFF_FFFF, 3u64 << 48] { assert from_word(w) is .None }
+    // Text and motion hold nothing.
+    for s in text_strokes("a") { assert end_of(s) is .None }
+    assert end_of(mouse(120, WHEEL)) is .None && end_of(mouse(0, MOVE)) is .None
+}
+
+test "what is down follows the strokes" {
+    let shift = key_stroke(.Scan { code: 0x2A, extended: false }, true)
+    let a = key_stroke(.Scan { code: 0x1E, extended: false }, true)
+    let both = down_after([], [shift, a, a])
+    assert both.len() == 2
+    assert down_after(both, [let_up(a)]) == down_after([], [shift])
+    // Shift is up for a moment, and down in the end.
+    assert down_after(both, [let_up(shift), let_up(a), shift]).len() == 1
+    assert down_after(both, [let_up(shift), let_up(a)]).is_empty()
+}
+
+@target(os: "windows")
+test "what a dead program held is let go once, and what its successor holds is left to it" {
+    provide { std.Unsafe, bloodmoon.win.capture.Win } {
+        let at = bloodmoon.win.capture.block(KEPT_WORDS * 8)
+        defer bloodmoon.win.capture.give_back(at)
+        // The program that dies: nobody calls `release_all` for these.
+        provide { NotedInjector, KeptInjector(at) } {
+            assert Injector.send([key_stroke(.Scan { code: 0x2A, extended: false }, true), key_stroke(.Scan { code: 0x1E, extended: false }, true), button_stroke(.Left, true, false)]) == 3
+            assert Injector.send([let_up(key_stroke(.Scan { code: 0x1E, extended: false }, true))]) == 1
+        }
+        let owed: Vec<u64> = []
+        inherit(at, mut owed)
+        assert owed.len() == 2 && read_kept(at).is_empty()
+        provide { NotedInjector } {
+            // The lock screen is up.
+            Noted.allow(0)
+            assert let_go_of(at, mut owed) == 0 && owed.len() == 2
+            Noted.allow(1)
+            assert let_go_of(at, mut owed) == 1 && owed.len() == 1
+            let _ = Noted.take()
+            Noted.allow(100)
+            assert let_go_of(at, mut owed) == 1 && owed.is_empty() && let_go_of(at, mut owed) == 0
+        }
+        // The next one holds the same key by now.
+        provide { NotedInjector, KeptInjector(at) } { let _ = Injector.send([button_stroke(.Left, true, false)]) }
+        let again: Vec<u64> = down_after([], [button_stroke(.Left, true, false)])
+        provide { NotedInjector } {
+            assert let_go_of(at, mut again) == 0 && again.is_empty()
+            assert told_kept() == ""
+        }
+    }
+}
+
+@target(os: "windows")
+test "a stroke that Windows doesn't take isn't written down as held" {
+    provide { std.Unsafe, bloodmoon.win.capture.Win } {
+        let at = bloodmoon.win.capture.block(KEPT_WORDS * 8)
+        defer bloodmoon.win.capture.give_back(at)
+        provide { NotedInjector, KeptInjector(at), WinHands } {
+            bloodmoon.seams.HostInput.apply(key(0x04, true))
+            assert read_kept(at).len() == 1
+            Noted.allow(0)
+            bloodmoon.seams.HostInput.apply(key(0x05, true))
+            bloodmoon.seams.HostInput.apply(key(0x04, false))
+            assert read_kept(at).len() == 1
+            Noted.allow(100)
+            HandsCare.settle()
+            assert read_kept(at).is_empty()
+        }
+    }
+}

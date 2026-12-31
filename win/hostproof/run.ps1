@@ -1,6 +1,8 @@
 # Runs hostproof in the signed-in person's session, which capture needs: no window, one-off task, task removed after.
+# CODEC is h264, 420 or 444, or like 420/1080/30 for at most so many lines and pictures a second.
 # Each run is one line of -Runs: "CONTENT CODEC SECONDS MBIT RENEW_MS LATER_MBIT [check|card]".
 #   check  the stream is decoded in software and then deleted. Only the number of frames and errors is printed.
+#   picture  the same, and the last picture is kept as out\last.png. Only for test pictures, never for the screen.
 #   card   the same for the test card, and small pieces of the decoded card are kept in out\ for card.py. It is not the screen.
 param([string[]]$Runs, [int]$Watch = 0)
 $ErrorActionPreference = 'Stop'
@@ -29,9 +31,10 @@ foreach ($run in ($Runs -split ';')) {
         "exit code $((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult)"
         if (Test-Path $report) { Get-Content $report } else { 'no report' }
         if ($check -and (Test-Path $video)) {
-            $format = if ($p[1] -eq 'h264') { 'h264' } else { 'hevc' }
+            $format = if ($p[1] -like 'h264*') { 'h264' } else { 'hevc' }
             ffprobe -v error -f $format -count_frames -select_streams v:0 -show_entries stream=codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,has_b_frames,nb_read_frames -of compact=p=0 $video
             "decode errors: $((ffmpeg -v error -f $format -i $video -f null - 2>&1 | Measure-Object).Count)"
+            if ($p[6] -eq 'picture' -and $p[0] -match '@') { ffmpeg -v error -y -f $format -i $video -update 1 "$out\last.png"; "kept last.png" }
             if ($p[6] -eq 'card') {
                 $pix = if ($p[1] -eq '444') { 'yuv444p' } else { 'yuv420p' }
                 # The last picture's top left corner, untouched, as the codec holds it.

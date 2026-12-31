@@ -114,6 +114,9 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
         d.max_width = wanted.largest.width
         d.max_height = wanted.largest.height
         d.bits_per_second = usable_rate(wanted.bits_per_second)
+        d.codec = if wanted.codec is .Some(c) { codec_number(c) + 1 } else { 0u32 }
+        d.most_rate = wanted.rate.to_u32()
+        d.lines = wanted.lines.to_u32()
         d.content = kind
         d.test_rate = rate
         d.stop = 0
@@ -169,7 +172,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
                 config: o.config.to_u16(),
                 codec: codec_from(o.codec),
                 size: bloodmoon.picture.Size { width: o.width, height: o.height },
-                screen: bloodmoon.picture.Size { width: o.width, height: o.height },
+                screen: bloodmoon.picture.Size { width: o.screen_width, height: o.screen_height },
                 rate: o.rate.to_u16(),
                 color: STREAM_COLOR,
             }))
@@ -215,4 +218,17 @@ priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { bloodmoon.win.capture.W
     let _ = bloodmoon.win.capture.Win.copy_out(mut data, at, len)
     bloodmoon.win.capture.give_back(at)
     move data
+}
+
+/// Opens an encoder on this computer's card and closes it again. The fault says why there is no picture to send from here.
+pub fn try_encoder() -> Option<bloodmoon.win.capture.Fault> needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let tried: Result<(), bloodmoon.win.capture.Fault> = try open_and_close()
+    if tried is .Err(f) { .Some(f) } else { .None }
+}
+priv fn open_and_close() needs { bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
+    let desktop = bloodmoon.win.capture.Desktop.without_screen()?
+    defer desktop.close()
+    // Every card that has an encoder at all makes H.264.
+    let e = Encoder.open(desktop.encoder_device, bloodmoon.picture.Size { width: 1920, height: 1080 }, 60, .H264, 8_000_000)?
+    e.close()
 }

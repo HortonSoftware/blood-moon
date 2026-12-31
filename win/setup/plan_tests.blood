@@ -1,7 +1,9 @@
 namespace bloodmoon.win.setup
 
 priv fn places() -> Places {
-    Places { from: "D:\\New", to: "C:\\Program Files\\Blood Moon", system: "C:\\Windows\\System32", person: "PC\\Pat & Sam" }
+    Places {
+        to: "C:\\Program Files\\Blood Moon", system: "C:\\Windows\\System32", person: "PC\\Pat & Sam", menu: "C:\\Menu", kilobytes: 2048,
+    }
 }
 priv fn at(steps: [Step], text: str) -> u64 fails { std.NotFound } {
     for i in 0..steps.len() { if describe(steps[i]).contains(text) { return i } }
@@ -16,36 +18,87 @@ test "the port is opened for Tailscale only, for this program only, and only aft
         "program=C:\\Program Files\\Blood Moon\\bloodmoon-host.exe", "protocol=UDP", "localport=24870", "localip=100.64.0.0/10",
         "remoteip=100.64.0.0/10", "dir=in",
     ] { assert line.contains(part) }
-    assert at(steps, "copy")? < rule && at(steps, "delete rule")? < rule
-    // It starts last, and an older one is stopped first.
-    assert steps[0] == .StopHost && describe(steps[steps.len() - 1]).contains("/run")
+    assert at(steps, "in the place of C:\\Program Files\\Blood Moon\\bloodmoon-host.exe")? < rule && at(steps, "delete rule")? < rule
+    // It starts last.
+    assert describe(steps[steps.len() - 1]).contains("/run")
 }
 
 test "everything that installing leaves is removed again" {
     let made: Vec<str> = []
     let gone: Vec<str> = []
     for s in install_steps(places()) {
-        match s { .Copy { to, .. } => made.push(to.clone()), .Write { path, .. } => made.push(path.clone()), .MakeFolder(p) => made.push(p.clone()), _ => () }
+        match s {
+            .Unpack { to, .. } | .CopySelf { to } | .Move { to, .. } => made.push(to.clone())
+            .Write { path, .. } | .Shortcut { path, .. } => made.push(path.clone())
+            .MakeFolder(p) => made.push(p.clone())
+            _ => ()
+        }
     }
     let steps = remove_steps(places())
     for s in steps { match s { .Remove(p) | .RemoveFolder(p) => gone.push(p.clone()), _ => () } }
     for m in made { assert gone.contains(m) }
     // Nothing outside our own folder is deleted.
-    for g in gone { assert g.starts_with("C:\\Program Files\\Blood Moon") }
+    for g in gone { assert g.starts_with("C:\\Program Files\\Blood Moon") || g == "C:\\Menu\\Blood Moon.lnk" }
     assert at(steps, "/delete")? < at(steps, "tell a running")?
-    assert at(steps, "delete rule")? < at(steps, "delete C:")?
+    assert at(steps, "delete rule")? < at(steps, "delete C:\\Program")?
+    assert at(steps, "reg.exe delete HKLM")? > 0
+}
+
+test "an older version runs until the new one is ready beside it, and isn't started again in between" {
+    let steps = install_steps(places())
+    let stop = at(steps, "tell a running")?
+    for part in ["write C:\\Program Files\\Blood Moon\\bloodmoon-host.exe.new", "copy this program", "/disable"] { assert at(steps, part)? < stop }
+    assert at(steps, "in the place of")? > stop && at(steps, "/create")? > stop
+    // When something fails, the old one goes on.
+    assert at(go_back_steps(places()), "/enable")? < at(go_back_steps(places()), "/run")?
+}
+
+test "the list of installed apps gets a way to remove it" {
+    let steps = install_steps(places())
+    let line = describe(steps[at(steps, "UninstallString")?])
+    assert line.contains("\"C:\\Program Files\\Blood Moon\\bloodmoon-setup.exe\" remove")
+    assert describe(steps[at(steps, "EstimatedSize")?]).contains("REG_DWORD /d 2048")
+    assert describe(steps[at(steps, "Publisher")?]).contains("Horton Software")
+}
+
+test "setup says that other devices get full control before it does anything, and every end has words" {
+    for there in [false, true] {
+        let s = ask_install(there)
+        assert s.text == WARNING && s.text.contains("fully control this computer") && s.buttons.len() == 2 && s.buttons[1] == "Cancel"
+    }
+    assert installed(true, true).text != installed(true, false).text && installed(false, true).text.contains("sign in")
+    assert no_encoder(bloodmoon.win.capture.Fault { step: .NotNvidia, code: 0x8086 }).text.contains("NVIDIA graphics card")
+    assert no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }).text.contains("Update the driver")
+    assert no_tailscale().bad && no_tailscale().buttons.len() == 2
+    assert reason("make the folder X\n  FAILED: Y is in use\nrun Z\n") == "Y is in use" && reason("") != ""
+}
+
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.split(" ") { out.push(w.clone()) }
+    out
+}
+
+test "words that mean nothing do nothing" {
+    let plain = told([], false)
+    assert plain == .Some(Told { what: .Install, quiet: false, person: .None, scratch: .None })
+    if told([], true) is .Some(t) { assert t.what == .Remove } else { assert false }
+    if told(words("install --quiet --for PC\\Pat"), false) is .Some(t) { assert t.quiet && t.person == .Some("PC\\Pat") } else { assert false }
+    if told(words("remove --quiet"), true) is .Some(t) { assert t.quiet && t.what == .Remove } else { assert false }
+    for bad in ["block x", "install --loud", "install --for", "install --for Pat", "install --for PC\\P\"at", "remove --scratch"] { assert told(words(bad), false) is .None }
 }
 
 test "the task runs with ordinary rights, for as long as it likes, and names can't break it" {
     let text = task_text(places())
     assert text.contains("<UserId>PC\\Pat &amp; Sam</UserId>") && !text.contains("Pat & Sam") && !text.contains("@")
     assert text.contains("<Command>C:\\Program Files\\Blood Moon\\bloodmoon-host.exe</Command>")
+    assert text.contains("<Interval>PT1M</Interval>") && text.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>")
     assert text.contains("<RunLevel>LeastPrivilege</RunLevel>") && text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
 }
 
 @target(os: "windows")
 test "the person is an account of this computer, also over ssh, where the environment names the workgroup" {
-    provide { Windows, std.sys.SystemEnv } {
+    provide { std.Unsafe, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.sys.SystemEnv } {
         let .Some(who) = person() else { fail std.NotFound {} }
         let parts = who.split("\\")
         assert parts.len() == 2 && std.text.ascii_lower_str(parts[1]) == std.text.ascii_lower_str(std.sys.Env.var("USERNAME") ?? "")
@@ -57,4 +110,19 @@ test "a name comes out of Windows' UTF-16 whole or not at all" {
     // P, C, a backslash, J, o with two dots, the euro sign, and a character of two units.
     assert name_of([0x50, 0x43, 0x5C, 0x4A, 0xF6, 0x20AC, 0xD83C, 0xDF15]) == .Some("PC\\J\u{F6}\u{20AC}\u{1F315}")
     assert name_of([0x50, 0xD83C]) is .None && name_of([0xD83C, 0x50]) is .None && name_of([0xDF15]) is .None
+}
+
+@target(os: "windows")
+test "Windows' list gets the command with its quotes, and nothing of the test is left there" {
+    provide { std.sys.SystemProcess } {
+        let program = "C:\\Windows\\System32\\reg.exe"
+        // A place of the person's own that nothing reads.
+        let place = "HKCU\\Software\\${bloodmoon.product.SLUG}-test"
+        let command = "\"C:\\Program Files\\Blood Moon\\bloodmoon-setup.exe\" remove"
+        let made = run(program, ["add", place.clone(), "/v", "UninstallString", "/t", "REG_SZ", "/d", command.clone(), "/f"])?
+        let read = run(program, ["query", place.clone(), "/v", "UninstallString"])?
+        let gone = run(program, ["delete", place, "/f"])?
+        assert made.status == (.Code { code: 0 }) && gone.status == (.Code { code: 0 })
+        assert read.stdout.contains("REG_SZ    ${command}")
+    }
 }

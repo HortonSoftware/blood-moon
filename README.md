@@ -49,6 +49,7 @@ scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.NAME.main -
 ## Try it
 
 ```sh
+scripts/to-windows.sh 'scripts\build-setup.cmd'  # out\bloodmoon-setup.exe, the one file for a person with Windows. Installs nothing
 scripts/build-share.sh                    # once in each checkout, and after changes: builds the host's program on the AI PC
 mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
 mac/app/check.sh                          # the whole app against the AI PC, without showing it
@@ -75,15 +76,17 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/stream` | `bloodmoon.stream` | HEVC and H.264 headers | done |
 | `pkg/keys` | `bloodmoon.keys` | Key tables, number pad, Caps Lock | done |
 | `win/capture`, `win/encode` | `bloodmoon.win.*` | The host's side on Windows | done |
-| `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows | built, never used for real |
+| `win/input` | `bloodmoon.win.input` | Keys and buttons into Windows, and which are down when a program crashes | done |
 | `win/typeproof` | `bloodmoon.win.typeproof` | The number pad in Notepad, for an agreed time | not run |
 | `win/net`, `mac/net` | `bloodmoon.win.net`, `bloodmoon.mac.net` | One UDP socket each | done |
 | `win/share`, `mac/view` | `bloodmoon.win.share`, `bloodmoon.mac.view` | The two programs, for proofs so far | done |
 | `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |
 | `mac/plain`, `win/plain` | `bloodmoon.mac.plain`, `bloodmoon.win.plain` | Plain UDP between the two computers, to compare with | done |
-| `win/host` | `bloodmoon.win.host` | The host as it is installed: supervisor and worker | done, without input |
+| `win/host` | `bloodmoon.win.host` | The host as it is installed: supervisor and worker | done, real keys only through `share` so far |
+| `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, quit | done, never clicked |
 | `win/door` | `bloodmoon.win.door` | The thread that asks who is calling | done |
-| `win/setup` | `bloodmoon.win.setup` | Install, remove, block a device | never run for real |
+| `win/setup` | `bloodmoon.win.setup` | The one file to download: installs, updates, removes, blocks a device | never installed for real |
+| `win/pack` | `bloodmoon.win.pack` | Not shipped: puts the icon and the files into the programs for Windows | done |
 | `apps/soak`, `win/soak`, `apps/far` | `bloodmoon.*soak`, `bloodmoon.far` | Loops that look for growing memory | done |
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |

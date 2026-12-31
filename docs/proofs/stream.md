@@ -141,3 +141,12 @@ mac/view/try.sh window desktop 300                  # SHOWS A WINDOW. Not run ye
 mac/view/measure.sh NAME app scroll@60 150          # through the app itself, never shown. hevc420 at the end allows only that
 mac/view/measure.sh NAME app desktop 60
 ```
+
+## The viewer's settings on the real encoder, December 31
+
+`WISHES=high+medium+low+20/30/1440/hevc420+20/60/0/h264 mac/view/try.sh offscreen scroll@60 40`, one session, 4K screen: each wish was
+announced 0.7 to 0.9 s after it was made, with a complete picture, the asked codec, rate, lines and bitrate. 1,937 pictures, 0 decode errors.
+30 a second came as 30 in every whole second. A test card at 1080 lines and text at 1440 were looked at: straight edges, right colours.
+
+Low (8 Mbit/s, 1080 lines, HEVC 4:2:0), 60 s of scrolling text on the same Wi-Fi: 59.9 pictures a second, 0 lost packets, 49 MB,
+21 ms from there to here in the middle and 35 ms for 95 of 100.

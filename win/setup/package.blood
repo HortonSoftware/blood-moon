@@ -1,11 +1,19 @@
-/// Windows: puts the host under Program Files with its own firewall rule and its own task, and takes it away again. It also
-/// blocks devices.
+/// Windows: installs the host, removes it, and changes the list of blocked devices. One program that carries the host in itself.
 Package {
     name: "bloodmoon.win.setup"
     entry: "bloodmoon.win.setup.main"
     deps: [
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true },
-        Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.door", allow_ffi: true },
+        Dep { name: "bloodmoon.win.encode", allow_ffi: true }, Dep { name: "bloodmoon.win.tray", allow_ffi: true },
     ]
-    ffi: Ffi { symbols: ["GetSystemDirectoryA", "RemoveDirectoryA", "GetUserNameExW"], windows: Link { libs: ["secur32"] } }
+    ffi: Ffi {
+        symbols: [
+            "GetSystemDirectoryA", "RemoveDirectoryA", "SetDefaultDllDirectories", "SHGetFolderPathW", "IsUserAnAdmin", "ShellExecuteExW",
+            "GetExitCodeProcess", "MoveFileExW", "GetModuleHandleW", "FindResourceW", "SizeofResource", "LoadResource", "LockResource",
+            "MessageBoxW", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "GetStdHandle", "AttachConsole",
+        ]
+        // No console window.
+        windows: Link { libs: ["user32", "shell32", "ole32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
 }

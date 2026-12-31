@@ -4,7 +4,7 @@ namespace bloodmoon.who
 /// Answers with fixed texts. An empty one means that Tailscale doesn't answer.
 priv layer Pretend(move status: str, move whois: str): LocalApi {
     fn get(path: str) -> Vec<u8> fails { NoAnswer } {
-        let text = if path.starts_with("/localapi/v0/status?") { status } else { whois }
+        let text = if path.starts_with("/localapi/v0/status") { status } else { whois }
         if text.is_empty() { fail .Missing }
         std.bytes.of_str(text)
     }
@@ -142,4 +142,15 @@ test "the first IPv4 address is home" {
         assert Home.address() == .Some(std.sys.Ipv4Addr.from_octets([100, 64, 0, 1]))
     }
     provide { Pretend("", ""), TailscaleHome } { assert Home.address() is .None }
+}
+
+test "a device has the name that its owner knows" {
+    let peers = r#"{"BackendState":"Running","Peer":{"nodekey:1":{"HostName":"no ID"},"nodekey:2":{"ID":"nLaptopCNTRL","HostName":"Pats MacBook","DNSName":"pats-macbook.example.ts.net."},"nodekey:3":{"ID":"nPhoneCNTRL","HostName":"localhost","DNSName":"pats-phone.example.ts.net."},"nodekey:4":{"ID":"nBareCNTRL"}}}"#
+    provide { Pretend(ok(peers), "") } {
+        assert device_name("nLaptopCNTRL") == .Some("Pats MacBook")
+        assert device_name("nPhoneCNTRL") == .Some("pats-phone")
+        assert device_name("nBareCNTRL") is .None && device_name("nOtherCNTRL") is .None
+    }
+    provide { Pretend(ok(ME), "") } { assert device_name("nLaptopCNTRL") is .None }
+    provide { Pretend("", "") } { assert device_name("nLaptopCNTRL") is .None }
 }

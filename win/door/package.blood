@@ -6,5 +6,5 @@ Package {
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true },
         Dep { name: "bloodmoon.win.capture", allow_ffi: true },
     ]
-    ffi: Ffi { symbols: ["CreateEventA", "GetLastError", "bloodmoon_win_door_thread"] }
+    ffi: Ffi { symbols: ["CreateEventA", "OpenEventA", "GetLastError", "CreateFileMappingA", "MapViewOfFile", "UnmapViewOfFile", "bloodmoon_win_door_thread"] }
 }

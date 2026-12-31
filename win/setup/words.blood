@@ -1,0 +1,92 @@
+/// What setup says to a person, and what it is told to do. No system calls.
+namespace bloodmoon.win.setup
+
+/// A question or a message. The first button is the one that Enter presses; the last one is also what closing the window means.
+@derive(Eq, Show)
+pub struct Say { pub head: str, pub text: str, pub buttons: Vec<str>, pub bad: bool }
+
+/// This has to be said before anything happens: whoever installs it gives their other devices this computer.
+pub const WARNING: str = "Your own devices in Tailscale will be able to see this screen and fully control this computer."
+
+priv fn ask_install(is_there: bool) -> Say {
+    Say {
+        head: if is_there { "Update ${bloodmoon.product.NAME} to version ${bloodmoon.product.VERSION}?" } else { "Install ${bloodmoon.product.NAME}?" },
+        text: WARNING.clone(), buttons: [if is_there { "Update" } else { "Install" }, "Cancel"], bad: false,
+    }
+}
+priv fn ask_remove() -> Say {
+    Say { head: "Remove ${bloodmoon.product.NAME}?", text: "Your other devices will no longer be able to open this computer.", buttons: ["Remove", "Cancel"], bad: false }
+}
+
+/// How it ended. `runs` says whether the host is there now, and `address` whether Tailscale has one for this computer.
+priv fn installed(runs: bool, address: bool) -> Say {
+    let text = if !runs { "Sharing starts when you sign in to Windows next." } else if !address {
+        "Sign in to Tailscale, and your other devices can open this computer."
+    } else { "Your other devices can open this computer now." }
+    Say { head: "${bloodmoon.product.NAME} is installed", text, buttons: ["Close"], bad: false }
+}
+priv fn removed() -> Say { Say { head: "${bloodmoon.product.NAME} was removed", text: "", buttons: ["Close"], bad: false } }
+priv fn failed(what: str, why: str) -> Say { Say { head: "${bloodmoon.product.NAME} could not be ${what}", text: why.clone(), buttons: ["Close"], bad: true } }
+
+/// Why there would be nothing to see from this computer.
+priv fn no_encoder(f: bloodmoon.win.capture.Fault) -> Say {
+    // The driver is older than the interface that we use.
+    let old = f.step == .NvencVersion || (f.step == .NvencSession && f.code == 15)
+    Say {
+        head: if old { "The NVIDIA driver is too old" } else { "No NVIDIA video encoder found" },
+        text: if old { "Update the driver, then open this setup again." } else {
+            "${bloodmoon.product.NAME} needs an NVIDIA graphics card that can encode video, and its driver."
+        },
+        buttons: ["Close"], bad: true,
+    }
+}
+priv fn no_tailscale() -> Say {
+    Say {
+        head: "Tailscale isn't running on this computer", text: "Install it and sign in, then open this setup again."
+        buttons: ["Get Tailscale", "Close"], bad: true,
+    }
+}
+pub const TAILSCALE_PAGE: str = "https://tailscale.com/download/windows"
+
+@derive(Copy, Eq, Show)
+priv enum What { Install, Remove }
+
+@derive(Eq, Show)
+priv struct Told {
+    what: What,
+    /// No window and no question, for scripts and for the part of setup that runs as an administrator.
+    quiet: bool,
+    /// Whose screen it is, when an administrator with another name says yes.
+    person: Option<str>,
+    /// A folder in the place of Windows' own.
+    scratch: Option<str>,
+}
+
+/// `.None` for words that mean nothing. Without any word it installs, or removes when this is the installed copy.
+priv fn told(args: Vec<str>, is_installed: bool) -> Option<Told> {
+    let out = Told { what: if is_installed { .Remove } else { .Install }, quiet: false, person: .None, scratch: .None }
+    if args.is_empty() { return .Some(out) }
+    out.what = match args[0] { "install" => .Install, "remove" => .Remove, _ => return .None }
+    let i: u64 = 1
+    while i < args.len() {
+        match args[i] {
+            "--quiet" => out.quiet = true
+            "--for" => { i += 1; if i >= args.len() { return .None }; out.person = .Some(args[i].clone()) }
+            "--scratch" => { i += 1; if i >= args.len() { return .None }; out.scratch = .Some(args[i].clone()) }
+            _ => return .None
+        }
+        i += 1
+    }
+    if out.person is .Some(p) { if !is_account(p) { return .None } }
+    .Some(out)
+}
+
+/// COMPUTER\NAME, with nothing in it that could end the quotes around it.
+priv fn is_account(s: str) -> bool { let parts = s.split("\\"); parts.len() == 2 && parts[0] != "" && parts[1] != "" && !s.contains("\"") }
+
+/// The reason in the log of a setup that failed, or a plain one.
+priv fn reason(log: str) -> str {
+    for line in log.split("\n") { if line.trim().starts_with(FAILED) { return line.trim().replace(FAILED, "") } }
+    "Windows didn't let it."
+}
+priv const FAILED: str = "FAILED: "

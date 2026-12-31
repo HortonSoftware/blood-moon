@@ -1,0 +1,29 @@
+/// Pictures as files.
+namespace bloodmoon.app
+
+/// The picture as a PNG file.
+pub fn png(p: Pixels) -> Vec<u8> {
+    let rows = Vec.with_capacity<u8>(p.high * (1 + p.wide * 4))
+    for y in 0..p.high {
+        rows.push(0)
+        rows.push_bytes(p.rgba.view_of()[y * p.wide * 4..(y + 1) * p.wide * 4])
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(p.wide.to_u32())
+    head.push_u32_be(p.high.to_u32())
+    // Eight bits each for red, green, blue and how solid.
+    head.push_bytes(b"\x08\x06\x00\x00\x00")
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut file, "IHDR", head)
+    chunk(mut file, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 9))
+    chunk(mut file, "IEND", [])
+    file.into_vec()
+}
+priv fn chunk(mut file: std.bytes.Bytes, name: str, data: [u8]) {
+    file.push_u32_be(data.len().to_u32())
+    let from = file.len()
+    file.push_str(name)
+    file.push_bytes(data)
+    file.push_u32_be(std.hash.crc32(file.view_of()[from..]))
+}

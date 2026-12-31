@@ -18,6 +18,8 @@ pub struct Out {
     codec: u32,
     width: u32,
     height: u32,
+    screen_width: u32,
+    screen_height: u32,
     rate: u32,
     frame: u32,
     base: u32,
@@ -66,6 +68,11 @@ pub struct Desk {
     max_width: u32,
     max_height: u32,
     bits_per_second: u32,
+    /// The codec to try first, as its number + 1, or 0.
+    codec: u32,
+    /// The most pictures a second and the most lines, or 0.
+    most_rate: u32,
+    lines: u32,
     content: u32,
     test_rate: u32,
     stop: u32,
@@ -221,12 +228,28 @@ pub enum Job {
     Again { complete: bool },
 }
 
-/// Chooses it. `kept` says that an encoded picture is still there, and `again` that it is time to encode it again.
-priv fn next_job(mut d: Desk, kept: bool, again: bool) -> Job {
+/// Keeps the pictures to fewer a second than the screen shows. Times are microseconds.
+@derive(Copy)
+pub struct Pace {
+    /// 0 lets every picture through.
+    period: u64,
+    due: u64 = 0,
+}
+/// `most` is the wanted rate, and `shown` the screen's.
+priv fn new_pace(most: u32, shown: u32) -> Pace { Pace { period: if most == 0 || most >= shown { 0 } else { 1_000_000 / most.to_u64() } } }
+/// From when on the next picture may be made. The screen's pictures don't come exactly on time, so a little early is fine.
+pub fn Pace.open_us(p: Pace) -> u64 { std.u64.saturating_sub(p.due, p.period / 4) }
+/// Notes a picture. After a rest the next ones don't hurry.
+pub fn Pace.took(mut p: Pace, now: u64) { p.due = std.num.max(p.due, std.u64.saturating_sub(now, p.period)) + p.period }
+
+/// Chooses it. `kept` says that an encoded picture is still there, `again` that it is time to encode it again, and `open` that a new
+/// one isn't too early. A viewer that lost something doesn't wait.
+priv fn next_job(mut d: Desk, kept: bool, again: bool, open: bool) -> Job {
     if d.over != 0 || d.stop != 0 { return .End }
     if d.held != 0 || d.frames >= MOST_FRAMES || d.count >= PLACES { return .Rest }
     let complete = d.renew != 0
     if d.waiting != 0 {
+        if !open && !complete { return .Rest }
         let texture = (d.waiting - 1).to_u64()
         d.waiting = 0
         d.renew = 0

@@ -19,6 +19,9 @@ fn cpu_us() -> u64 needs { Own } {
 struct Order {
     content: bloodmoon.win.encode.Content,
     codec: bloodmoon.wire.Codec,
+    /// At most so many lines and pictures a second, or 0.
+    lines: u16,
+    rate: u16,
     seconds: u64,
     bits: u32,
     /// Ask for a complete picture this often, in milliseconds. 0 for never.
@@ -41,9 +44,14 @@ fn order(args: Vec<str>) -> Option<Order> {
         let picture: bloodmoon.win.capture.TestPicture = match parts[0] { "shuffle" => .Shuffle, "scroll" => .Scroll, "card" => .Card, _ => return .None }
         if parts.len() == 2 { .Test { picture, rate: whole(parts[1])?.to_u16() } } else { .Over { picture } }
     }
+    // CODEC or CODEC/LINES/RATE.
+    let how = args[1].split("/")
+    if how.len() != 1 && how.len() != 3 { return .None }
     .Some(Order {
         content,
-        codec: match args[1] { "h264" => .H264, "420" => .Hevc420, "444" => .Hevc444, _ => return .None },
+        lines: if how.len() == 3 { std.num.min(whole(how[1])?, 4320).to_u16() } else { 0 },
+        rate: if how.len() == 3 { std.num.min(whole(how[2])?, 240).to_u16() } else { 0 },
+        codec: match how[0] { "h264" => .H264, "420" => .Hevc420, "444" => .Hevc444, _ => return .None },
         seconds: std.num.clamp(numbers[0], 1, 600),
         bits: (numbers[1] * 1_000_000).to_u32(),
         renew_ms: numbers[2],
@@ -90,7 +98,7 @@ fn wire_trouble(f: bloodmoon.wire.Frame, mut packet: Vec<u8>, mut number: u64) -
 fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.encode.SourceMeter, bloodmoon.win.capture.Win, Own, std.sys.Fs } fails { bloodmoon.seams.SourceError, std.sys.IoError } {
     let before_us = bloodmoon.win.capture.now_us()
     bloodmoon.seams.HostSource.start(bloodmoon.seams.Wanted {
-        codecs: bloodmoon.wire.CodecSet.new().with(o.codec), largest: bloodmoon.picture.Size { width: 8192, height: 8192 }, bits_per_second: o.bits,
+        codecs: bloodmoon.wire.CodecSet.new().with(o.codec), largest: bloodmoon.picture.Size { width: 8192, height: 8192 }, bits_per_second: o.bits, codec: .Some(o.codec), lines: o.lines, rate: o.rate,
     })?
     let begin_us = bloodmoon.win.capture.now_us()
     let end_us = begin_us + o.seconds * 1_000_000

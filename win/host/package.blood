@@ -8,11 +8,12 @@ Package {
         Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.sim" },
         Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
         Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.capture", allow_ffi: true },
-        Dep { name: "bloodmoon.win.encode", allow_ffi: true },
+        Dep { name: "bloodmoon.win.encode", allow_ffi: true }, Dep { name: "bloodmoon.win.input", allow_ffi: true },
+        Dep { name: "bloodmoon.win.tray", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["timeBeginPeriod"]
+        symbols: ["timeBeginPeriod", "GetCurrentProcess", "OpenProcessToken", "GetTokenInformation"]
         // No console window.
-        windows: Link { libs: ["winmm"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        windows: Link { libs: ["winmm", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

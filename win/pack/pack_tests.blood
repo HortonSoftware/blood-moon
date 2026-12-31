@@ -1,0 +1,28 @@
+namespace bloodmoon.win.pack
+
+priv fn at16(b: [u8], i: u64) -> u64 { b[i].to_u64() | (b[i + 1].to_u64() << 8) }
+
+test "the version record has the lengths that Windows goes by" {
+    let v = version("Blood Moon", "bloodmoon-host.exe")
+    assert at16(v, 0) == v.len() && at16(v, 2) == 52
+    // Its first fixed number, behind the name and at a multiple of four.
+    assert v[40] == 0xBD && v[41] == 0x04 && v[42] == 0xEF && v[43] == 0xFE
+    // The two pieces inside fill it to the end.
+    let first = 40 + 52u64
+    let second = (first + at16(v, first) + 3) / 4 * 4
+    assert second + at16(v, second) == v.len()
+}
+
+test "an icon has all its sizes, and each fills its square" {
+    let parts = icon_parts(1, 1, false)
+    assert parts.len() == SIDES.len() + 1
+    let list = parts[SIDES.len()].data.clone()
+    assert list.len() == 6 + SIDES.len() * 14 && list[6] == 16 && list[6 + 7 * 14] == 0
+    for side in [16u64, 32, 256] {
+        let p = icon(side, false)
+        assert p.rgba.len() == side * side * 4
+        // The middle of each edge is solid, and the corner isn't.
+        for (x, y) in [(side / 2, 0u64), (0u64, side / 2), (side - 1, side / 2), (side / 2, side - 1)] { assert p.rgba[(y * side + x) * 4 + 3] > 120 }
+        assert p.rgba[3] < 120
+    }
+}

@@ -1,71 +1,17 @@
-/// setup install [--scratch FOLDER]     needs an administrator, started by the person whose screen is shared
-/// setup remove [--scratch FOLDER]      the same
-/// setup block DEVICE                   DEVICE is a Tailscale address or a stable ID from the log
+/// setup                                 by double-click: installs, or updates. The installed copy removes.
+/// setup install [--quiet] [--for COMPUTER\NAME] [--scratch FOLDER]
+/// setup remove [--quiet] [--scratch FOLDER]
+/// setup block DEVICE                    DEVICE is a Tailscale address or a stable ID from the log
 /// setup unblock ID
-/// setup blocked                        lists the IDs
-/// setup task                           prints the task that install makes
-/// setup stop                           until the next sign-in or start of the task
+/// setup blocked                         lists the IDs
+/// setup task                            prints the task that install makes
+/// setup stop                            until the next minute, or the next start of the task
 ///
-/// `install` takes the files from the folder that this program lies in. With --scratch, FOLDER stands for Program Files,
-/// files are really copied and deleted there, and everything that would change Windows itself is only printed.
+/// One file: the host and the notices are inside, see `win/pack`. Without `--quiet` it asks one question of its own, and then
+/// Windows asks for an administrator. With `--quiet` it asks nothing and needs to be an administrator already.
+/// With `--scratch`, FOLDER stands for Program Files and the Start menu: files are really written and deleted there, and
+/// everything that would change Windows itself is only printed.
 namespace bloodmoon.win.setup
-
-@target(os: "windows")
-extern service Windows {
-    fn system_folder(@ptr mut into: [u8], n: u32) -> u32 = "GetSystemDirectoryA";
-    fn remove_folder(path: std.ffi.CStr) -> i32 = "RemoveDirectoryA";
-    /// With form 2 it gives COMPUTER\NAME.
-    fn account(form: i32, @ptr mut into: [u16], mut n: u32) -> u8 = "GetUserNameExW";
-}
-
-fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
-
-/// Asked of Windows, not of the environment, which any program of the person can change.
-fn system_folder() -> Option<str> needs { Windows } {
-    let into = Vec.filled<u8>(260, 0)
-    let n = Windows.system_folder(mut into, 260).to_u64()
-    if n < 4 || n >= 260 { return .None }
-    let .Ok(s) = try std.text.from_utf8_slice(into[..n]) else { return .None }
-    .Some(s)
-}
-
-/// Who runs this, as COMPUTER\NAME. Also asked of Windows: over ssh the environment names the workgroup instead of the computer,
-/// and no task can be made for that.
-fn person() -> Option<str> needs { Windows } {
-    let into = Vec.filled<u16>(512, 0)
-    let n: u32 = 512
-    if Windows.account(2, mut into, mut n) == 0 || n == 0 || n >= 512 { return .None }
-    name_of(into[..n.to_u64()])
-}
-
-/// Windows' UTF-16 as text. A name with half a character is no name.
-priv fn name_of(units: [u16]) -> Option<str> {
-    let out: Vec<u8> = []
-    let high: u32 = 0
-    for unit in units {
-        let u = unit.to_u32()
-        let c = u
-        if high != 0 {
-            if u < 0xDC00 || u > 0xDFFF { return .None }
-            c = 0x10000 + ((high - 0xD800) << 10) + (u - 0xDC00)
-            high = 0
-        } else if u >= 0xD800 && u < 0xDC00 { high = u; continue }
-        if c < 0x80 { out.push(c.to_u8()); continue }
-        if c >= 0x10000 {
-            out.push((0xF0 | (c >> 18)).to_u8())
-            out.push((0x80 | ((c >> 12) & 0x3F)).to_u8())
-        } else if c >= 0x800 { out.push((0xE0 | (c >> 12)).to_u8()) } else {
-            out.push((0xC0 | (c >> 6)).to_u8())
-            out.push((0x80 | (c & 0x3F)).to_u8())
-            continue
-        }
-        out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
-        out.push((0x80 | (c & 0x3F)).to_u8())
-    }
-    if high != 0 { return .None }
-    let .Ok(s) = try std.text.from_utf8_slice(out) else { return .None }
-    .Some(s)
-}
 
 fn parent(path: str) -> str {
     let at: u64 = 0
@@ -73,22 +19,57 @@ fn parent(path: str) -> str {
     path[0..at].clone()
 }
 
-fn here(scratch: Option<str>) -> Option<Places> needs { Windows, std.sys.Env, std.sys.Process } {
+priv fn same(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b) }
+priv fn own_path() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "" }
+
+fn here(scratch: Option<str>, for_person: Option<str>) -> Option<Places>
+    needs { Windows, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, std.sys.Process, std.sys.Fs } {
     let system = system_folder()?
-    let .Ok(own) = try std.sys.Process.self_path() else { return .None }
-    let programs = if scratch is .Some(s) { s } else { "${system[0..3]}Program Files" }
-    .Some(Places { from: parent(own), to: "${programs}\\${bloodmoon.product.NAME}", system, person: person()? })
+    let programs = if scratch is .Some(s) { s.clone() } else { known_folder(0x26)? }
+    let menu = if scratch is .Some(s) { "${s}\\Menu" } else { known_folder(0x17)? }
+    let who = if for_person is .Some(p) { p.clone() } else { person()? }
+    let own = try std.sys.Fs.stat(own_path())
+    let bytes = if own is .Ok(s) { s.len } else { 0u64 }
+    if piece(.Host) is .Some(host) { bytes += host.len() }
+    .Some(Places { to: "${programs}\\${bloodmoon.product.NAME}", system, person: who, menu, kilobytes: bytes / 1024 })
 }
 
 /// Does one step. The text says what went wrong.
 fn take(s: Step, scratch: bool) -> Option<str>
-    needs { Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    needs {
+        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+    } {
     try {
         match s {
             .MakeFolder(p) => std.sys.Fs.make_dir_all(p)?
-            .Copy { from, to } => { let _ = std.sys.Fs.copy_file(from, to)? }
-            .Write { path, text } => std.sys.write_text(path, text)?
-            .Remove(p) => if std.sys.Fs.exists(p)? { remove(p)? }
+            .Unpack { what, to } => {
+                let .Some(bytes) = piece(what) else { return .Some("this setup is damaged: ${to} isn't in it") }
+                std.sys.Fs.write(to, bytes)?
+            }
+            .CopySelf { to } => { let _ = std.sys.Fs.copy_file(own_path(), to)? }
+            .Move { from, to } => {
+                // A virus scanner may still look at it.
+                let left: u64 = 40
+                loop {
+                    let moved: Result<(), std.sys.IoError> = try std.sys.Fs.rename(from, to)
+                    if moved is .Ok(_) { break }
+                    if left == 0 { return .Some("${to} is in use") }
+                    left -= 1
+                    std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+                }
+            }
+            .Shortcut { path, target, args } => {
+                std.sys.Fs.make_dir_all(parent(path))?
+                if !make_shortcut(path, target, args) { return .Some("Windows doesn't make ${path}") }
+            }
+            .Write { path, text } => {
+                // As Windows' own tasks are written, so that any name comes through.
+                let bytes: Vec<u8> = [0xFF, 0xFE]
+                for u in std.utf16.utf8_to_utf16(text) { bytes.push((u & 0xFF).to_u8()); bytes.push((u >> 8).to_u8()) }
+                std.sys.Fs.write(path, bytes)?
+            }
+            .Remove(p) => if std.sys.Fs.exists(p)? { remove(p, scratch)? }
             .RemoveFolder(p) => if std.sys.Fs.exists(p)? {
                 let gone = provide { std.mem.Arena } {
                     let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(p)
@@ -96,41 +77,130 @@ fn take(s: Step, scratch: bool) -> Option<str>
                 }
                 if !gone { return .Some("something else is in ${p}, so it stays") }
             }
-            .StopHost => if !scratch && !bloodmoon.win.door.stop_host() { return .Some("the host doesn't stop") }
+            .StopHost => if !scratch && !bloodmoon.win.door.stop_host() { return .Some("the running ${bloodmoon.product.NAME} doesn't stop") }
             .Run { program, args, may_fail } => {
                 if scratch { return .None }
-                let c = std.sys.command(program)
-                for a in args { std.sys.arg(mut c, a) }
-                std.sys.timeout(mut c, 30_000_000_000)
-                let out = std.sys.Process.run_status(c)?
-                if out.status != (.Code { code: 0 }) && !may_fail { return .Some("${program} said: ${out.stdout.trim()} ${out.stderr.trim()}") }
+                let out = run(program, args)?
+                if out.status != (.Code { code: 0 }) && !may_fail { return .Some("${program} said: ${out.stdout.trim()}") }
             }
         }
         .None
     } catch { std.sys.IoError { kind, path } => .Some("${kind.message()}: ${path}") }
 }
 
-/// Windows doesn't delete a program that is running, but it lets it be moved. So this one moves itself out of the way when it
-/// removes itself, into the folder for temporary files.
-fn remove(path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
-    if std.text.ascii_lower_str(std.sys.Process.self_path()?) != std.text.ascii_lower_str(path) { std.sys.Fs.remove(path)?; return }
-    std.sys.Fs.rename(path, "${std.sys.temp_dir()}\\${bloodmoon.product.SLUG}-removed-${std.sys.Clock.wall().ns / 1_000_000}.exe")?
+/// Without a console window, which would flash.
+priv fn run(program: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, 30_000_000_000)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    std.sys.IoChild.close(std.sys.spawn_io(c, options)?)?
 }
 
-priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> u8
-    needs { Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    let bad: u8 = 0
+/// Windows doesn't delete a program that is running, but it lets it be moved. So this one moves itself out of the way when it
+/// removes itself, and Windows deletes it at its next start.
+fn remove(path: str, scratch: bool) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    if !same(own_path(), path) { std.sys.Fs.remove(path)?; return }
+    // The same disk, or it can't be moved: Windows' own folder for temporary files lies there.
+    let folder = if scratch { std.sys.temp_dir() } else { "${parent(system_folder() ?? "")}\\Temp" }
+    let away = "${folder}\\${bloodmoon.product.SLUG}-removed-${std.sys.Clock.wall().ns / 1_000_000}.exe"
+    std.sys.Fs.rename(path, away)?
+    if !scratch { delete_later(away) }
+}
+
+/// Does all steps and gives what it did, line by line. `None` as the second part means that all went well.
+priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool) -> (str, Option<str>)
+    needs {
+        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env
+    } {
+    let log = ""
+    let bad: Option<str> = .None
     for s in steps {
         let only_said = scratch && s is .Run { .. } | .StopHost
-        say(if only_said { "not done, only a trial: ${describe(s)}" } else { describe(s) })
+        log.push("${if only_said { "not done, only a trial: " } else { "" }}${describe(s)}\n")
         if take(s, scratch) is .Some(why) {
-            say("  FAILED: ${why}")
-            bad = 1
+            log.push("  ${FAILED}${why}\n")
+            if bad is .None { bad = .Some(why) }
             // Half an installation is no use. Removing takes away as much as it can.
-            if !go_on { say("Stopped. `${setup_file()} remove` takes away what was done."); return bad }
+            if !go_on { break }
         }
     }
-    bad
+    (log, bad)
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// Installs or removes without a word to the person. The exit code is 0 when all went well.
+priv fn quietly(t: Told, p: Places) -> u8
+    needs {
+        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
+    } {
+    let scratch = t.scratch is .Some(_)
+    if !scratch && Windows.is_admin() == 0 { say("This needs an administrator."); return 5 }
+    let steps = match t.what { .Install => install_steps(p), .Remove => remove_steps(p) }
+    let (log, bad) = carry_out(steps, scratch, t.what == .Remove)
+    if bad is .Some(_) && t.what == .Install { let (more, _) = carry_out(go_back_steps(p), scratch, true); log.push(more) }
+    say(log)
+    if t.what == .Install { let _: Result<(), std.sys.IoError> = try std.sys.write_text("${p.to}\\${LOG_FILE}", log) }
+    if bad is .None { 0 } else { 1 }
+}
+
+/// Whether the host came up, for up to five seconds.
+priv fn comes_up() -> bool needs { bloodmoon.win.door.Names, bloodmoon.win.capture.Win, std.sys.Clock } {
+    for _ in 0..50u64 {
+        if bloodmoon.win.door.is_running() { return true }
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+    false
+}
+
+@derive(Copy, Eq, Show)
+priv enum Tail { Missing, NoAddress, Ready }
+priv fn tailscale() -> Tail needs { bloodmoon.who.LocalApi } {
+    let asked: Result<Vec<u8>, bloodmoon.who.NoAnswer> = try bloodmoon.who.LocalApi.get("/localapi/v0/status?peers=false")
+    if asked is .Err(.Missing) { return .Missing }
+    if bloodmoon.who.own_addresses() is .Some(_) { .Ready } else { .NoAddress }
+}
+
+/// What would make installing useless. `.None` when all is there.
+priv fn obstacle() -> Option<Say>
+    needs { bloodmoon.who.LocalApi, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    if bloodmoon.win.encode.try_encoder() is .Some(f) { return .Some(no_encoder(f)) }
+    if tailscale() == .Missing { return .Some(no_tailscale()) }
+    .None
+}
+
+/// With windows: the question, Windows' own question, and how it ended.
+priv fn by_hand(t: Told, p: Places) -> u8
+    needs {
+        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
+    } {
+    let install = t.what == .Install
+    if install {
+        if obstacle() is .Some(s) {
+            if show(s) == 0 && s.buttons.len() == 2 { let _ = execute(TAILSCALE_PAGE, "", false) }
+            return 1
+        }
+    }
+    let is_there = std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.host_file()}") ?? false
+    if show(if install { ask_install(is_there) } else { ask_remove() }) != 0 { return 0 }
+    // This process belongs to the person, and the administrator's may not.
+    if install { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
+    let word = if install { "install" } else { "remove" }
+    let ran: Ran = if Windows.is_admin() != 0 { .Ended(quietly(t, p).to_u32()) } else { execute(own_path(), "${word} --quiet --for \"${p.person}\"", true) }
+    let done = if install { "installed" } else { "removed" }
+    let end: Say = match ran {
+        // They know, because it was them.
+        .Refused => return 0
+        .NotStarted => failed(done, "Windows didn't start it.")
+        .Ended(0) => if install { installed(comes_up(), tailscale() == .Ready) } else { removed() }
+        .Ended(_) => failed(done, if install { reason(std.sys.Fs.read_text("${p.to}\\${LOG_FILE}") ?? "") } else { "Something of it is still in ${p.to}." })
+    }
+    let _ = show(end)
+    if end.bad { 1 } else { 0 }
 }
 
 /// The device behind an address or an ID that a person typed.
@@ -147,42 +217,56 @@ fn change_block(file: str, word: str, on: bool) -> u8 needs { bloodmoon.seams.Do
     0
 }
 
+/// The words for a person at a command line, or for one who helps them.
+priv fn command(args: Vec<str>) -> u8
+    needs {
+        Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
+    } {
+    let what = args[0]
+    if what == "task" && args.len() == 1 {
+        let .Some(p) = here(.None, .None) else { return 1 }
+        std.sys.Stdio.write_out(task_text(p)) catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
+    if what == "stop" && args.len() == 1 { return if bloodmoon.win.door.stop_host() { 0 } else { say("the host doesn't stop"); 1 } }
+    let .Some(folder) = bloodmoon.win.door.data_folder() else { say("Windows names no folder for this person."); return 1 }
+    let file = bloodmoon.win.door.blocks_file(folder)
+    if what == "blocked" && args.len() == 1 {
+        let .Some(list) = bloodmoon.who.read_blocks(file) else { say("${file} can't be read. Until it can, nobody may connect."); return 1 }
+        for d in list { say(d) }
+        return 0
+    }
+    if (what == "block" || what == "unblock") && args.len() == 2 {
+        std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => { say("${folder} can't be made."); return 1 } }
+        return provide { bloodmoon.who.FixedBlocks([]), bloodmoon.who.TailscaleDoor } { change_block(file, args[1], what == "block") }
+    }
+    say("usage: ${bloodmoon.win.door.setup_file()} [install | remove] [--quiet] [--scratch FOLDER]\n       ${bloodmoon.win.door.setup_file()} block ADDRESS-OR-ID | unblock ADDRESS-OR-ID | blocked | stop")
+    2
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.who.Win } {
+    provide {
+        std.sys.Host, std.Unsafe, Windows, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
+        bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
+    } {
+        let _ = Windows.library_folders(0x800)
         let args = std.os.args()
-        let what = if args.is_empty() { "" } else { args[0].clone() }
-        if what == "install" || what == "remove" {
-            let scratch: Option<str> = if args.len() == 3 && args[1] == "--scratch" { .Some(args[2].clone()) } else { .None }
-            if args.len() == 1 || scratch is .Some(_) {
-                let .Some(p) = here(scratch) else { say("Windows doesn't say where its folders are, or who is signed in."); return 1 }
-                if what == "install" && std.text.ascii_lower_str(p.from) == std.text.ascii_lower_str(p.to) {
-                    say("This is the installed copy. Start the one that lies beside the new files.")
-                    return 1
-                }
-                let steps = if what == "install" { install_steps(p) } else { remove_steps(p) }
-                return carry_out(steps, scratch is .Some(_), what == "remove")
-            }
+        // Started from a console, this program has to ask for a place to write.
+        if !args.is_empty() && Windows.output(0xFFFF_FFF4) == 0 { let _ = Windows.attach_console(std.u32.MAX) }
+        let installed = if known_folder(0x26) is .Some(f) { same(parent(own_path()), "${f}\\${bloodmoon.product.NAME}") } else { false }
+        let .Some(t) = told(args, installed) else { return command(args) }
+        let .Some(p) = here(t.scratch, t.person) else { say("Windows doesn't say where its folders are, or who is signed in."); return 1 }
+        if t.what == .Install && same(parent(own_path()), p.to) {
+            say("This is the installed copy. Start the new one.")
+            return 1
         }
-        if what == "task" && args.len() == 1 {
-            let .Some(p) = here(.None) else { return 1 }
-            std.sys.Stdio.write_out(task_text(p)) catch { std.sys.IoError { .. } => { return 1 } }
-            return 0
+        if !t.quiet && t.scratch is .None { return by_hand(t, p) }
+        // Only when nobody has looked before.
+        if t.what == .Install && t.person is .None {
+            if obstacle() is .Some(s) { say("${s.head}. ${s.text}"); return 1 }
+            if t.scratch is .None { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
         }
-        if what == "stop" && args.len() == 1 { return if bloodmoon.win.door.stop_host() { 0 } else { say("the host doesn't stop"); 1 } }
-        let .Some(folder) = bloodmoon.win.door.data_folder() else { say("Windows names no folder for this person."); return 1 }
-        let file = bloodmoon.win.door.blocks_file(folder)
-        if what == "blocked" && args.len() == 1 {
-            let .Some(list) = bloodmoon.who.read_blocks(file) else { say("${file} can't be read. Until it can, nobody may connect."); return 1 }
-            for d in list { say(d) }
-            return 0
-        }
-        if (what == "block" || what == "unblock") && args.len() == 2 {
-            std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => { say("${folder} can't be made."); return 1 } }
-            return provide {
-                bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.FixedBlocks([]), bloodmoon.who.TailscaleDoor
-            } { change_block(file, args[1], what == "block") }
-        }
-        say("usage: ${setup_file()} install | remove [--scratch FOLDER]\n       ${setup_file()} block ADDRESS-OR-ID | unblock ADDRESS-OR-ID | blocked | stop")
-        2
+        quietly(t, p)
     }
 }

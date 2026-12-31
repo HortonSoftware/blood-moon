@@ -40,6 +40,9 @@ pub extern service Call {
     @indirect fn c5(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32;
     @indirect fn c9(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64) -> i32;
     @indirect fn c10(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64) -> i32;
+    @indirect fn c11(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64) -> i32;
+    /// For the few that give an address or a length.
+    @indirect fn whole(f: u64, a: u64) -> u64;
 }
 
 /// What failed, and the system's own number for it.
@@ -52,7 +55,7 @@ pub struct Fault {
 @derive(Copy, Eq, Show)
 @repr(u32)
 pub enum Step {
-    None, Memory, Library, Factory, Adapter, NotNvidia, Output, Device, Duplicate, DesktopFormat, Texture, Acquire, Shape, Thread,
+    None, Memory, Library, Factory, Adapter, NotNvidia, Output, Device, Duplicate, DesktopFormat, Texture, Shader, Acquire, Shape, Thread,
     NvencVersion, NvencSession, NvencPreset, NvencStart, NvencBuffer, NvencRegister, NvencMap, NvencEncode, NvencLock,
     NvencRate, FrameSize, TooLarge,
 }

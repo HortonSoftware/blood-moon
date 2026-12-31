@@ -1,0 +1,118 @@
+/// The supervisor's side: the log, the icon, on and off, and the keys of a worker that is gone.
+namespace bloodmoon.win.host
+
+/// Everything that the supervisor needs besides the worker.
+priv fn stand_by(mode: Mode, board: bloodmoon.win.door.Board) -> u8
+    needs {
+        bloodmoon.win.input.Injector, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.tray.Shell, Own, std.Unsafe,
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process
+    } {
+    let .Some(folder) = bloodmoon.win.door.data_folder() else { return 3 }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => { return 3 } }
+    let session = sign_in()
+    // The task asks every minute. Whoever quit doesn't want the host back before the next sign-in.
+    if bloodmoon.win.tray.has_quit(folder, session) { return 0 }
+    let log = "${folder}\\host.log"
+    let (stop, ours) = bloodmoon.win.door.stop_event()
+    defer bloodmoon.win.door.close(stop)
+    if !ours { return 1 }
+    let command = std.sys.command(std.sys.Process.self_path() catch { std.sys.IoError { .. } => { return 3 } })
+    std.sys.arg(mut command, "work")
+    if mode_word(mode) is .Some(w) { std.sys.arg(mut command, w) }
+    let off = bloodmoon.win.capture.Win.create_event(0, 1, if bloodmoon.win.tray.is_off(folder) { 1 } else { 0 }, 0)
+    defer bloodmoon.win.door.close(off)
+    write_log(log, "supervisor: ${bloodmoon.product.NAME} ${bloodmoon.product.VERSION} starts")
+    let icon = bloodmoon.win.tray.show(stop, off, board, folder, session)
+    provide {
+        bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.BlockFile(bloodmoon.win.door.blocks_file(folder))
+        bloodmoon.who.TailscaleDoor, bloodmoon.who.TailscaleHome, Watch(stop, off, board, icon, log.clone())
+    } {
+        while !is_set(stop) {
+            if is_set(off) { rest(stop, off); continue }
+            bloodmoon.who.supervise(command, .File { path: log.clone(), append: true }, SILENT_MS)
+        }
+    }
+    bloodmoon.win.tray.hide(icon)
+    write_log(log, "supervisor: stops")
+    0
+}
+
+priv fn is_set(event: u64) -> bool needs { bloodmoon.win.capture.Win } { event != 0 && bloodmoon.win.capture.Win.wait(event, 0) == 0 }
+
+/// Off: there is no worker, so nobody hears a caller. The icon stays.
+priv fn rest(stop: u64, off: u64) needs { bloodmoon.who.Minder, bloodmoon.win.capture.Win, std.sys.Clock } {
+    while is_set(off) && !is_set(stop) {
+        // Also lets go of keys that Windows didn't take before.
+        let _ = bloodmoon.who.Minder.should_stop()
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+}
+
+/// The number that Windows gave to this sign-in, or 0 when it doesn't say.
+priv fn sign_in() -> u64 needs { Own, bloodmoon.win.capture.Win } {
+    let token: u64 = 0
+    // To ask about it only.
+    if Own.open_token(Own.this_process(), 8, mut token) == 0 { return 0 }
+    defer { let _ = bloodmoon.win.capture.Win.close(token) }
+    // TokenStatistics: the token's own number, then that of the sign-in.
+    let facts = Vec.filled<u64>(7, 0)
+    let n: u32 = 0
+    if Own.token_facts(token, 10, mut facts, 56, mut n) == 0 { 0 } else { facts[1] }
+}
+
+/// What the supervisor hears goes into the log. It is asked about ten times a second, and looks after the keys then.
+layer Watch(stop: u64, off: u64, board: bloodmoon.win.door.Board, icon: u64, move log: str): bloodmoon.who.Minder
+    needs { bloodmoon.win.input.Injector, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let owed: std.sync.Shared<std.sync.Mutex<Vec<u64>>> = std.sync.Shared.new_mutex<Vec<u64>>([])
+    fn hear(news: bloodmoon.who.WorkerNews) {
+        match news {
+            .Started { pid } => write_log(log, "supervisor: worker ${pid} started")
+            .CouldNotStart => write_log(log, "supervisor: the worker could not start")
+            .Answered(_) => ()
+            .Ended { why, ran_ms } => {
+                board.set(.Starting)
+                std.sync.Shared.with_mutex<Vec<u64>, ()>(owed, { mut o => bloodmoon.win.input.inherit(board.keys(), mut o) })
+                write_log(log, "supervisor: the worker ended after ${ran_ms} ms, ${why}")
+                let_go(owed, board, log)
+                trim_log(log)
+            }
+        }
+    }
+    fn should_stop() -> bool {
+        let_go(owed, board, log)
+        if bloodmoon.win.tray.has_appeared(icon) { write_log(log, "supervisor: the icon is there") }
+        is_set(stop) || is_set(off)
+    }
+}
+
+/// How many, and never which: what a person types is nobody's business.
+priv fn let_go(owed: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, board: bloodmoon.win.door.Board, log: str)
+    needs { bloodmoon.win.input.Injector, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let n = std.sync.Shared.with_mutex<Vec<u64>, u64>(owed, { mut o => bloodmoon.win.input.let_go_of(board.keys(), mut o) })
+    if n != 0 { write_log(log, "supervisor: let go of ${n} that the worker held") }
+}
+
+/// From the Start menu. The task starts the host, so that the task knows about it and brings it back after a crash.
+priv fn open() -> u8
+    needs { bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.tray.Shell, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(folder) = bloodmoon.win.door.data_folder() else { return 3 }
+    bloodmoon.win.tray.forget_quit(folder)
+    if bloodmoon.win.door.is_running() { bloodmoon.win.tray.tell("${bloodmoon.product.NAME} is running. Its icon is next to the clock."); return 1 }
+    // When it can't be started, the loop below finds out.
+    let _: Result<(), std.sys.IoError> = try start_task()
+    for _ in 0..50u64 {
+        if bloodmoon.win.door.is_running() { return 0 }
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+    bloodmoon.win.tray.tell("${bloodmoon.product.NAME} could not start. Open its setup again.")
+    3
+}
+
+priv fn start_task() needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\schtasks.exe")
+    for a in ["/run", "/tn", bloodmoon.win.door.task_name()] { std.sys.arg(mut c, a) }
+    // Detached, or a console window would flash.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(c, options)?
+    let _ = std.sys.IoChild.close(move child)?
+}

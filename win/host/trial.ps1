@@ -3,7 +3,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File trial.ps1 [-Viewer SECONDS]
 # It lies beside bloodmoon-host.exe and bloodmoon-setup.exe. With -Viewer it only runs the host for so long and prints its
 # log, for a viewer on another computer (CONTENT `pattern`). After half of it, it blocks -Block or, with -Kill, kills the
-# worker. -Desktop shares the real screen: a one-off task without a window starts the host in the signed-in person's session.
+# worker while the viewer holds a key. -Desktop shares the real screen: a one-off task without a window starts the host in the
+# signed-in person's session, and the icon is next to the clock for that long. No key is ever pressed here (`look`, `pattern`).
 param([int]$Viewer = 0, [string]$Block = '', [switch]$Kill, [switch]$Desktop)
 $ErrorActionPreference = 'Stop'
 $own = "$PSScriptRoot\trial"; $log = "$own\bloodmoon\host.log"
@@ -28,7 +29,7 @@ function Begin {
     if (-not $Desktop) { return Begin-Here }
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "the task $name is there: another checkout is measuring" }
     # A console that is never shown, only to give the host another folder.
-    $a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument "--headless cmd.exe /d /c `"set LOCALAPPDATA=$own&& $exe`""
+    $a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument "--headless cmd.exe /d /c `"set LOCALAPPDATA=$own&& $exe look`""
     $u = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $name -Action $a -Principal $u -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -Priority 4) -Force | Out-Null
     Start-ScheduledTask -TaskName $name
@@ -53,6 +54,8 @@ try {
         if ($Block) { "blocked: exit code $((Setup @('block', $Block)).Code) at $((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'))" }
         if ($Kill) { Stop-Process -Id (Worker $host1).ProcessId -Force; 'the worker was killed' }
         Start-Sleep -Seconds ([math]::Ceiling($Viewer / 2))
+        if ($Kill) { Check 'the supervisor let go of the key that the worker held' ((Lines 'let go of 1 that') -eq 1) }
+        if ($Desktop) { Check 'the icon is next to the clock' ((Lines 'the icon is there') -ge 1) }
         $w = Worker $host1
         if ($w) { $w = Get-Process -Id $w.ProcessId; 'worker: private {0:n1} MB, handles {1}' -f ($w.PrivateMemorySize64 / 1MB), $w.HandleCount }
         Check 'it stops when it is told to' ((Setup @('stop')).Code -eq 0)
@@ -81,6 +84,13 @@ try {
         Check 'setup stop says it worked' ((Setup @('stop')).Code -eq 0)
         Check 'and both are gone' ($host1.WaitForExit(1000) -and $host1.ExitCode -eq 0 -and -not (Get-Process -Id $w.ProcessId -ErrorAction SilentlyContinue))
         "      after {0:n1} s" -f ((Get-Date) - $began).TotalSeconds
+
+        $null = New-Item "$own\bloodmoon\off"
+        $host1 = Begin; $all += $host1
+        Start-Sleep -Seconds 2
+        Check 'while sharing is off there is no worker' (-not (Worker $host1) -and -not $host1.HasExited)
+        Check 'and it stops all the same' ((Setup @('stop')).Code -eq 0 -and $host1.WaitForExit(2000))
+        Remove-Item "$own\bloodmoon\off"
 
         Check 'nobody is blocked at first' ((Setup @('blocked')).Said -eq '')
         Check 'an ID can be blocked' ((Setup @('block', 'nTrialCNTRL')).Code -eq 0 -and (Setup @('blocked')).Said -eq 'nTrialCNTRL')

@@ -38,11 +38,28 @@ says nothing without one. **That it speaks up when Tailscale really goes away is
 | `bloodmoon-setup stop` | Both ended, after 1.9 s |
 | A second supervisor | Ended with 1 |
 
+## The installable host, December 31
+
+`win/host/try.sh 24 pattern kill`, `win/host/try.sh 24 desktop kill` and `win/host/task-trial.ps1`:
+
+| Tried on the PC, no key pressed | Result |
+|---|---|
+| Worker killed while a viewer holds a key, real screen and made-up frames | The supervisor let go of 1 key 0.5 ms after it saw the end. The viewer was back after 2.1 and 2.6 s |
+| The task's own triggers, nothing else starts it | The host ran after 56 s, with its icon |
+| Supervisor killed | Back after 59 s, and its icon too |
+| "Share this computer" off, and on again, sent to the icon's window | No worker and no open port, then the same supervisor started one |
+| "Quit" | Both ended, and the task left the host alone for 70 s |
+
+A task with `RestartOnFailure` whose program ended with 2 was **not** started again after 75 s, so the task looks every minute instead.
+
 ## Installation, in a scratch folder
 
-`trial-setup.ps1` installed, installed again on top, removed with a foreign file inside (it stayed, and `remove` said so), and let
-the installed copy remove itself. Windows' task service read the task and found ordinary rights and no time limit, without storing it.
-No rule and no task was made. **The commands for `netsh` and `schtasks` were printed and never run.**
+`win/setup/trial.ps1`: installed from one renamed file, over an older version, and while another program held the host's file open for
+3 seconds; removed by the installed copy. The Start menu line, the icon, the version and the notices are right. Windows' task service
+read the task without storing it, and `reg` kept the quotes of the uninstall command. **The commands for the firewall, the real task
+and Installed apps were printed and never run.** `win/setup/picture.ps1` takes pictures of the questions on a desktop that no display shows.
+
+The programs need no Visual C++ runtime: `dumpbin` lists only what Windows 10 and 11 have. They load libraries from Windows' own folder only.
 
 ## A viewer that can't decode
 
@@ -74,6 +91,6 @@ task. It now asks Windows (`GetUserNameExW`). `bloodmoon-setup task`, run over s
 
 - The soak program draws its test pictures on the card. **Reading the real screen for hours isn't covered**, nor is an hour at 60 a
   second. The desktop runs took 24 s.
-- Nothing presses keys yet (`NoHands`). When `win/input` joins, a worker that is killed can't let go of a held key. The next worker
-  should call `release_all` when it starts.
-- A started installation, the firewall rule in force, the start at sign-in, and an account name with unusual letters: not tried.
+- The installed host never pressed a real key: all of this ran with `look` and `pattern`. It uses the hands that `share` used for real.
+- The firewall rule in force, the entry in Installed apps, Windows' question for an administrator, a real sign-in, a computer without
+  NVIDIA or Tailscale, and an account name with unusual letters: not tried.

@@ -1,86 +1,105 @@
-/// host [pattern]
+/// host [look | pattern]
+/// host open
 ///
 /// Shares this computer's screen with the same person's own devices, at this computer's Tailscale address only, until it is
-/// told to stop. This process is the supervisor: it answers for Tailscale and keeps a worker running, which does everything
-/// else. `pattern` shares made-up bytes that are no picture, which need neither a screen nor a card: for tests.
-/// The supervisor calls `host work [pattern]`; nobody else should.
+/// told to stop. Such a device sees the screen and works the keyboard and the mouse. This process is the supervisor: it answers
+/// for Tailscale, shows the icon next to the clock, and keeps a worker running, which does everything else. When a worker
+/// crashes, the supervisor lets go of the keys that it held.
+///
+/// For tests: `look` shares the real screen and presses nothing. `pattern` shares made-up bytes that are no picture, which need
+/// neither a screen nor a card, and presses nothing either.
+/// `open` is what the Start menu calls: it starts the host's task, or says that the host runs already.
+/// The supervisor calls `host work [look | pattern]`; nobody else should.
 namespace bloodmoon.win.host
 
 @target(os: "windows")
 pub shareable extern service Own {
     fn exact_timers(ms: u32) -> u32 = "timeBeginPeriod";
+    fn this_process() -> u64 = "GetCurrentProcess";
+    fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken";
+    fn token_facts(token: u64, which: i32, @ptr mut into: [u64], n: u32, mut needed: u32) -> i32 = "GetTokenInformation";
 }
 
-/// The encoder's bitrate. It is fixed for now.
+/// The most that the encoder makes of a second. A slower connection and the viewer's settings bring it down.
 priv const BITS: u32 = 40_000_000
 /// A worker that asks nothing for this long hangs. It asks every `LOOK_US`.
 priv const SILENT_MS: u64 = 30_000
 priv const LOOK_US: u64 = 2_000_000
 
+/// What is shared, and whether the viewer's keys are pressed.
+@derive(Copy, Eq, Show)
+priv enum Mode {
+    Real,
+    Look,
+    Pattern,
+}
+priv fn mode_word(m: Mode) -> Option<str> { match m { .Real => .None, .Look => .Some("look"), .Pattern => .Some("pattern") } }
+
+@derive(Copy, Eq, Show)
+priv enum Order { Supervise(Mode), Work(Mode), Open }
+
+priv fn order(args: Vec<str>) -> Option<Order> {
+    if args == ["open"] { return .Some(.Open) }
+    let work = !args.is_empty() && args[0] == "work"
+    let rest = args[if work { 1u64 } else { 0u64 }..].to_vec()
+    let mode: Mode = if rest.is_empty() { .Real } else { match rest[0] { "look" => .Look, "pattern" => .Pattern, _ => return .None } }
+    if rest.len() > 1 { return .None }
+    .Some(if work { .Work(mode) } else { .Supervise(mode) })
+}
+
 /// The exit codes: 0 told to stop, 1 a supervisor runs already, 2 wrong arguments, 3 no folder, 4 Windows gave no random
 /// numbers, 5 it gave no socket to watch the addresses with.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, Own, bloodmoon.win.door.Names, bloodmoon.win.capture.Win } {
-        let args = std.os.args()
-        let made_up = args.contains("pattern")
-        let work = args.contains("work")
-        if args.len() != (if made_up { 1u64 } else { 0u64 }) + (if work { 1u64 } else { 0u64 }) { return 2 }
-
-        if !work {
-            let .Some(folder) = bloodmoon.win.door.data_folder() else { return 3 }
-            std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => { return 3 } }
-            let log = "${folder}\\host.log"
-            let (event, ours) = bloodmoon.win.door.stop_event()
-            defer bloodmoon.win.door.close(event)
-            if !ours { return 1 }
-            let command = std.sys.command(std.sys.Process.self_path() catch { std.sys.IoError { .. } => { return 3 } })
-            std.sys.arg(mut command, "work")
-            if made_up { std.sys.arg(mut command, "pattern") }
-            provide {
-                bloodmoon.who.Win, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()), bloodmoon.who.BlockFile(bloodmoon.win.door.blocks_file(folder)),
-                bloodmoon.who.TailscaleDoor, bloodmoon.who.TailscaleHome, Watch(event, log.clone())
-            } {
-                write_log(log, "supervisor: ${bloodmoon.product.NAME} ${bloodmoon.product.VERSION} starts")
-                bloodmoon.who.supervise(command, .File { path: log.clone(), append: true }, SILENT_MS)
-                write_log(log, "supervisor: stops")
+    provide {
+        std.sys.Host, std.Unsafe, Own, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.win.input.User,
+        bloodmoon.win.tray.Shell
+    } {
+        let .Some(o) = order(std.os.args()) else { return 2 }
+        match o {
+            .Open => open()
+            .Supervise(mode) => {
+                let board = bloodmoon.win.door.Board.open()
+                defer board.close()
+                match mode {
+                    .Real => provide { bloodmoon.win.input.RealInjector, bloodmoon.who.Win } { stand_by(mode, board) }
+                    _ => provide { bloodmoon.win.input.NotedInjector, bloodmoon.who.Win } { stand_by(mode, board) }
+                }
             }
-            return 0
-        }
-
-        let _ = Own.exact_timers(1)
-        let .Some(seed) = random() else { return 4 }
-        let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444), bits_per_second: BITS }
-        let h = bloodmoon.session.Host.new(settings, seed)
-        provide {
-            bloodmoon.win.capture.Call, bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, bloodmoon.win.door.Entry, bloodmoon.win.net.Sock
-        } {
-            try {
-                // The same twice, because each source needs its own bell and its own longest wait.
-                if made_up {
-                    provide { bloodmoon.sim.SimSource, bloodmoon.win.door.DoorThread(0, .Supervisor), bloodmoon.win.net.AddressWatch, Life, NoHands } {
-                        while find_home() is .Some(at) {
-                            try { provide { bloodmoon.win.net.WinNet(at, 0) } { bloodmoon.host.serve_with(mut h, 1000)? } } catch {
-                                bloodmoon.win.net.NoSocket { code } => no_socket(code)
-                                e => no_net(e)
+            .Work(mode) => {
+                let _ = Own.exact_timers(1)
+                let .Some(seed) = random() else { return 4 }
+                let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444), bits_per_second: BITS }
+                let h = bloodmoon.session.Host.new(settings, seed)
+                let board = bloodmoon.win.door.Board.open()
+                defer board.close()
+                provide { bloodmoon.win.capture.WinClock, bloodmoon.win.encode.Entries, bloodmoon.win.door.Entry, bloodmoon.win.net.Sock } {
+                    try {
+                        // Three times nearly the same, because the source decides about the bell, and only `Real` may press keys.
+                        match mode {
+                            .Real => provide {
+                                bloodmoon.win.input.RealInjector, bloodmoon.win.input.KeptInjector(board.keys()), bloodmoon.win.input.WinHands
+                                bloodmoon.win.encode.WinSource(.Desktop)
+                            } {
+                                let bell = bloodmoon.win.encode.SourceBell.bell()
+                                provide { bloodmoon.win.door.DoorThread(bell, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board) } { work(mut h, bell, 100_000) }
                             }
-                        }
-                    }
-                } else {
-                    provide { bloodmoon.win.encode.WinSource(.Desktop) } {
-                        let bell = bloodmoon.win.encode.SourceBell.bell()
-                        provide { bloodmoon.win.door.DoorThread(bell, .Supervisor), bloodmoon.win.net.AddressWatch, Life, NoHands } {
-                            while find_home() is .Some(at) {
-                                try { provide { bloodmoon.win.net.WinNet(at, bell) } { bloodmoon.host.serve_with(mut h, 100_000)? } } catch {
-                                    bloodmoon.win.net.NoSocket { code } => no_socket(code)
-                                    e => no_net(e)
-                                }
+                            .Look => provide {
+                                bloodmoon.win.input.NotedInjector, bloodmoon.win.input.KeptInjector(board.keys()), bloodmoon.win.input.WinHands
+                                bloodmoon.win.encode.WinSource(.Desktop)
+                            } {
+                                let bell = bloodmoon.win.encode.SourceBell.bell()
+                                provide { bloodmoon.win.door.DoorThread(bell, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board) } { work(mut h, bell, 100_000) }
                             }
+                            .Pattern => provide {
+                                bloodmoon.win.input.NotedInjector, bloodmoon.win.input.KeptInjector(board.keys()), bloodmoon.win.input.WinHands
+                                bloodmoon.sim.SimSource, bloodmoon.win.door.DoorThread(0, .Supervisor), bloodmoon.win.net.AddressWatch, Life(board)
+                            } { work(mut h, 0, 1000) }
                         }
+                        0
+                    } catch {
+                        bloodmoon.win.net.NoSocket { code } => { say("no socket to watch the addresses with, Windows says ${code}"); 5 }
                     }
                 }
-                0
-            } catch {
-                bloodmoon.win.net.NoSocket { code } => { say("no socket to watch the addresses with, Windows says ${code}"); 5 }
             }
         }
     }
@@ -91,20 +110,4 @@ priv fn random() -> Option<u64> needs { std.sys.Random } {
     let n: u64 = 0
     for x in b { n = (n << 8) | x.to_u64() }
     .Some(n)
-}
-
-/// What the supervisor hears goes into the log.
-layer Watch(event: u64, move log: str): bloodmoon.who.Minder needs { bloodmoon.win.capture.Win, std.sys.Fs, std.sys.Clock } {
-    fn hear(news: bloodmoon.who.WorkerNews) {
-        match news {
-            .Started { pid } => write_log(log, "supervisor: worker ${pid} started")
-            .CouldNotStart => write_log(log, "supervisor: the worker could not start")
-            .Answered(_) => ()
-            .Ended { why, ran_ms } => {
-                write_log(log, "supervisor: the worker ended after ${ran_ms} ms, ${why}")
-                trim_log(log)
-            }
-        }
-    }
-    fn should_stop() -> bool { event != 0 && bloodmoon.win.capture.Win.wait(event, 0) == 0 }
 }
