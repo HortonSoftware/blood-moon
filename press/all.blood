@@ -1,0 +1,52 @@
+//! Which pictures there are.
+namespace press
+
+/// The name for a wide window, for a smaller one, and for a phone.
+pub const WIDE: Setting = Setting { wide: 600, stacked: false, below: 0 }
+pub const MIDDLE: Setting = Setting { wide: 480, stacked: false, below: 0 }
+pub const PHONE: Setting = Setting { wide: 344, stacked: true, below: 0 }
+
+/// Every picture and what it is called.
+pub fn all() -> Vec<(str, Picture)> {
+    let g = moon.ground(moon.SIZE)
+    let out: Vec<(str, Picture)> = []
+    out.push(("moon", Picture { wide: moon.SIZE, high: moon.SIZE, pixels: moon.eclipse(g, moon.FIRST) }))
+    out.push(("name-wide", name(WIDE)))
+    out.push(("name-middle", name(MIDDLE)))
+    out.push(("name-phone", name(PHONE)))
+    out.push(("pad", pad()))
+    out.push(("screens", screens(false)))
+    out.push(("screens-phone", screens(true)))
+    for i in 0..LIT.len() { out.push(("phase-$i", phase(LIT[i]))) }
+    out.push(("card", twice(card(g))))
+    out.push(("touch-icon", icon()))
+    out
+}
+
+/// What a shared link shows, 600 by 315 dots: the Moon is higher than that and runs out of it at the top and at the foot.
+priv fn card(g: moon.Ground) -> Picture {
+    let p = Picture.new(600, 315)
+    p.fill()
+    let n = name(Setting { wide: 560, stacked: false, below: 0 })
+    p.lay(Picture { wide: moon.SIZE, high: moon.SIZE, pixels: moon.eclipse(g, 2.12) }, 110, 157 - (moon.SIZE / 2).to_i64())
+    p.lay(n, 20, 157 - (n.high / 2).to_i64())
+    p
+}
+/// Four pixels for each dot.
+priv fn twice(p: Picture) -> Picture {
+    let out = Picture.new(p.wide * 2, p.high * 2)
+    for y in 0..out.high {
+        for x in 0..out.wide {
+            let i = (y / 2 * p.wide + x / 2) * 4
+            out.put(x, y, [p.pixels[i], p.pixels[i + 1], p.pixels[i + 2]])
+        }
+    }
+    out
+}
+/// The Moon alone on a square, for the home screen of a phone.
+priv fn icon() -> Picture {
+    let p = Picture.new(90, 90)
+    p.fill()
+    p.lay(Picture { wide: 78, high: 78, pixels: moon.eclipse(moon.ground(78), 2.0) }, 6, 6)
+    twice(p)
+}

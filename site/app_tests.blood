@@ -1,0 +1,24 @@
+namespace site
+
+test "the shadow comes to rest by itself, and then the clock stops" {
+    let s = State {}
+    s.go(moon.REST, 0.13)
+    let steps: u64 = 0
+    while s.moves && steps < 1000 {
+        let before = s.far
+        s.step(0.033)
+        assert s.far <= before
+        steps += 1
+    }
+    assert s.far == moon.REST
+    // Under five seconds, as nothing on the page can be told to stop.
+    assert steps * 33 < 5000
+}
+
+test "a pointer never sends the shadow further than it can be seen" {
+    let s = State {}
+    s.go(99.0, 4.0)
+    assert s.to == FAR
+    s.go(-99.0, 4.0)
+    assert s.to == -FAR
+}

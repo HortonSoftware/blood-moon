@@ -1,0 +1,74 @@
+//! A sheet of dots to print on, and the name of the app on it. A dot is as large as the style sheet makes it.
+namespace press
+
+/// A picture, a pixel for each dot: red, green, blue and how solid, row by row from the top left.
+pub struct Picture { pub wide: u64, pub high: u64, pub pixels: Vec<u8> }
+
+pub fn Picture.new(wide: u64, high: u64) -> Picture { Picture { wide, high, pixels: Vec.filled(wide * high * 4, 0u8) } }
+
+pub const GROUND: [u8; 3] = [10, 10, 10]
+
+pub fn Picture.put(mut p: Picture, x: u64, y: u64, c: [u8; 3]) {
+    if x >= p.wide || y >= p.high { return }
+    let i = (y * p.wide + x) * 4
+    p.pixels[i] = c[0]
+    p.pixels[i + 1] = c[1]
+    p.pixels[i + 2] = c[2]
+    p.pixels[i + 3] = 255
+}
+/// Fills all of it with the ground of the page.
+pub fn Picture.fill(mut p: Picture) { for y in 0..p.high { for x in 0..p.wide { p.put(x, y, GROUND) } } }
+
+/// Lays another picture on it, with its top left corner there. What sticks out is cut off.
+pub fn Picture.lay(mut p: Picture, top: Picture, left: i64, down: i64) {
+    for y in 0..top.high {
+        for x in 0..top.wide {
+            let i = (y * top.wide + x) * 4
+            let (tx, ty) = (x.to_i64() + left, y.to_i64() + down)
+            if top.pixels[i + 3] == 0 || tx < 0 || ty < 0 { continue }
+            p.put(tx.to_u64(), ty.to_u64(), [top.pixels[i], top.pixels[i + 1], top.pixels[i + 2]])
+        }
+    }
+}
+
+/// How the name is set: how wide in dots, its lines, and how far its middle is below the middle of the Moon.
+@derive(Copy)
+pub struct Setting { pub wide: u64, pub stacked: bool, pub below: i64 }
+
+/// The name lies across the Moon: black where it lies on it, and red ink where it reaches past the rim. The Moon itself is not in the picture.
+pub fn name(s: Setting) -> Picture {
+    let w = s.wide.to_f32()
+    let lines: Vec<Line> = []
+    if s.stacked {
+        lines.push(Line { words: "BLOOD", left: 1.0, right: w - 1.0, top: 1.0, apart: w / 60.0, space: 0.0 })
+        lines.push(Line { words: "MOON", left: 1.0, right: w - 1.0, top: lines[0].foot() + w / 42.0, apart: w / 60.0, space: 0.0 })
+    } else {
+        lines.push(Line { words: "BLOOD MOON", left: 1.0, right: w - 1.0, top: 1.0, apart: w / 105.0, space: w / 20.0 })
+    }
+    let letters: Vec<Letter> = []
+    for l in lines { letters.append_move(l.set()) }
+    // An even number of dots, or the page would centre it half a dot beside those of the Moon.
+    let p = Picture.new(s.wide, (lines[lines.len() - 1].foot().to_u64() + 3) / 2 * 2)
+    let (cx, cy, r) = (w * 0.5, (p.high / 2).to_f32() - s.below.to_f32(), moon.radius(moon.SIZE))
+    for y in 0..p.high {
+        for x in 0..p.wide {
+            let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            if !worn(letters, fx, fy) { continue }
+            let (dx, dy) = (fx - cx, fy - cy)
+            if dx * dx + dy * dy < r * r { p.put(x, y, GROUND) } else { p.put(x, y, ink(x, y)) }
+        }
+    }
+    p
+}
+/// Whether there is ink of a letter here, whose edge wanders by a dot like that of a worn stamp.
+priv fn worn(letters: [Letter], x: f32, y: f32) -> bool {
+    let u = moon.noise(x * 0.16, y * 0.16, 21) - 0.5
+    let v = moon.noise(x * 0.16, y * 0.16, 22) - 0.5
+    within(letters, x + u * 2.2, y + v * 2.2)
+}
+/// Plain red ink with the small unevenness of a print.
+priv fn ink(x: u64, y: u64) -> [u8; 3] {
+    let cloud = moon.noise(x.to_f32() * 0.035, y.to_f32() * 0.035, 23)
+    let grain = moon.noise(x.to_f32() * 0.5, y.to_f32() * 0.5, 24)
+    moon.inked(x, y, 0.40 + cloud * 0.17 + grain * 0.06, moon.RED)
+}

@@ -1,0 +1,130 @@
+//! What the page says. Nothing here moves: the Moon at the top is site/app.blood.
+namespace start
+
+fn page(wasm: str, mut v: web.View<()>) {
+    ink(mut v)
+    v.link("#what", web.Attrs { class: "skip" }) { v => v.text("Skip to what it is") }
+    v.header(class: "top") { v =>
+        v.nav(class: "corner", label: "Links") { v =>
+            v.link("#today") { v => v.text("how far it is") }
+            v.span(class: "between", decorative: true) { _v => }
+            v.link("https://blood-lang.org/") { v => v.text("blood lang") }
+        }
+        v.div(class: "sky") { v =>
+            v.mount(site.app(), web.MountOptions { src: wasm, boot: .Idle })
+            v.h1(class: "name w") { v => v.el("picture") { v =>
+                part(mut v, "source", [("media", "(min-width: 1256px)"), ("srcset", "name-wide.png")])
+                part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "name-middle.png")])
+                part(mut v, "img", [("src", "name-phone.png"), ("alt", "Blood Moon"), ("fetchpriority", "high")])
+            } }
+        }
+        v.div(class: "words") { v =>
+            v.div(class: "lead") { v =>
+                v.p { v => v.text("a remote desktop app. see and use your own computers from any of them.") }
+                v.p { v =>
+                    stamp(mut v, "one app")
+                    stamp(mut v, "no PIN")
+                }
+            }
+            v.div(class: "state") { v =>
+                v.p { v =>
+                    v.span(class: "hot") { v => v.text("not out yet.") }
+                    v.text(" it is being built now. this page says what it is being made to do.")
+                }
+            }
+        }
+    }
+    v.main { v =>
+        v.section(id: "what") { v =>
+            v.h2 { v => v.text("One app") }
+            v.div { v =>
+                v.p(class: "say") { v => v.text("one app shares the computer it is on, and shows you the others. pick one, and you are there.") }
+                v.p(class: "more") { v => v.text("remote desktops often come as two programs, one for each end. this is the same one at both.") }
+            }
+        }
+        v.section { v =>
+            v.h2 { v => v.text("No PIN") }
+            v.div { v =>
+                v.p(class: "say") { v => v.text("your own computers let you in. there is no code to carry from one screen to the other.") }
+                v.p(class: "more") { v => v.text("it needs Tailscale, a private network you sign in to. that already knows which computers are yours. anybody else is turned away.") }
+            }
+        }
+        v.section { v =>
+            v.h2 { v => v.text("Keys that behave") }
+            v.div(class: "keys") { v =>
+                v.div { v =>
+                    v.p(class: "say") { v => v.text("the number pad types numbers. even when num lock is off at the other end.") }
+                    v.p(class: "more") { v => v.text("one button locks the computer you are looking at, not the one you are sitting at.") }
+                    v.p(class: "more") { v => v.text("shortcuts with the Windows key go to the computer you choose.") }
+                }
+                picture(mut v, "pad", "pad", press.pad(), 2, "")
+            }
+        }
+        v.section { v =>
+            v.h2 { v => v.text("A screen that fits") }
+            v.div { v =>
+                v.el("picture") { v =>
+                    part(mut v, "source", [("media", "(max-width: 1255px)"), ("srcset", "screens-phone.png"), ("width", "544"), ("height", "292")])
+                    picture(mut v, "screens", "screens", press.screens(false), 2, "The same red moonrise on screens of different shapes. It fills each of them.")
+                }
+                v.p(class: "say") { v => v.text("the other computer takes the shape of the screen in front of you. on a laptop it is a laptop screen, on a phone a phone screen.") }
+                v.p(class: "more") { v => v.text("the phone gets a keyboard button that is always in sight.") }
+            }
+        }
+        v.section { v =>
+            v.h2 { v => v.text("Written in Blood") }
+            v.div { v =>
+                v.p(class: "say") { v => v.text("Blood is a new programming language. the app is written in it, from catching the screen to drawing it at the other end.") }
+                v.p(class: "more") { v => v.text("only where Windows or Android insists on another language will a small piece be in that.") }
+                v.p(class: "more") { v =>
+                    v.text("this page is Blood too. the moon, the letters and the keys were drawn by a program, dot by dot. ")
+                    v.link("https://blood-lang.org/", web.Attrs { class: "go" }) { v => v.text("blood-lang.org") }
+                }
+            }
+        }
+        v.section(id: "today") { v =>
+            v.div { v =>
+                v.h2 { v => v.text("Where it stands") }
+                v.p(class: "day") { v => v.text("on December 30, 2026.") }
+            }
+            v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li(class: if i == 2 { "now" } else { "" }) { v =>
+                picture(mut v, "phase-${STAND[i].0}", "", press.phase(press.LIT[STAND[i].0]), 2, "")
+                v.el("b") { v => v.text(STAND[i].1) }
+                v.span { v => v.text(STAND[i].2) }
+            } } }
+        }
+    }
+    v.footer { v =>
+        v.p { v => v.text("unofficial. not connected with Anomaly, the makers of Blood.") }
+        v.p { v => v.link("licences.txt", web.Attrs { class: "go" }) { v => v.text("fonts and licences") } }
+    }
+}
+
+/// Which of the small moons, what, and how far that is. As of December 30, 2026.
+priv const STAND: [(u64, str, str); 5] = [
+    (0, "catching a Windows screen and packing it as video.", "works in a trial."),
+    (0, "unpacking such video on a Mac.", "works in a trial."),
+    (1, "both joined: a Windows PC, seen and used from a Mac.", "being built now."),
+    (2, "sound, copy and paste, the lock screen, and seeing it all from Windows.", "next."),
+    (3, "phones, a screen that fits, and sharing a Mac.", "after that.")
+]
+
+priv fn stamp(mut v: web.View<()>, words: str) { v.span(class: "stamp") { v => v.text(words) } }
+
+/// A picture of press/, with as many pixels for each of its dots.
+priv fn picture(mut v: web.View<()>, name: str, class: str, p: press.Picture, dot: u64, alt: str) {
+    part(mut v, "img", [("src", "$name.png"), ("class", class.clone()), ("alt", alt.clone()), ("width", "${p.wide * dot}"), ("height", "${p.high * dot}")])
+}
+priv fn part(mut v: web.View<()>, tag: str, all: [(str, str)]) { v.el(tag) { v => for (k, x) in all { v.attr(k, x) } } }
+
+/// The filter that makes a plain red plate look printed by hand: its edge wanders, and the ink has small holes.
+priv fn ink(mut v: web.View<()>) {
+    v.el("svg", web.Attrs { class: "inks", decorative: true }) { v => v.el("filter", web.Attrs { id: "ink" }) { v =>
+        for (k, x) in [("x", "-10%"), ("y", "-50%"), ("width", "120%"), ("height", "200%"), ("color-interpolation-filters", "sRGB")] { v.attr(k, x) }
+        part(mut v, "feTurbulence", [("type", "fractalNoise"), ("baseFrequency", "0.075"), ("numOctaves", "2"), ("seed", "7"), ("result", "edge")])
+        part(mut v, "feDisplacementMap", [("in", "SourceGraphic"), ("in2", "edge"), ("scale", "4.5"), ("xChannelSelector", "R"), ("yChannelSelector", "G"), ("result", "shape")])
+        part(mut v, "feTurbulence", [("type", "fractalNoise"), ("baseFrequency", "0.55"), ("numOctaves", "2"), ("seed", "3"), ("result", "grain")])
+        part(mut v, "feColorMatrix", [("in", "grain"), ("type", "matrix"), ("values", "0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.6 0 0 0 0.72"), ("result", "holes")])
+        part(mut v, "feComposite", [("in", "shape"), ("in2", "holes"), ("operator", "in")])
+    } }
+}

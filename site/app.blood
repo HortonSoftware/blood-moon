@@ -1,0 +1,104 @@
+//! The Moon at the top of the page. The shadow of the Earth goes over it once, then lies still until a pointer moves it.
+namespace site
+
+/// How long one picture stands while something moves.
+priv const FRAME_MS: i64 = 33
+/// Moving across the whole Moon takes the shadow from one side of it to the other.
+priv const ACROSS: f32 = 3.6
+priv const MOON_WIDE: f32 = 760.0
+/// Further out than this nothing changes any more.
+priv const FAR: f32 = 3.7
+
+pub struct State {
+    priv ground: moon.Ground = moon.Ground { size: 0, light: [] }
+    /// Where the shadow is, and where it goes: see `moon.FIRST`.
+    pub far: f32 = moon.FIRST
+    pub to: f32 = moon.FIRST
+    /// How fast it may go there, in radii of the Moon in a second.
+    priv fast: f32 = 0.0
+    pub moves: bool = false
+    /// Where a pointer came in.
+    priv from: Option<f32> = .None
+}
+
+@derive(Copy)
+pub enum Msg { Frame, Enter(web.PointerEvent), Move(web.PointerEvent), Leave }
+
+pub fn app() -> web.App<State, Msg> { web.App.from("moon", start, draw, on).on_mount(mounted).listen(listen) }
+
+priv fn start(move _nothing: ()) -> State { State {} }
+
+/// Whoever wants nothing to move keeps the picture that is already there, and nothing is worked out for them.
+priv fn mounted(mut s: State, env: web.Env, mut c: web.Cmds<Msg>) {
+    if env.motion != .Full { return }
+    s.ground = moon.ground(moon.SIZE)
+    s.paint(mut c)
+    s.go(moon.REST, 0.13)
+}
+
+/// The clock runs only while the shadow is on its way.
+priv fn listen(s: State, mut sub: web.Subs<Msg>) { if s.moves { sub.every("shadow", std.time.millis(FRAME_MS), .Frame) } }
+
+fn State.go(mut s: State, to: f32, fast: f32) {
+    s.to = std.f32.clamp(to, -FAR, FAR)
+    s.fast = fast
+    s.moves = s.far != s.to
+}
+
+/// Moves on by so many seconds: quick at first, then softly to where it belongs.
+fn State.step(mut s: State, seconds: f32) {
+    let left = s.to - s.far
+    // Less than half a dot is nothing to see.
+    if std.f32.abs(left) < 0.0025 {
+        s.far = s.to
+        s.moves = false
+        return
+    }
+    let most = s.fast * seconds
+    s.far += std.f32.clamp(left * std.f32.min(1.0, 6.0 * seconds), -most, most)
+}
+
+priv fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    if s.ground.size == 0 { c.skip_draw(); return }
+    match move msg {
+        .Frame => {
+            s.step(FRAME_MS.to_f32() / 1000.0)
+            s.paint(mut c)
+            // The page itself is the same; only the end of the way has to stop the clock.
+            if s.moves { c.skip_draw() }
+        }
+        .Enter(e) => s.from = .Some(e.x)
+        .Move(e) => {
+            if s.from is .Some(x) { s.go(moon.REST + (e.x - x) / MOON_WIDE * ACROSS, 4.0) } else { s.from = .Some(e.x) }
+        }
+        .Leave => {
+            s.from = .None
+            s.go(moon.REST, 0.9)
+        }
+    }
+}
+
+priv fn State.paint(s: State, mut c: web.Cmds<Msg>) {
+    let n = s.ground.size.to_u32()
+    let to = web.Canvas2d.new()
+    to.size(n.to_f32(), n.to_f32(), 1.0)
+    to.put_rgba(0, 0, n, n, moon.eclipse(s.ground, s.far))
+    c.canvas2d("#eclipse", to.to_vec())
+}
+
+/// The picture for the first moment and for a browser that cannot run this, and over it the one that moves.
+priv fn draw(_s: State, mut v: web.View<Msg>) {
+    v.div(id: "moon") { v =>
+        v.on(web.POINTER_ENTER) { e => .Some(.Enter(e)) }
+        v.on(web.POINTER_MOVE) { e => .Some(.Move(e)) }
+        v.on(web.POINTER_LEAVE) { _ => .Some(.Leave) }
+        v.on(web.POINTER_CANCEL) { _ => .Some(.Leave) }
+        v.el("img") { v =>
+            for (k, x) in [("src", "moon.png"), ("alt", "A huge moon, printed in red dots. The shadow of the Earth lies over it, and one edge is still white."), ("width", "${moon.SIZE}"), ("height", "${moon.SIZE}"), ("fetchpriority", "high")] { v.attr(k, x) }
+        }
+        v.el("canvas", id: "eclipse", decorative: true) { v =>
+            v.attr("width", "${moon.SIZE}")
+            v.attr("height", "${moon.SIZE}")
+        }
+    }
+}

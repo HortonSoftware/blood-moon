@@ -1,0 +1,14 @@
+//! `blood run start.art.main`: draws only the pictures into docs/. `start.main` does it too.
+namespace start.art
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { write("docs")?; 0u8 } catch { std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); 1 } }
+    }
+}
+
+/// Writes the pictures into a folder.
+pub fn write(to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for (name, p) in press.all() { std.sys.Fs.write("$to/$name.png", start.png(p))? }
+}

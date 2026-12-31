@@ -1,0 +1,143 @@
+//! The smaller pictures of the page: the number pad, the screens, and the moons that say how far something is.
+namespace press
+
+/// How large a key of the number pad is, and how far it is to the next one, in dots.
+priv const KEY: u64 = 44
+priv const STEP: u64 = 48
+/// What stands on the keys: the row, the column, how many columns it takes, and the sign.
+priv const KEYS: [(u64, u64, u64, str); 11] = [
+    (0, 0, 1, "7"), (0, 1, 1, "8"), (0, 2, 1, "9"), (1, 0, 1, "4"), (1, 1, 1, "5"), (1, 2, 1, "6"), (2, 0, 1, "1"), (2, 1, 1, "2"), (2, 2, 1, "3"),
+    (3, 0, 2, "0"), (3, 2, 1, ".")
+]
+
+/// The number pad: a digit cut out of each key. The shadow that lies on the Moon lies on it too.
+pub fn pad() -> Picture {
+    let p = Picture.new(STEP * 2 + KEY + 2, STEP * 3 + KEY + 2)
+    for k in KEYS {
+        let (left, top) = ((k.1 * STEP + 1).to_f32(), (k.0 * STEP + 1).to_f32())
+        let (right, foot) = (left + ((k.2 - 1) * STEP + KEY).to_f32(), top + KEY.to_f32())
+        let mid = (left + right) * 0.5
+        let sign: Vec<Letter> = if k.3 == "." { [] } else { [digit(k.3, mid, top + 7.0, 30.0)] }
+        for y in 0..p.high {
+            for x in 0..p.wide {
+                let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+                let (u, v) = (fx + (moon.noise(fx * 0.17, fy * 0.17, 31) - 0.5) * 2.4, fy + (moon.noise(fx * 0.17, fy * 0.17, 32) - 0.5) * 2.4)
+                if u < left || u > right || v < top || v > foot { continue }
+                if within(sign, u, v) { continue }
+                if k.3 == "." && std.f32.abs(u - mid) < 4.5 && std.f32.abs(v - foot + 11.0) < 4.5 { continue }
+                // A key is a little hollow, so its upper edge is in the light and the middle is not.
+                let (a, b) = ((u - left) / (right - left), (v - top) / (foot - top))
+                let light = 0.80 - 0.26 * b - 0.10 * a + (moon.noise(fx * 0.4, fy * 0.4, 33) - 0.5) * 0.14 + (if v < top + 2.0 { 0.25f32 } else { 0.0 })
+                p.put(x, y, moon.shaded(x, y, light, off(fx / p.wide.to_f32(), fy / p.high.to_f32())))
+            }
+        }
+    }
+    p
+}
+/// How far a place of the pad, 0 to 1 across and down, is from the middle of the shadow.
+priv fn off(x: f32, y: f32) -> f32 {
+    let (dx, dy) = (x * 1.7 - 2.75, y * 2.0 - 2.05)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+/// A digit as high as asked for, around a middle.
+priv fn digit(sign: str, mid: f32, top: f32, high: f32) -> Letter {
+    let k = high / 1760.0
+    let l = letter(points(outline(sign.byte(0))), 0.0, top + high, k)
+    let by = mid - (l.left + l.right) * 0.5
+    letter(points(outline(sign.byte(0))), by, top + high, k)
+}
+
+@derive(Copy, Eq)
+enum Kind { Desk, Lap, Phone }
+
+/// The same moonrise on screens of different shapes, each filled by it.
+pub fn screens(narrow: bool) -> Picture {
+    let all: Vec<(Kind, u64, u64)> = if narrow { [(Kind.Desk, 190, 112), (Kind.Phone, 46, 92)] } else { [(Kind.Desk, 204, 118), (Kind.Lap, 132, 82), (Kind.Phone, 42, 86)] }
+    let gap: u64 = if narrow { 34 } else { 22 }
+    let wide: u64 = 2
+    for d in all { wide += d.1 + gap }
+    let p = Picture.new(wide - gap, 146)
+    let left: u64 = 1
+    for d in all {
+        device(mut p, d.0, left, d.1, d.2)
+        left += d.1 + gap
+    }
+    p
+}
+priv const PAPER: [u8; 3] = [242, 242, 242]
+priv const GREY: [u8; 3] = [120, 116, 113]
+priv const FOOT: u64 = 144
+
+priv fn device(mut p: Picture, kind: Kind, left: u64, w: u64, h: u64) {
+    let below: u64 = match kind { .Desk => 24, .Lap => 7, .Phone => 0 }
+    let top = FOOT - below - h
+    let edge: u64 = if kind == .Phone { 3 } else { 4 }
+    // The frame, with its corners taken off.
+    for y in 0..h {
+        for x in 0..w {
+            let side = std.num.min(std.num.min(x, w - 1 - x), std.num.min(y, h - 1 - y))
+            let corner = std.num.min(x, w - 1 - x) + std.num.min(y, h - 1 - y)
+            let cut: u64 = if kind == .Phone { 4 } else { 2 }
+            if corner < cut { continue }
+            if side == 0 || corner == cut { p.put(left + x, top + y, PAPER) } else if side < edge { p.put(left + x, top + y, GROUND) }
+        }
+    }
+    p.lay(rise(w - 2 * edge, h - 2 * edge), (left + edge).to_i64(), (top + edge).to_i64())
+    let mid = left + w / 2
+    if kind == .Desk {
+        for y in 0..19 { for x in mid - 13..mid + 13 { if x == mid - 13 || x == mid + 12 || (x + y) % 2 == 0 { p.put(x, FOOT - below + y, GREY) } } }
+        for x in mid - 34..mid + 34 { for y in 0..2 { p.put(x, FOOT - 4 + y, PAPER) } }
+    }
+    if kind == .Lap {
+        for x in left - 6..left + w + 6 { for y in 1..5 { if y == 1 || y == 4 || x == left - 6 || x == left + w + 5 || (x + y) % 2 == 0 { p.put(x, FOOT - below + y, if y == 1 { PAPER } else { GREY }) } } }
+    }
+}
+
+/// A red moon over the sea, as wide and as high as the screen.
+priv fn rise(w: u64, h: u64) -> Picture {
+    let p = Picture.new(w, h)
+    p.fill()
+    let sea = h * 74 / 100
+    let size = std.num.min(w * 84 / 100, sea * 98 / 100)
+    let ball = moon.eclipse(moon.ground(size), 1.98)
+    let down = if h > w { sea * 46 / 100 } else { sea * 58 / 100 }
+    p.lay(Picture { wide: size, high: size, pixels: move ball }, ((w - size) / 2).to_i64(), down.to_i64() - (size / 2).to_i64())
+    let mid = w.to_f32() * 0.5
+    for y in sea..h {
+        let deep = (y - sea).to_f32() / (h - sea).to_f32()
+        for x in 0..w {
+            // The light on the water: short strokes, further apart the nearer they are.
+            let (fx, fy) = (x.to_f32() + 0.5, y.to_f32())
+            let wave = moon.noise(fx * 0.11, fy * 0.9, 41)
+            let reach = size.to_f32() * (0.40 + 0.16 * deep)
+            let near = std.f32.max(0.0, 1.0 - std.f32.abs(fx - mid) / reach)
+            let tone = moon.ramp(wave + near * 0.42, 0.62, 0.98) * 0.62 * std.f32.min(1.0, near * 3.0) + (if y == sea { 0.22f32 } else { 0.05 })
+            p.put(x, y, moon.inked(x, y, tone, moon.RED))
+        }
+    }
+    p
+}
+
+/// How large a small moon is, in dots.
+pub const SMALL: u64 = 26
+/// How much of each small moon is lit, from "it works" to "not begun".
+pub const LIT: [f32; 4] = [1.0, 0.5, 0.18, 0.0]
+
+/// A small moon of which so much is lit, from the right.
+pub fn phase(lit: f32) -> Picture {
+    let g = moon.ground(SMALL)
+    let p = Picture.new(SMALL, SMALL)
+    let (r, half) = (moon.radius(SMALL), SMALL.to_f32() * 0.5)
+    for y in 0..SMALL {
+        for x in 0..SMALL {
+            let light = g.light[y * SMALL + x]
+            if light < 0.0 { continue }
+            let (fx, fy) = ((x.to_f32() + 0.5 - half) / r, (y.to_f32() + 0.5 - half) / r)
+            let edge = std.f32.cos(lit * std.f32.PI) * std.f32.sqrt(1.0 - fy * fy)
+            let rim = fx * fx + fy * fy > 0.84
+            let tone = if fx > edge - 0.001 && lit > 0.0 { 0.24 + light * 0.46 } else if rim { 0.25 } else { light * 0.12 }
+            p.put(x, y, moon.inked(x, y, tone, moon.RED))
+        }
+    }
+    p
+}

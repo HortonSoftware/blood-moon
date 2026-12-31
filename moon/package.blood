@@ -1,0 +1,2 @@
+/// The Moon as we see it, and the shadow of the Earth on it: the page draws it live, and press/ makes its pictures of it.
+Package { name: "moon", src: ".", caps: [], test_caps: [] }

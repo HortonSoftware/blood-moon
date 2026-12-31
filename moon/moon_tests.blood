@@ -1,0 +1,39 @@
+namespace moon
+
+/// How many dots are white or grey, how many red.
+priv fn count(far: f32) -> (u64, u64) {
+    let p = eclipse(ground(120), far)
+    let (white, red) = (0u64, 0u64)
+    for i in 0..p.len() / 4 {
+        if p[i * 4 + 3] == 0 { continue }
+        if p[i * 4 + 1] > 80 { white += 1 } else if p[i * 4] > 100 { red += 1 }
+    }
+    (white, red)
+}
+
+test "out of the shadow the Moon is white, deep in it all red" {
+    let (white, red) = count(SHADOW + 1.2)
+    assert white > 5000 && red == 0
+    let (some, most) = count(0.0)
+    assert some < 60 && most > 3000
+}
+
+test "the shadow takes the light bit by bit" {
+    let last: u64 = 1_000_000
+    for far in [3.4f32, 2.8, FIRST, REST] {
+        let (white, _) = count(far)
+        assert white < last
+        last = white
+    }
+    assert last > 50
+}
+
+priv fn light(g: Ground, x: u64, y: u64) -> f32 { g.light[y * g.size + x] }
+
+test "the seas are darker than the highlands, and around the ball is only sky" {
+    let g = ground(200)
+    // The Sea of Serenity, and the land in the south.
+    assert light(g, 127, 53) < 0.45
+    assert light(g, 110, 165) > 0.45
+    assert light(g, 2, 2) < 0.0 && light(g, 197, 197) < 0.0
+}
