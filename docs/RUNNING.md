@@ -49,6 +49,9 @@ anybody signs in: the undo task runs as SYSTEM at each start and every minute, d
 step 7 it finishes the update instead. A setup that finds such a note does the same first. If going back fails three times, the task gives up, the note
 and the `.old` files stay, and the next setup begins with them.
 
+**Back to 0.2.0 by hand:** `bloodmoon-setup remove --quiet`, then 0.2.0's setup with `install --quiet`. 0.2.0's setup doesn't know the service, so it must not go
+over 0.3.0. If anybody was blocked, copy `kept\blocked.txt`, which stays, to `%LOCALAPPDATA%\bloodmoon` in between.
+
 What step 7 can't know: it sees one picture of the screen that is there at that moment, mostly the desktop. Whether the encoder also works at the lock screen
 of that PC shows only there. While another person is at work, it tries the encoder without a picture.
 

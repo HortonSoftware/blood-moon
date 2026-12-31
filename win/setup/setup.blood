@@ -289,7 +289,7 @@ priv fn settle(p: Places, scratch: bool) -> (str, Option<str>)
     let text = ""
     if std.sys.Fs.exists(note) ?? true {
         // One that can't be read now must not count as none.
-        text = std.sys.Fs.read_text(note) catch { std.Malformed { .. } => "", std.sys.IoError { kind, .. } => { return ("", .Some("${kind.message()}: ${note}")) } }
+        text = std.sys.Fs.read_text(note) catch { std.Malformed { .. } => "damaged", std.sys.IoError { kind, .. } => { return ("", .Some("${kind.message()}: ${note}")) } }
     }
     let (first, then) = rest_steps(p, text)
     if !first.is_empty() { write_down(file, "that was interrupted\n") }

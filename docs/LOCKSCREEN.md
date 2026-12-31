@@ -221,6 +221,23 @@ Also seen: Windows ignores Win+L from `SendInput` (Start opened and searched for
 | Update that fails | The same host program again, running |
 | Removal | Only `kept\blocked.txt`, and in `C:\Windows\Temp` setup's own copy (2.3 MB each time), which Windows deletes at the next restart |
 
+**After the review: updates that fail or are interrupted, the same day.** A setup patched to end by itself right before a given step (`win/standin/stopping.ps1`)
+stood for a crash. Each time files, firewall rule, tasks, service and running programs were compared with those from before:
+
+| Tried | Result |
+|---|---|
+| 0.2.0 to 0.3.0, stopped before each of the 38 steps of installing | 0.2.0 whole and running again, 1 to 16 s after the undo task began. Before the note nothing had changed |
+| The same, stopped before each step of the end, after the new version had worked | 0.3.0 whole. The icon came within a minute at the latest |
+| 0.3.0 over itself, stopped at eight of the steps | The one from before, running |
+| Stopped halfway, nobody helps | The task went back by itself after 31 s |
+| Stopped halfway, then the machine's power cut | 0.2.0's files, task and rule were back 53 s after Windows started, with nobody signed in |
+| Stopped halfway, then another setup | It first went back, then installed. One with a host that can't work left 0.2.0 running |
+| Encoder's library gone, with sharing on and off; Tailscale gone during the update | Setup fails with the reason, 0.2.0 runs |
+| Update with nobody signed in, at the lock screen, and one that fails, a viewer watching | The viewer comes back by itself, picture after 2.7 to 2.8 s |
+| Memory refused to the service, by a patched host | Windows starts it again after about a second |
+| Sign in, lock, unlock, administrator's question answered with Yes, by the viewer; Screen, Net and Service killed at each | As above: 0.2 to 0.3 s, and 2.0 to 2.2 s |
+| The made-up password, removal | In none of 56 files searched; nothing left |
+
 **The real encoder as SYSTEM** (AI PC, ordinary desktop, 3840x2160 at 60, 40 Mbit/s, nothing installed, no input, no socket): `win/host/speed.ps1`, taking turns with
 0.2.0's `hostproof`. It works. Medians of each run in ms, on a computer that was busy with other work (26 to 100% of the processor):
 
@@ -246,7 +263,7 @@ Every new test picture arrived. Raising the priority of the two threads on that 
 
 ## 8. The test machine
 
-`BloodMoon-Test` on the AI PC, made by `win/host/bench.ps1` there, as an administrator. 4 GB, 4 processors, a disk that may grow to 60 GB, no
+`BloodMoon-Test` on the AI PC, made by `win/host/bench.ps1` there, as an administrator, and deleted after 0.3.0. 4 GB, 4 processors, a disk that may grow to 60 GB, no
 network. Accounts `tester` (administrator) and `other`, with a random password that is in `made-up.txt` in the machine's folder and in `C:\proof` in it. Never print it.
 
     bench.ps1 start | stop | restart
@@ -272,21 +289,7 @@ network. Accounts `tester` (administrator) and `other`, with a random password t
 
 They leave the first two points of "not proven" open.
 
-## 9. Who builds what
-
-| | `r6/win` in `blood-remote-lockwin` | `r6/app` in `blood-remote-lockapp` |
-|---|---|---|
-| Owns | `win/*`, `pkg/inner` (new), `pkg/who`, `scripts/build-setup.cmd`, `docs/RUNNING.md`, this page | `pkg/wire`, `pkg/session`, `pkg/seams`, `pkg/sim`, `apps/*`, `mac/*`, `README.md`, `SECURITY.md`, `PLAN.md`, `docs/CONTRACTS.md`, release notes, `pkg/product` (version) |
-| Makes | Service, Net, Screen, Icon, setup, stand-ins, trials in the machine | The words for each status, "Locked" only without a picture, connecting and reconnecting while the PC restarts, patience for `Starting`, words |
-
-Who needs a change in the other's files asks for it. **Agreed and already on `main`:** wire version 3 with `HostStatus.LockScreen`, `said_to`, the mapping in `Host.status`,
-and a picture that isn't covered. `HostSource`, `HostInput`, `Door` and `Home` stay as they are.
-
-- **r6/win promises:** `Status(.LockScreen)` before `Stream` whenever section 3 says so, `Showing` when it ends, `Locked` only without pictures, `Starting` while there is no
-  Screen; frame and config numbers that never fall.
-- **r6/app promises:** with a host of 0.1.0 or 0.2.0 nothing changes; keys go out during `LockScreen` as during `Showing`; nothing typed is logged.
-
-## 10. Microsoft's pages this rests on
+## 9. Microsoft's pages this rests on
 
 `IDXGIOutput1::DuplicateOutput`, `AcquireNextFrame`, `SetThreadDesktop`, `OpenInputDesktop`, "Desktops", `SendInput`, `SendSAS`, `WTSGetActiveConsoleSessionId`, `WTSINFOEX_LEVEL1_W`,
 `HandlerEx`, `StartServiceCtrlDispatcherW`, `SERVICE_FAILURE_ACTIONS`, "LocalService Account", `LogonUserW`, `CreateProcessAsUserW`, `AssignProcessToJobObject`, `CreateNamedPipeW`, "Named Pipe
