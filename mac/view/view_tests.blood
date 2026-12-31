@@ -1,0 +1,6 @@
+namespace bloodmoon.mac.view
+
+test "only one word sends the person's keys" {
+    assert controls("control")
+    for how in ["window", "hidden", "offscreen", "count", "Control", ""] { assert !controls(how) }
+}

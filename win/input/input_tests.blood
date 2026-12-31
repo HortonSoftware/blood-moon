@@ -1,0 +1,253 @@
+/// Everything here goes to the stand-in. No test presses a key.
+namespace bloodmoon.win.input
+
+/// The strokes since the last call, in short.
+priv fn told() -> str needs { Noted } { std.text.join([s.brief() for s in Noted.take()], " ") }
+
+priv fn key(usage: u8, down: bool) -> bloodmoon.wire.InputEvent { .Key { usage, down } }
+priv fn motion(x: i64, y: i64) -> bloodmoon.wire.Motion { bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: x, scroll_y: y } }
+
+test "the records are laid out as Windows' own compiler does it" {
+    let ours = records([
+        .Key { virtual: 0x1122, scan: 0x3344, flags: 0x5566_7788 }
+        .Mouse { x: 0x1122_3344, y: -2, data: (-120i32).to_u32(), flags: 0x5566_7788 }
+    ])
+    assert INPUT_SIZE == 40 && ours.len() == 10
+    for i in 0..5u64 {
+        assert ours[i] == SAMPLE_KEY[i]
+        assert ours[5 + i] == SAMPLE_MOUSE[i]
+    }
+    assert records([]) == []
+}
+
+test "keys go by their place, with the extended flag where it belongs" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.apply(key(0x04, true))
+        assert Noted.take() == [Stroke.Key { virtual: 0, scan: 0x1E, flags: 0x8 }]
+        // A held key repeats.
+        bloodmoon.seams.HostInput.apply(key(0x04, true))
+        bloodmoon.seams.HostInput.apply(key(0x04, false))
+        // Its end once more.
+        bloodmoon.seams.HostInput.apply(key(0x04, false))
+        assert Noted.take() == [Stroke.Key { virtual: 0, scan: 0x1E, flags: 0x8 }, .Key { virtual: 0, scan: 0x1E, flags: 0xA }]
+        // The right arrow, and the right Ctrl key.
+        bloodmoon.seams.HostInput.apply(key(0x4F, true))
+        bloodmoon.seams.HostInput.apply(key(0xE4, true))
+        assert Noted.take() == [Stroke.Key { virtual: 0, scan: 0x4D, flags: 0x9 }, .Key { virtual: 0, scan: 0x1D, flags: 0x9 }]
+        // Num Lock is never pressed, and a key that Windows doesn't have does nothing.
+        bloodmoon.seams.HostInput.apply(key(bloodmoon.keys.NUM_LOCK, true))
+        bloodmoon.seams.HostInput.apply(key(0xA0, true))
+        assert told() == "" && HandsCare.counts().unknown == 2
+    }
+}
+
+test "the number pad's digits go by their meaning, without a scan code" {
+    provide { NotedInjector, WinHands } {
+        for d in 0..10u64 {
+            let vk = (0x60 + d).to_u16()
+            bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(d.to_u8()), down: true })
+            bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(d.to_u8()), down: false })
+            assert Noted.take() == [Stroke.Key { virtual: vk, scan: 0, flags: 0 }, .Key { virtual: vk, scan: 0, flags: 0x2 }]
+        }
+        bloodmoon.seams.HostInput.apply(.Pad { key: .Decimal, down: true })
+        assert told() == "+vk110"
+    }
+}
+
+test "a digit of the number pad comes through while Shift is down" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.apply(key(0xE1, true))
+        bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(7), down: true })
+        bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(7), down: false })
+        assert told() == "+scan42 -scan42 +vk103 +scan42 -vk103"
+        // With Ctrl it is a shortcut.
+        bloodmoon.seams.HostInput.apply(key(0xE0, true))
+        bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(0), down: true })
+        assert told() == "+scan29 +vk96"
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == "-vk96 -scan29 -scan42"
+    }
+}
+
+test "Command shortcuts of a Mac arrive as Ctrl, and Command alone as the Windows key" {
+    provide { NotedInjector, WinHands } {
+        // C, V, X, A, Z, F, S: the Mac's code, and the scan code on Windows.
+        for (code, scan) in [(0x08u16, 46u64), (0x09, 47), (0x07, 45), (0x00, 30), (0x06, 44), (0x03, 33), (0x01, 31)] {
+            let mac = bloodmoon.keys.MacKeyboard.new()
+            play(mac.modifier(0x37, 0x100008))
+            assert told() == ""
+            play(mac.key(code, true))
+            play(mac.key(code, false))
+            play(mac.modifier(0x37, 0))
+            assert told() == "+scan29 +scan${scan} -scan${scan} -scan29"
+        }
+        let mac = bloodmoon.keys.MacKeyboard.new()
+        play(mac.modifier(0x37, 0x100008))
+        play(mac.modifier(0x37, 0))
+        assert told() == "+scan91e -scan91e"
+        // Command-Shift-Z.
+        play(mac.modifier(0x37, 0x100008))
+        play(mac.modifier(0x38, 0x12000A))
+        play(mac.key(0x06, true))
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == "+scan42 +scan29 +scan44 -scan44 -scan29 -scan42"
+    }
+}
+priv fn play(acts: Vec<bloodmoon.keys.KeyAct>) needs { bloodmoon.seams.HostInput } {
+    for a in acts { if a is .Send(e) { bloodmoon.seams.HostInput.apply(e) } }
+}
+
+test "a click goes to its own place first, and exchanged buttons are exchanged back" {
+    provide { NotedInjector, WinHands } {
+        let at = bloodmoon.wire.Spot { x: 32_768, y: 0 }
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at })
+        // Pixel 1920 of 3840, row 0 of 2160: their middles.
+        assert Noted.take() == [
+            Stroke.Mouse { x: 32_776, y: 15, data: 0, flags: 0xC001 }
+            .Mouse { x: 0, y: 0, data: 0, flags: 0x2 }
+        ]
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: false, at })
+        for b in [bloodmoon.wire.Button.Right, .Middle, .Back, .Forward] {
+            bloodmoon.seams.HostInput.apply(.Button { button: b, down: true, at })
+            bloodmoon.seams.HostInput.apply(.Button { button: b, down: false, at })
+        }
+        assert told() == "move -left move +right move -right move +middle move -middle move +side1 move -side1 move +side2 move -side2"
+        Noted.set_swapped(true)
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at })
+        bloodmoon.seams.HostInput.apply(.Button { button: .Right, down: true, at })
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == "move +right move +left -left -right"
+    }
+}
+
+/// The pixel that Windows makes of a place across `len` pixels.
+priv fn pixel(place: i32, len: u32) -> i64 { place.to_i64() * len.to_i64() / 65_536 }
+
+test "every pixel of the picture is hit, on one screen and beside others" {
+    let main = Area { left: 0, top: 0, width: 3840, height: 2160 }
+    // The picture's screen at the right of a smaller one, at the left of the main one, and above it.
+    let grounds: Vec<Ground> = [
+        Ground { screen: main, desk: main }
+        Ground { screen: Area { left: 1920, top: 0, width: 3840, height: 2160 }, desk: Area { left: 0, top: 0, width: 5760, height: 2160 } }
+        Ground { screen: Area { left: -2560, top: 300, width: 2560, height: 1440 }, desk: Area { left: -2560, top: 0, width: 6400, height: 2160 } }
+        Ground { screen: Area { left: 100, top: -1080, width: 1920, height: 1080 }, desk: Area { left: 0, top: -1080, width: 3840, height: 3240 } }
+    ]
+    for g in grounds {
+        for p in 0..std.num.max(g.screen.width, g.screen.height) {
+            // As the Mac makes it: see `bloodmoon.mac.input.spot`.
+            let x = std.num.min(p, g.screen.width - 1)
+            let y = std.num.min(p, g.screen.height - 1)
+            let at = bloodmoon.wire.Spot { x: ((x * 65_536 + g.screen.width - 1) / g.screen.width).to_u16(), y: ((y * 65_536 + g.screen.height - 1) / g.screen.height).to_u16() }
+            let .Mouse { x: to_x, y: to_y, .. } = g.move_to(at) else { assert false; return () }
+            assert pixel(to_x, g.desk.width) == x.to_i64() + g.screen.left.to_i64() - g.desk.left.to_i64()
+            assert pixel(to_y, g.desk.height) == y.to_i64() + g.screen.top.to_i64() - g.desk.top.to_i64()
+        }
+    }
+    // A desktop that can't be asked for its size.
+    let none = Area { left: 0, top: 0, width: 0, height: 0 }
+    assert Ground { screen: none, desk: none }.move_to(bloodmoon.wire.Spot { x: 9, y: 9 }) == .Mouse { x: 0, y: 0, data: 0, flags: 0xC001 }
+}
+
+test "the picture's place is asked for again when the desktop changes" {
+    provide { NotedInjector, WinHands } {
+        let one = Area { left: 0, top: 0, width: 1000, height: 1000 }
+        Noted.set_desk(one, one)
+        bloodmoon.seams.HostInput.motion(motion(0, 0))
+        assert Noted.take() == [Stroke.Mouse { x: 32, y: 32, data: 0, flags: 0xC001 }]
+        Noted.set_desk(Area { width: 2000, ..one }, Area { left: 1000, ..one })
+        bloodmoon.seams.HostInput.motion(motion(0, 0))
+        assert Noted.take() == [Stroke.Mouse { x: 32_784, y: 32, data: 0, flags: 0xC001 }]
+    }
+}
+
+test "scrolling is the difference of the totals, and begins at 0 after a release" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.motion(motion(0, 120))
+        bloodmoon.seams.HostInput.motion(motion(0, 120))
+        bloodmoon.seams.HostInput.motion(motion(30, 117))
+        assert told() == "move wheel120 move move wheel-3 sideways30"
+        bloodmoon.seams.HostInput.release_all()
+        bloodmoon.seams.HostInput.motion(motion(-6, 0))
+        assert told() == "move sideways-6"
+        // Far more than a hand can do. It isn't kept for later.
+        bloodmoon.seams.HostInput.motion(motion(-6, bloodmoon.wire.MAX_SCROLL))
+        bloodmoon.seams.HostInput.motion(motion(-6, bloodmoon.wire.MAX_SCROLL))
+        assert told() == "move wheel12000 move"
+    }
+}
+
+test "Caps Lock is pressed only when it differs" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.apply(.CapsLock(false))
+        assert told() == "" && !Noted.is_caps_on()
+        bloodmoon.seams.HostInput.apply(.CapsLock(true))
+        bloodmoon.seams.HostInput.apply(.CapsLock(true))
+        assert told() == "+vk20 -vk20" && Noted.is_caps_on()
+        bloodmoon.seams.HostInput.apply(.CapsLock(false))
+        assert told() == "+vk20 -vk20" && !Noted.is_caps_on()
+    }
+}
+
+test "finished characters go as UTF-16" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.apply(.Text("é\u{1F600}"))
+        let units: Vec<u16> = []
+        for s in Noted.take() { if s is .Key { virtual: 0, scan, flags: 0x4 } { units.push(scan) } }
+        assert units == [0xE9, 0xD83D, 0xDE00]
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == ""
+    }
+}
+
+test "letting go covers everything that is down, the last first, once" {
+    provide { NotedInjector, WinHands } {
+        let at = bloodmoon.wire.Spot { x: 0, y: 0 }
+        bloodmoon.seams.HostInput.apply(key(0xE1, true))
+        bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(7), down: true })
+        // End on the number pad, and the windows key.
+        bloodmoon.seams.HostInput.apply(key(0x59, true))
+        bloodmoon.seams.HostInput.apply(key(0xE3, true))
+        bloodmoon.seams.HostInput.apply(.Button { button: .Back, down: true, at })
+        let _ = Noted.take()
+        // The pointer doesn't move for it.
+        bloodmoon.seams.HostInput.apply(.ReleaseAll)
+        assert told() == "-side1 -scan91e -vk35 -vk103 -scan42"
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == ""
+        assert HandsCare.counts().left_down == 5
+    }
+}
+
+test "everything is let go when the hands end" {
+    provide { NotedInjector } {
+        provide { WinHands } {
+            bloodmoon.seams.HostInput.apply(key(0xE0, true))
+            assert told() == "+scan29"
+        }
+        assert told() == "-scan29"
+    }
+}
+
+test "what Windows doesn't let us let go of is let go later, before anything else" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.apply(key(0xE0, true))
+        bloodmoon.seams.HostInput.apply(key(0x04, true))
+        let _ = Noted.take()
+        // The lock screen comes, and the viewer goes.
+        Noted.allow(0)
+        bloodmoon.seams.HostInput.apply(key(0x05, true))
+        bloodmoon.seams.HostInput.release_all()
+        HandsCare.settle()
+        HandsCare.settle()
+        assert told() == ""
+        // One at a time, to see that the rest isn't forgotten.
+        Noted.allow(1)
+        HandsCare.settle()
+        assert told() == "-scan48"
+        Noted.allow(10)
+        bloodmoon.seams.HostInput.apply(key(0x06, true))
+        assert told() == "-scan30 -scan29 +scan46"
+        HandsCare.settle()
+        assert told() == ""
+    }
+}

@@ -1,0 +1,54 @@
+/// The calls into Windows. This is the only file in the product that can press a key.
+namespace bloodmoon.win.input
+
+pub extern service User {
+    /// It copies `count` records of `size` bytes, and gives back how many it took.
+    fn send_input(count: u32, @ptr records: [u64], size: i32) -> u32 = "SendInput";
+    fn metric(which: i32) -> i32 = "GetSystemMetrics";
+    fn key_state(virtual: i32) -> i16 = "GetKeyState";
+    fn set_awareness(context: u64) -> u64 = "SetThreadDpiAwarenessContext";
+}
+
+/// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, which is -4.
+priv const TRUE_PIXELS: u64 = 0xFFFF_FFFF_FFFF_FFFC
+
+/// Presses real keys on this computer. Only a program that was told to by an explicit switch may use it, and never a test.
+pub layer RealInjector: Injector needs { User, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    fn send(strokes: [Stroke]) -> u64 {
+        if strokes.is_empty() { return 0 }
+        let words = records(strokes)
+        User.send_input(strokes.len().to_u32(), words, INPUT_SIZE.to_i32()).to_u64()
+    }
+    fn desk() -> Area { desk_area() }
+    fn screen() -> Area { screen_area() }
+    fn is_swapped() -> bool { User.metric(SWAPPED.to_i32()) != 0 }
+    fn caps_is_on() -> bool { is_locked_on(VK_CAPS) }
+}
+
+/// Whether a lock key is on: Caps Lock is 0x14, and Num Lock 0x90.
+pub fn is_locked_on(virtual: u32) -> bool needs { User } { User.key_state(virtual.to_i32()) & 1 != 0 }
+
+/// Windows tells a program that knows nothing of scaling smaller numbers than there are pixels. This thread asks for the
+/// true ones, and is then as it was.
+pub fn desk_area() -> Area needs { User } {
+    let before = User.set_awareness(TRUE_PIXELS)
+    let a = metrics(DESK_LEFT, DESK_TOP, DESK_WIDE, DESK_HIGH)
+    if before != 0 { let _ = User.set_awareness(before) }
+    a
+}
+
+/// The screen that `bloodmoon.win.capture` shows, or the main one when that can't be asked.
+pub fn screen_area() -> Area needs { User, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
+    let before = User.set_awareness(TRUE_PIXELS)
+    defer if before != 0 { let _ = User.set_awareness(before) }
+    if bloodmoon.win.capture.screen_place() is .Some(p) { return Area { left: p.left, top: p.top, width: p.width, height: p.height } }
+    Area { left: 0, top: 0, width: whole(User.metric(SCREEN_WIDE.to_i32())), height: whole(User.metric(SCREEN_HIGH.to_i32())) }
+}
+
+priv fn metrics(left: u32, top: u32, wide: u32, high: u32) -> Area needs { User } {
+    Area {
+        left: User.metric(left.to_i32()), top: User.metric(top.to_i32())
+        width: whole(User.metric(wide.to_i32())), height: whole(User.metric(high.to_i32()))
+    }
+}
+priv fn whole(n: i32) -> u32 { std.num.max(n, 0).to_u32() }

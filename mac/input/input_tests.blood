@@ -152,6 +152,27 @@ test "wishes for this program don't reach the host" {
 }
 
 @target(os: "macos")
+test "after a new connection the host hears of Caps Lock and of fingers that stayed on modifiers" {
+    let h = Hands.new()
+    provide { WindowInput(h.inbox()) } {
+        h.focus(true, 0)
+        let _ = h.take(.Modifier { code: 0x38, flags: 0x20002 }, .None)
+        let _ = h.take(.Button { number: 0, down: true, flags: 0x20002 }, at(0.0, 0.0))
+        let _ = acts()
+        tell_connection(h.news())
+        tell_connection(h.news())
+        // Shift is still down, and Caps Lock was switched on meanwhile. The button's end is for nobody.
+        let _ = h.take(.Button { number: 0, down: false, flags: 0x30002 }, at(0.0, 0.0))
+        assert acts() == [.Event(.CapsLock(true))]
+        let _ = h.take(.Key { code: 0x00, down: true, flags: 0x30002 }, .None)
+        assert acts() == [usage(0xE1, true), usage(0x04, true)]
+        let _ = h.take(.Key { code: 0x00, down: false, flags: 0x30002 }, .None)
+        let _ = h.take(.Modifier { code: 0x38, flags: 0x10000 }, .None)
+        assert acts() == [usage(0x04, false), usage(0xE1, false)]
+    }
+}
+
+@target(os: "macos")
 test "an inbox that nobody reads doesn't grow for ever" {
     let h = Hands.new()
     provide { WindowInput(h.inbox()) } {

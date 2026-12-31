@@ -1,0 +1,131 @@
+/// Real sessions of two viewers with a host, whose hands end at the stand-in: whatever goes wrong, nothing stays down.
+namespace bloodmoon.win.input
+
+priv struct Seat { viewer: bloodmoon.session.Viewer, address: std.sys.SocketAddr, silent: bool }
+priv struct Table { now: u64, host: bloodmoon.session.Host, seats: Vec<Seat> }
+
+priv fn codecs() -> bloodmoon.wire.CodecSet { bloodmoon.wire.CodecSet.new().with(.Hevc420) }
+
+priv fn sit(mut t: Table, view_only: bool) {
+    let n = t.seats.len()
+    let settings = bloodmoon.session.ViewerSettings { codecs: codecs(), largest: bloodmoon.picture.Size { width: 3840, height: 2160 }, view_only }
+    t.seats.push(Seat { viewer: bloodmoon.session.Viewer.new(settings, 50 + n, t.now), address: std.sys.SocketAddr.localhost((1000 + n).to_u16()), silent: false })
+}
+
+priv fn table(view_only: bool) -> Table {
+    let t = Table { now: 1_000_000, host: bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 5), seats: [] }
+    sit(mut t, view_only)
+    t
+}
+
+/// Lets time pass, a millisecond at a time, with a network that loses nothing.
+priv fn run(mut t: Table, ms: u64) needs { bloodmoon.seams.HostInput } {
+    let packet: Vec<u8> = []
+    for _ in 0..ms {
+        t.now += 1000
+        for i in 0..t.seats.len() {
+            if t.seats[i].silent { continue }
+            while t.seats[i].viewer.next_packet(t.now, mut packet) { t.host.receive(t.seats[i].address, packet, t.now) }
+            while t.seats[i].viewer.next_event() is .Some(_) {}
+        }
+        while t.host.next_packet(t.now, mut packet) is .Some(to) {
+            for i in 0..t.seats.len() { if t.seats[i].address == to && !t.seats[i].silent { t.seats[i].viewer.receive(packet, t.now) } }
+        }
+        // As `bloodmoon.host.serve` does it.
+        while t.host.next_event() is .Some(event) {
+            match event {
+                .Ask { caller } => t.host.answer(caller, .Allowed { device: "device${caller.port()}" }, t.now)
+                .Input(e) => bloodmoon.seams.HostInput.apply(e)
+                .Motion(m) => bloodmoon.seams.HostInput.motion(m)
+                .ReleaseAll => bloodmoon.seams.HostInput.release_all()
+                _ => ()
+            }
+        }
+    }
+}
+
+/// The left Shift key, the number pad's 7 and the left button go down.
+priv fn press(mut t: Table, seat: u64) -> bool {
+    let at = bloodmoon.wire.Spot { x: 0, y: 0 }
+    let now = t.now
+    let a = t.seats[seat].viewer.input(.Key { usage: 0xE1, down: true }, now)
+    let b = t.seats[seat].viewer.input(.Pad { key: .Digit(7), down: true }, now)
+    let c = t.seats[seat].viewer.input(.Button { button: .Left, down: true, at }, now)
+    a && b && c
+}
+priv const PRESSED: str = "+scan42 -scan42 +vk103 +scan42 move +left"
+priv const LET_GO: str = "-left -vk103 -scan42"
+
+test "a viewer that falls silent leaves nothing down" {
+    provide { NotedInjector, WinHands } {
+        let t = table(false)
+        run(mut t, 200)
+        assert press(mut t, 0)
+        run(mut t, 50)
+        assert told() == PRESSED
+        t.seats[0].silent = true
+        run(mut t, 5000)
+        assert told() == LET_GO
+    }
+}
+
+test "a second viewer takes over, and nothing of the first stays down" {
+    provide { NotedInjector, WinHands } {
+        let t = table(false)
+        run(mut t, 200)
+        assert press(mut t, 0)
+        run(mut t, 50)
+        assert told() == PRESSED
+        sit(mut t, false)
+        run(mut t, 200)
+        assert told() == LET_GO
+        assert t.seats[1].viewer.input(.Key { usage: 4, down: true }, t.now)
+        run(mut t, 50)
+        assert told() == "+scan30"
+    }
+}
+
+test "only looking lets go, and nothing arrives any more" {
+    provide { NotedInjector, WinHands } {
+        let t = table(false)
+        run(mut t, 200)
+        assert press(mut t, 0)
+        run(mut t, 50)
+        assert told() == PRESSED
+        t.seats[0].viewer.set_view_only(true)
+        run(mut t, 50)
+        assert told() == LET_GO
+        assert !press(mut t, 0)
+        run(mut t, 50)
+        assert told() == ""
+    }
+    provide { NotedInjector, WinHands } {
+        let t = table(true)
+        run(mut t, 200)
+        assert !press(mut t, 0)
+        run(mut t, 50)
+        assert told() == ""
+    }
+}
+
+test "a viewer that leaves, and a host that stops, leave nothing down" {
+    provide { NotedInjector } {
+        provide { WinHands } {
+            let t = table(false)
+            run(mut t, 200)
+            assert press(mut t, 0)
+            run(mut t, 50)
+            assert told() == PRESSED
+            t.seats[0].viewer.close(t.now)
+            run(mut t, 200)
+            assert told() == LET_GO
+            sit(mut t, false)
+            run(mut t, 200)
+            assert press(mut t, 1)
+            run(mut t, 50)
+            assert told() == PRESSED
+            // The program ends here, in the middle of a session.
+        }
+        assert told() == LET_GO
+    }
+}

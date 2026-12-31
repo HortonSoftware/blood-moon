@@ -67,6 +67,7 @@ test "what is held is known, and all of it can be let go" {
     assert held.note(.Pad { key: .Digit(4), down: true })
     assert held.note(.Button { button: .Left, down: true, at })
     assert held.note(.Text("x"))
+    assert held.has_key(4) && !held.has_key(5)
     assert !held.note(.Key { usage: 5, down: false })
     assert held.note(.Pad { key: .Digit(4), down: false })
     assert held.release() == [bloodmoon.wire.InputEvent.Button { button: .Left, down: false, at }, .Key { usage: 4, down: false }]

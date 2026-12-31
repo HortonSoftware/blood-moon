@@ -2,8 +2,10 @@
 # scheduled task without a window. The task, the program and the firewall rule are gone at the end, whatever happens.
 #   -Here      in this ssh session instead, for `pattern`, which needs no screen
 #   -Firewall  lets share.exe be reached from Tailscale's addresses on UDP 24870 during the run (needs an administrator)
+#   -NameKeys  the report names the first keys that came. Only for viewers that make them up
+#   -Inject    THE VIEWER PRESSES REAL KEYS AND BUTTONS ON THIS PC. Only when the person at this PC agreed to that
 #   -Ask       only says how things are
-param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$Ask)
+param([string]$Content = 'pattern', [int]$Seconds = 30, [int]$Mbit = 40, [switch]$Here, [switch]$Firewall, [switch]$NameKeys, [switch]$Inject, [switch]$Ask)
 $ErrorActionPreference = 'Stop'
 $out = $PSScriptRoot
 $exe = "$out\share.exe"; $report = "$out\share-report.txt"
@@ -19,6 +21,7 @@ if (Get-NetUDPEndpoint -LocalPort 24870 -ErrorAction SilentlyContinue) { throw '
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "the task $name is there: another checkout is measuring" }
 Remove-Item $report -ErrorAction SilentlyContinue
 $arguments = "$Seconds $Mbit $Content $report"
+if ($Inject) { $arguments += ' --inject' } elseif ($NameKeys) { $arguments += ' --name-keys' }
 try {
     if ($Firewall) {
         New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Inbound -Action Allow -Program $exe -Protocol UDP -LocalPort 24870 -RemoteAddress 100.64.0.0/10 -Profile Any | Out-Null

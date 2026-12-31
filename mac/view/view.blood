@@ -3,7 +3,9 @@
 /// Shows the screen of the computer at ADDRESS (IPv4) and prints numbers at the end. HOW:
 ///   window     in a window, which takes the focus. It only looks: no key, button or movement is sent. It ends after
 ///              SECONDS, or when the window is closed.
-///   hidden     the same, but the window is never shown and takes no focus. macOS then gives no display times, so all but
+///   control    the same, but the keys, buttons and movements in the window go to the host. Command-Q leaves. Nothing happens
+///              there unless its program was started with its own switch for that.
+///   hidden     like `window`, but the window is never shown and takes no focus. macOS then gives no display times, so all but
 ///              the first picture count as not drawn.
 ///   offscreen  decodes and draws into memory, shows nothing, and sends a few test keys that this program makes up.
 ///   count      takes the frames without decoding them, for `share`'s `pattern`.
@@ -13,7 +15,7 @@ namespace bloodmoon.mac.view
 /// What the session's thread gets from the window's: only addresses, because Blood lets nothing else into a thread that the
 /// system makes.
 @derive(Copy) @repr(C)
-pub struct Job { layer: u64, board: u64, inbox: u64, over: u64 }
+pub struct Job { layer: u64, board: u64, inbox: u64, news: u64, over: u64 }
 
 pub extern service Threads {
     @c_symbol("bloodmoon_mac_watch") fn watch() -> std.ffi.CFn<fn(std.ffi.MutPtr<Job>) -> u64>
@@ -40,6 +42,16 @@ priv fn order() -> Order needs { std.sys.Env } fails { Bad } {
 layer Printer(end_us: u64): bloodmoon.view.Watcher needs { std.sys.Stdio, bloodmoon.seams.PacketClock } {
     fn should_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us }
     fn hear(news: bloodmoon.view.News) { std.sys.Stdio.eprintln("  ${news}") }
+}
+
+/// Tells the window's thread too when the connection comes or goes.
+layer WindowPrinter(news_box: u64): bloodmoon.view.Watcher needs { std.sys.Stdio } {
+    /// The window's thread says when, through the board.
+    fn should_stop() -> bool { false }
+    fn hear(news: bloodmoon.view.News) {
+        if news is .Connected { .. } | .Lost { bloodmoon.mac.input.tell_connection(news_box) }
+        std.sys.Stdio.eprintln("  ${news}")
+    }
 }
 
 /// Keys and movements that this program makes up. The host counts them and presses nothing.
@@ -122,7 +134,7 @@ priv fn with_sink(o: Order, only_look: bool) needs {
 
 priv fn explain(e: Bad) -> str {
     match e {
-        .Usage => "usage: view window|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264 [LOSE]"
+        .Usage => "usage: view window|control|hidden|offscreen|count ADDRESS SECONDS hevc420|hevc444|h264 [LOSE]"
         .NoRandom => "view: no random numbers"
         .Sink(why) => "view: $why"
         .Net(why) => "view: $why"
@@ -139,7 +151,7 @@ pub fn main() -> u8 {
         let now = bloodmoon.seams.PacketClock.now_us()
         try {
             match o.how {
-                "window" => window(o, .InFront)?
+                "window" | "control" => window(o, .InFront)?
                 "hidden" => window(o, .Hidden)?
                 "offscreen" => provide {
                     bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalThread(.Texture { width: 3456, height: 2168 }), TestActs(now + 3_000_000)
@@ -160,6 +172,9 @@ pub fn main() -> u8 {
     }
 }
 
+/// Whether the person's keys go to the host. Every other word only looks.
+priv fn controls(how: str) -> bool { how == "control" }
+
 /// The session's thread has ended, so the window has nothing more to show.
 priv fn is_over(job: std.ffi.MutPtr<Job>) -> bool needs { std.Unsafe } { job.read().over != 0 }
 
@@ -169,11 +184,11 @@ priv fn window(o: Order, how: bloodmoon.mac.show.Opening)
     let w = bloodmoon.mac.show.Window.open(bloodmoon.product.NAME, 1280.0, 720.0, how) catch { e => fail .Sink(e) }
     defer bloodmoon.mac.show.Window.end(move w)
     let hands = bloodmoon.mac.input.Hands.new()
-    hands.only_look()
+    if !controls(o.how) { hands.only_look() }
     let .Layer { layer, board } = w.target() else { fail .Thread }
     // In memory of its own, because the thread reads it after the call that starts it.
-    let job = std.ffi.MutPtr.from_raw<Job>(bloodmoon.mac.show.Metal.new_memory(1, 32))
-    job.write(Job { layer, board, inbox: hands.inbox(), over: 0 })
+    let job = std.ffi.MutPtr.from_raw<Job>(bloodmoon.mac.show.Metal.new_memory(1, 40))
+    job.write(Job { layer, board, inbox: hands.inbox(), news: hands.news(), over: 0 })
     let thread: u64 = 0
     if Threads.start(mut thread, 0, Threads.watch(), job) != 0 { fail .Thread }
     let end = bloodmoon.seams.PacketClock.now_us() + o.seconds * 1_000_000
@@ -191,7 +206,7 @@ priv fn window(o: Order, how: bloodmoon.mac.show.Opening)
 pub fn watch_entry(job: std.ffi.MutPtr<Job>) -> u64 {
     provide { std.Unsafe } {
         let j = job.read()
-        defer job.write(Job { layer: j.layer, board: j.board, inbox: j.inbox, over: 1 })
+        defer job.write(Job { layer: j.layer, board: j.board, inbox: j.inbox, news: j.news, over: 1 })
         provide {
             std.Unsafe, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime
             bloodmoon.mac.decode.MacClock, bloodmoon.mac.show.Metal, bloodmoon.mac.net.Sock, bloodmoon.mac.threads.Threads, bloodmoon.mac.show.Workers
@@ -200,8 +215,8 @@ pub fn watch_entry(job: std.ffi.MutPtr<Job>) -> u64 {
             try {
                 provide {
                     bloodmoon.mac.net.MacNet(o.host), bloodmoon.mac.show.MetalThread(.Layer { layer: j.layer, board: j.board })
-                    bloodmoon.mac.input.WindowInput(j.inbox), Printer(std.u64.MAX)
-                } { with_sink(o, true)? }
+                    bloodmoon.mac.input.WindowInput(j.inbox), WindowPrinter(j.news)
+                } { with_sink(o, !controls(o.how))? }
                 0
             } catch {
                 bloodmoon.mac.net.NoSocket { code } => { std.sys.Stdio.eprintln("view: no socket, error ${code}"); 1 }

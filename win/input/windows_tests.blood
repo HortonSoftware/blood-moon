@@ -1,0 +1,64 @@
+/// Asks Windows itself how it reads our keys. These calls only look things up. No key is pressed, and nothing of the
+/// keyboard's state is changed.
+namespace bloodmoon.win.input
+
+priv extern service Lookup {
+    fn map(code: u32, how: u32) -> u32 = "MapVirtualKeyW";
+    fn layout(thread: u32) -> u64 = "GetKeyboardLayout";
+    /// With flag 4 it leaves the state of the keyboard alone.
+    fn typed(virtual: u32, scan: u32, @ptr state: [u8], @ptr mut text: [u16], room: i32, flags: u32, layout: u64) -> i32 = "ToUnicodeEx";
+}
+
+/// What a virtual key types when only the keys in `down` are down. All lock keys are off, unless `num_lock`.
+priv fn typed(virtual: u8, down: Vec<u64>, num_lock: bool) -> str needs { Lookup } {
+    let state: Vec<u8> = Vec.filled(256, 0u8)
+    for k in down { state[k] = 0x80 }
+    if num_lock { state[0x90] = 1 }
+    let text: Vec<u16> = Vec.filled(8, 0u16)
+    let n = Lookup.typed(virtual.to_u32(), 0, state, mut text, 8, 4, Lookup.layout(0))
+    if n == 1 && text[0] < 0x80 { std.text.show(text[0]) } else { "${n} units" }
+}
+
+@target(os: "windows")
+test "Windows types 0 to 9 for what the number pad sends, with Num Lock off and on" {
+    provide { Lookup } {
+        for d in 0..10u64 {
+            let vk = bloodmoon.keys.pad_to_windows(.Digit(d.to_u8()))
+            for lock in [false, true] {
+                assert typed(vk, [], lock) == "${48 + d}"
+                // This is why `Hands.pad_down` lets Shift up for a moment.
+                assert typed(vk, [0x10, 0xA0], lock) == "0 units"
+            }
+        }
+        // By its place the same key would mean Home, whatever we want.
+        assert Lookup.map(0x47, 3) == 0x24
+    }
+}
+
+@target(os: "windows")
+test "Windows knows our scan codes as the keys we mean" {
+    provide { Lookup } {
+        // Usage, and the virtual key on every layout: Enter, Esc, Tab, F1, F12, Home, Right, Down, pad Enter, Menu, then the
+        // modifiers with their sides.
+        for (usage, vk) in [
+            (0x28u8, 0x0Du32), (0x29, 0x1B), (0x2B, 0x09), (0x3A, 0x70), (0x45, 0x7B), (0x4A, 0x24), (0x4F, 0x27), (0x51, 0x28), (0x58, 0x0D), (0x65, 0x5D)
+            (0xE0, 0xA2), (0xE1, 0xA0), (0xE2, 0xA4), (0xE3, 0x5B), (0xE4, 0xA3), (0xE5, 0xA1), (0xE6, 0xA5), (0xE7, 0x5C)
+        ] {
+            let .Some(.Scan { code, extended }) = bloodmoon.keys.to_windows(usage) else { assert false; continue }
+            assert Lookup.map(code.to_u32() | (if extended { 0xE000u32 } else { 0 }), 3) == vk
+        }
+    }
+}
+
+@target(os: "windows")
+test "Windows gives the size of the desktop in real pixels, and this thread is as it was" {
+    provide { User } {
+        let before = User.set_awareness(TRUE_PIXELS)
+        let true_width = User.metric(DESK_WIDE.to_i32())
+        if before != 0 { let _ = User.set_awareness(before) }
+        let plain = User.metric(DESK_WIDE.to_i32())
+        assert desk_area().width.to_i32() == true_width
+        assert User.metric(DESK_WIDE.to_i32()) == plain
+        assert User.set_awareness(before) == before
+    }
+}

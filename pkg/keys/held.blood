@@ -8,6 +8,9 @@ pub fn Held.new() -> Held { Held { down: [] } }
 
 pub fn Held.is_empty(h: Held) -> bool { h.down.is_empty() }
 
+/// Whether the key at this place is down.
+pub fn Held.has_key(h: Held, usage: u8) -> bool { h.down.any({ e => match e { .Key { usage: u, .. } => u == usage, _ => false } }) }
+
 /// The same key or button, whichever way it goes.
 priv fn same_key(a: bloodmoon.wire.InputEvent, b: bloodmoon.wire.InputEvent) -> bool {
     match (a, b) {

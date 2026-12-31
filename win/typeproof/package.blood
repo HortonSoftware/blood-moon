@@ -1,0 +1,14 @@
+/// Windows: proves that the number pad types its digits into Notepad with Num Lock off. Development only, for a time that the
+/// person at that PC agrees to. Without `--inject` it only looks.
+Package {
+    name: "bloodmoon.win.typeproof"
+    entry: "bloodmoon.win.typeproof.main"
+    deps: [
+        Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" },
+        Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.input", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["GetForegroundWindow", "GetClassNameA", "GetWindowTextA", "PostMessageA", "ShellExecuteA", "Sleep"]
+        windows: Link { libs: ["user32", "shell32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

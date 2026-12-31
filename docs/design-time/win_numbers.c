@@ -1,6 +1,7 @@
 // Development only, never shipped. Prints the numbers that Blood can't read from C headers, as Blood source:
 //   win_numbers capture > win\capture\numbers.blood
 //   win_numbers encode  > win\encode\numbers.blood
+//   win_numbers input   > win\input\numbers.blood
 // Run it with win_numbers.cmd on the AI PC. NVIDIA's header is not kept here: see THIRD-PARTY-NOTICES.md.
 #define COBJMACROS
 #define CINTERFACE
@@ -31,6 +32,7 @@ static void capture(void) {
     guid("IID_DXGI_DEVICE", &IID_IDXGIDevice); guid("IID_DXGI_RESOURCE", &IID_IDXGIResource); guid("IID_KEYED_MUTEX", &IID_IDXGIKeyedMutex);
     SLOT("QUERY_INTERFACE", IUnknown, QueryInterface); SLOT("ADD_REF", IUnknown, AddRef); SLOT("RELEASE", IUnknown, Release);
     SLOT("FACTORY_ENUM_ADAPTERS1", IDXGIFactory1, EnumAdapters1); SLOT("ADAPTER_ENUM_OUTPUTS", IDXGIAdapter1, EnumOutputs);
+    SLOT("OUTPUT_GET_DESC", IDXGIOutput, GetDesc); SIZE("OUTPUT_DESC", DXGI_OUTPUT_DESC); OFF("OUTPUT_DESC_PLACE", DXGI_OUTPUT_DESC, DesktopCoordinates);
     SLOT("ADAPTER_GET_DESC1", IDXGIAdapter1, GetDesc1); SLOT("OUTPUT_DUPLICATE", IDXGIOutput1, DuplicateOutput);
     SLOT("DUPL_GET_DESC", IDXGIOutputDuplication, GetDesc); SLOT("DUPL_ACQUIRE", IDXGIOutputDuplication, AcquireNextFrame);
     SLOT("DUPL_SHAPE", IDXGIOutputDuplication, GetFramePointerShape); SLOT("DUPL_RELEASE_FRAME", IDXGIOutputDuplication, ReleaseFrame);
@@ -132,4 +134,28 @@ static void encode(void) {
     OFF("LOCK_DATA", T, bitstreamBufferPtr); OFF("LOCK_TYPE", T, pictureType); OFF("LOCK_QP", T, frameAvgQP);
     NUM("TYPE_IDR", NV_ENC_PIC_TYPE_IDR); NUM("RC_CBR", NV_ENC_PARAMS_RC_CBR); NUM("INFINITE", NVENC_INFINITE_GOPLENGTH);
 }
-int main(int n, char **a) { if (n == 2 && !strcmp(a[1], "capture")) capture(); else if (n == 2 && !strcmp(a[1], "encode")) encode(); else return 2; return 0; }
+// An INPUT as Windows' own compiler lays it out, in 8-byte words. The tests compare ours with it.
+static void sample(const char *n, const INPUT *in) {
+    const unsigned long long *w = (const void *)in;
+    printf("priv const %s: [u64; %zu] = [", n, sizeof *in / 8);
+    for (size_t i = 0; i < sizeof *in / 8; i++) printf("%s0x%016llx", i ? ", " : "", w[i]);
+    printf("]\n");
+}
+static void input(void) {
+    static INPUT key, mouse;
+    HEAD("bloodmoon.win.input", "the Windows SDK's headers");
+    SIZE("INPUT", INPUT); OFF("INPUT_KIND", INPUT, type); NUM("KIND_MOUSE", INPUT_MOUSE); NUM("KIND_KEY", INPUT_KEYBOARD);
+    OFF("KEY_VIRTUAL", INPUT, ki.wVk); OFF("KEY_SCAN", INPUT, ki.wScan); OFF("KEY_FLAGS", INPUT, ki.dwFlags);
+    OFF("MOUSE_X", INPUT, mi.dx); OFF("MOUSE_Y", INPUT, mi.dy); OFF("MOUSE_DATA", INPUT, mi.mouseData); OFF("MOUSE_FLAGS", INPUT, mi.dwFlags);
+    NUM("EXTENDED", KEYEVENTF_EXTENDEDKEY); NUM("UP", KEYEVENTF_KEYUP); NUM("UNICODE", KEYEVENTF_UNICODE); NUM("SCANCODE", KEYEVENTF_SCANCODE);
+    NUM("MOVE", MOUSEEVENTF_MOVE); NUM("ABSOLUTE", MOUSEEVENTF_ABSOLUTE); NUM("VIRTUAL_DESK", MOUSEEVENTF_VIRTUALDESK);
+    NUM("LEFT_DOWN", MOUSEEVENTF_LEFTDOWN); NUM("LEFT_UP", MOUSEEVENTF_LEFTUP); NUM("RIGHT_DOWN", MOUSEEVENTF_RIGHTDOWN); NUM("RIGHT_UP", MOUSEEVENTF_RIGHTUP);
+    NUM("MIDDLE_DOWN", MOUSEEVENTF_MIDDLEDOWN); NUM("MIDDLE_UP", MOUSEEVENTF_MIDDLEUP); NUM("X_DOWN", MOUSEEVENTF_XDOWN); NUM("X_UP", MOUSEEVENTF_XUP);
+    NUM("X_BACK", XBUTTON1); NUM("X_FORWARD", XBUTTON2); NUM("WHEEL", MOUSEEVENTF_WHEEL); NUM("WHEEL_SIDEWAYS", MOUSEEVENTF_HWHEEL);
+    NUM("VK_CAPS", VK_CAPITAL); NUM("SCREEN_WIDE", SM_CXSCREEN); NUM("SCREEN_HIGH", SM_CYSCREEN); NUM("SWAPPED", SM_SWAPBUTTON);
+    NUM("DESK_LEFT", SM_XVIRTUALSCREEN); NUM("DESK_TOP", SM_YVIRTUALSCREEN); NUM("DESK_WIDE", SM_CXVIRTUALSCREEN); NUM("DESK_HIGH", SM_CYVIRTUALSCREEN);
+    key.type = INPUT_KEYBOARD; key.ki.wVk = 0x1122; key.ki.wScan = 0x3344; key.ki.dwFlags = 0x55667788;
+    mouse.type = INPUT_MOUSE; mouse.mi.dx = 0x11223344; mouse.mi.dy = -2; mouse.mi.mouseData = (DWORD)-120; mouse.mi.dwFlags = 0x55667788;
+    sample("SAMPLE_KEY", &key); sample("SAMPLE_MOUSE", &mouse);
+}
+int main(int n, char **a) { if (n == 2 && !strcmp(a[1], "capture")) capture(); else if (n == 2 && !strcmp(a[1], "encode")) encode(); else if (n == 2 && !strcmp(a[1], "input")) input(); else return 2; return 0; }

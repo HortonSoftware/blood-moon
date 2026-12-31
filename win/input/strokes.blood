@@ -1,0 +1,159 @@
+/// What Windows is told, one stroke at a time, and the exact bytes for it. No system calls.
+namespace bloodmoon.win.input
+
+/// One `INPUT` record.
+@derive(Copy, Eq, Show)
+pub enum Stroke {
+    /// `virtual` is 0 for a key by its place, and `scan` is 0 for one by its meaning.
+    Key { virtual: u16, scan: u16, flags: u32 },
+    /// Places run from 0 to 65535 across the whole desktop. `data` is the turn of the wheel, or which of the side buttons.
+    Mouse { x: i32, y: i32, data: u32, flags: u32 },
+}
+
+/// Eight-byte words in one record. Windows wants them at addresses that are a multiple of eight, so they aren't bytes.
+priv const WORDS: u64 = INPUT_SIZE / 8
+
+/// Writes `value` over the zeros at `offset` in the record that starts at word `first`.
+priv fn put(mut words: Vec<u64>, first: u64, offset: u64, value: u64) {
+    let at = first + offset / 8
+    let shifted = value << (offset % 8 * 8).to_u8()
+    words[at] = words[at] | shifted
+}
+
+/// The records for `SendInput`, one after the other.
+pub fn records(strokes: [Stroke]) -> Vec<u64> {
+    let words: Vec<u64> = Vec.filled(strokes.len() * WORDS, 0u64)
+    for i in 0..strokes.len() {
+        let first = i * WORDS
+        match strokes[i] {
+            .Key { virtual, scan, flags } => {
+                put(mut words, first, INPUT_KIND, KIND_KEY.to_u64())
+                put(mut words, first, KEY_VIRTUAL, virtual.to_u64())
+                put(mut words, first, KEY_SCAN, scan.to_u64())
+                put(mut words, first, KEY_FLAGS, flags.to_u64())
+            }
+            .Mouse { x, y, data, flags } => {
+                put(mut words, first, INPUT_KIND, KIND_MOUSE.to_u64())
+                put(mut words, first, MOUSE_X, x.to_u32().to_u64())
+                put(mut words, first, MOUSE_Y, y.to_u32().to_u64())
+                put(mut words, first, MOUSE_DATA, data.to_u64())
+                put(mut words, first, MOUSE_FLAGS, flags.to_u64())
+            }
+        }
+    }
+    words
+}
+
+priv fn key_stroke(key: bloodmoon.keys.WindowsKey, down: bool) -> Stroke {
+    let up = if down { 0u32 } else { UP }
+    match key {
+        .Scan { code, extended } => .Key { virtual: 0, scan: code.to_u16(), flags: SCANCODE | up | (if extended { EXTENDED } else { 0u32 }) }
+        .Meaning(v) => .Key { virtual: v.to_u16(), scan: 0, flags: up }
+    }
+}
+
+/// The end of a key's press.
+priv fn let_up(s: Stroke) -> Stroke { match s { .Key { virtual, scan, flags } => .Key { virtual, scan, flags: flags | UP }, .Mouse { .. } => s } }
+
+/// Windows exchanges the two main buttons again when its owner has chosen so. The viewer's computer has done that already.
+priv fn button_stroke(button: bloodmoon.wire.Button, down: bool, swapped: bool) -> Stroke {
+    let left = if down { LEFT_DOWN } else { LEFT_UP }
+    let right = if down { RIGHT_DOWN } else { RIGHT_UP }
+    let side = if down { X_DOWN } else { X_UP }
+    match button {
+        .Left => mouse(0, if swapped { right } else { left })
+        .Right => mouse(0, if swapped { left } else { right })
+        .Middle => mouse(0, if down { MIDDLE_DOWN } else { MIDDLE_UP })
+        .Back => mouse(X_BACK, side)
+        .Forward => mouse(X_FORWARD, side)
+    }
+}
+priv fn mouse(data: u32, flags: u32) -> Stroke { .Mouse { x: 0, y: 0, data, flags } }
+
+/// A finished character: a press and a release for each of its one or two UTF-16 units.
+priv fn text_strokes(text: str) -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 0x10000 { type_unit(mut out, code) } else {
+            type_unit(mut out, 0xD800 + ((code - 0x10000) >> 10))
+            type_unit(mut out, 0xDC00 + ((code - 0x10000) & 0x3FF))
+        }
+    }
+    out
+}
+priv fn type_unit(mut out: Vec<Stroke>, unit: u32) {
+    out.push(.Key { virtual: 0, scan: unit.to_u16(), flags: UNICODE })
+    out.push(.Key { virtual: 0, scan: unit.to_u16(), flags: UNICODE | UP })
+}
+
+/// True for a stroke that lets go of a key or button. Without it something stays down.
+priv fn lets_go(s: Stroke) -> bool {
+    match s {
+        .Key { flags, .. } => flags & UP != 0 && flags & UNICODE == 0
+        .Mouse { flags, .. } => flags & (LEFT_UP | RIGHT_UP | MIDDLE_UP | X_UP) != 0
+    }
+}
+
+/// True for a move of the pointer or a turn of a wheel.
+pub fn Stroke.is_motion(s: Stroke) -> bool { match s { .Mouse { flags, .. } => flags & (MOVE | WHEEL | WHEEL_SIDEWAYS) != 0, .Key { .. } => false } }
+
+/// A few characters for a report: `+scan30`, `-vk103`, `+left`, `move`, `wheel120`.
+pub fn Stroke.brief(s: Stroke) -> str {
+    match s {
+        .Key { virtual, scan, flags } => {
+            let sign = if flags & UP != 0 { "-" } else { "+" }
+            if flags & UNICODE != 0 { return "${sign}text" }
+            if virtual != 0 { return "${sign}vk${virtual}" }
+            "${sign}scan${scan}${if flags & EXTENDED != 0 { "e" } else { "" }}"
+        }
+        .Mouse { data, flags, .. } => match flags {
+            LEFT_DOWN => "+left"
+            LEFT_UP => "-left"
+            RIGHT_DOWN => "+right"
+            RIGHT_UP => "-right"
+            MIDDLE_DOWN => "+middle"
+            MIDDLE_UP => "-middle"
+            X_DOWN => "+side${data}"
+            X_UP => "-side${data}"
+            WHEEL => "wheel${data.to_i32()}"
+            WHEEL_SIDEWAYS => "sideways${data.to_i32()}"
+            _ => "move"
+        }
+    }
+}
+
+/// A part of the desktop in real pixels. Screens to the left of the main one or above it have negative places.
+@derive(Copy, Eq, Show)
+pub struct Area {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Where the picture lies on the desktop.
+@derive(Copy, Eq, Show)
+pub struct Ground {
+    /// The screen that the viewer sees.
+    pub screen: Area,
+    /// All screens together.
+    pub desk: Area,
+}
+
+/// Moves the pointer to `at` on the picture. First the pixel is found, then its middle is told, so that no rounding in
+/// Windows leads to a neighbour.
+pub fn Ground.move_to(g: Ground, at: bloodmoon.wire.Spot) -> Stroke {
+    .Mouse {
+        x: along(at.x, g.screen.left, g.screen.width, g.desk.left, g.desk.width)
+        y: along(at.y, g.screen.top, g.screen.height, g.desk.top, g.desk.height)
+        data: 0, flags: MOVE | ABSOLUTE | VIRTUAL_DESK
+    }
+}
+
+priv fn along(spot: u16, screen_from: i32, screen_len: u32, desk_from: i32, desk_len: u32) -> i32 {
+    if desk_len == 0 { return 0 }
+    let pixel = screen_from.to_i64() - desk_from.to_i64() + spot.to_i64() * screen_len.to_i64() / 65_536
+    let middle = (pixel * 2 + 1) * 32_768 / desk_len.to_i64()
+    std.num.clamp(middle, 0, 65_535).to_i32()
+}

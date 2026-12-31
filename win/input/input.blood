@@ -1,3 +1,236 @@
 /// Windows: keys, buttons and pointer into the desktop, as `HostInput`.
-/// Nothing is here yet.
+///
+/// `WinHands` decides what Windows is told, and `Injector` tells it. Only `RealInjector` presses anything. Everything else, all
+/// tests included, uses `NotedInjector`.
 namespace bloodmoon.win.input
+
+/// The one way into Windows, and the few things that must be known there.
+pub service Injector {
+    /// Hands the strokes to Windows in order and says how many it took. It takes none while the lock screen or an
+    /// administrator's question is up.
+    fn send(strokes: [Stroke]) -> u64;
+    /// All screens together, in real pixels.
+    fn desk() -> Area;
+    /// The screen in the picture, in real pixels. It takes a few milliseconds, so ask only when `desk` has changed.
+    fn screen() -> Area;
+    /// Whether Windows exchanges the left and the right button.
+    fn is_swapped() -> bool;
+    fn caps_is_on() -> bool;
+}
+
+/// For the program around it.
+pub service HandsCare {
+    /// Lets go of what Windows didn't let us let go of before. Call it often: it costs nothing when there is nothing to do.
+    fn settle();
+    fn counts() -> HandsCounts;
+}
+
+/// Numbers only. What was typed is nobody's business.
+@derive(Copy, Eq, Show)
+pub struct HandsCounts {
+    pub events: u64 = 0,
+    /// Keys that Windows doesn't have.
+    pub unknown: u64 = 0,
+    pub moves: u64 = 0,
+    pub releases: u64 = 0,
+    /// Keys and buttons that were still down at those releases.
+    pub left_down: u64 = 0,
+    /// Strokes that Windows didn't take.
+    pub refused: u64 = 0,
+}
+
+/// More than this in one step is thrown away: a hundred notches of a wheel. Windows keeps a step in 16 bits.
+priv const MOST_SCROLL: i64 = 12_000
+
+/// What is down, and how far the wheels have turned.
+priv struct Hands {
+    held: bloodmoon.keys.Held,
+    scrolled: (i64, i64),
+    ground: Option<Ground>,
+    swapped: bool,
+    /// Releases that Windows didn't take. They come before anything else.
+    owed: Vec<Stroke>,
+    counts: HandsCounts,
+}
+
+priv fn new_hands() -> Hands {
+    Hands { held: bloodmoon.keys.Held.new(), scrolled: (0, 0), ground: .None, swapped: false, owed: [], counts: HandsCounts {} }
+}
+
+/// What to tell Windows about an event. `caps` is how Caps Lock is there now.
+priv fn Hands.apply(mut h: Hands, event: bloodmoon.wire.InputEvent, g: Option<Ground>, caps: bool) -> Vec<Stroke> {
+    if event is .ReleaseAll { return h.release() }
+    h.counts.events += 1
+    // The end of something that isn't down.
+    if !h.held.note(event) { return [] }
+    match event {
+        .Key { usage, down } => match bloodmoon.keys.to_windows(usage) {
+            .Some(key) => [key_stroke(key, down)]
+            .None => {
+                h.counts.unknown += 1
+                []
+            }
+        }
+        .Pad { key, down } => if down { h.pad_down(key) } else { [pad_stroke(key, false)] }
+        .Button { button, down, at } => {
+            let out: Vec<Stroke> = []
+            if g is .Some(ground) { out.push(ground.move_to(at)) }
+            out.push(button_stroke(button, down, h.swapped))
+            out
+        }
+        .Text(text) => text_strokes(text)
+        .CapsLock(on) => if on == caps { [] } else { [caps_stroke(true), caps_stroke(false)] }
+        .ReleaseAll => []
+    }
+}
+
+/// With Shift down, Windows types nothing for these keys. A person who holds Shift on a Mac still gets the digit, so Shift is up
+/// for a moment. Together with Ctrl, Alt or the Windows key it is a shortcut and types nothing anyway.
+priv fn Hands.pad_down(h: Hands, key: bloodmoon.wire.PadKey) -> Vec<Stroke> {
+    let shifts: Vec<Stroke> = []
+    let types = true
+    for usage in 0xE0..=0xE7u64 {
+        if !h.held.has_key(usage.to_u8()) { continue }
+        if usage != 0xE1 && usage != 0xE5 { types = false }
+        if bloodmoon.keys.to_windows(usage.to_u8()) is .Some(k) { shifts.push(key_stroke(k, true)) }
+    }
+    if !types || shifts.is_empty() { return [pad_stroke(key, true)] }
+    let out: Vec<Stroke> = []
+    for s in shifts { out.push(let_up(s)) }
+    out.push(pad_stroke(key, true))
+    for s in shifts { out.push(s) }
+    out
+}
+
+priv fn pad_stroke(key: bloodmoon.wire.PadKey, down: bool) -> Stroke { key_stroke(.Meaning(bloodmoon.keys.pad_to_windows(key)), down) }
+priv fn caps_stroke(down: bool) -> Stroke { key_stroke(.Meaning(VK_CAPS.to_u8()), down) }
+
+priv fn Hands.motion(mut h: Hands, m: bloodmoon.wire.Motion, g: Ground) -> Vec<Stroke> {
+    h.counts.moves += 1
+    let x = std.num.clamp(m.scroll_x - h.scrolled.0, -MOST_SCROLL, MOST_SCROLL)
+    let y = std.num.clamp(m.scroll_y - h.scrolled.1, -MOST_SCROLL, MOST_SCROLL)
+    h.scrolled = (m.scroll_x, m.scroll_y)
+    let out: Vec<Stroke> = [g.move_to(m.at)]
+    if y != 0 { out.push(mouse(y.to_i32().to_u32(), WHEEL)) }
+    if x != 0 { out.push(mouse(x.to_i32().to_u32(), WHEEL_SIDEWAYS)) }
+    out
+}
+
+/// Lets go of everything, the last pressed first. The pointer stays where it is.
+priv fn Hands.release(mut h: Hands) -> Vec<Stroke> {
+    h.scrolled = (0, 0)
+    // The screen in the picture may be another one next time.
+    h.ground = .None
+    h.counts.releases += 1
+    let out: Vec<Stroke> = []
+    for e in h.held.release() {
+        match e {
+            .Key { usage, .. } => if bloodmoon.keys.to_windows(usage) is .Some(key) { out.push(key_stroke(key, false)) }
+            .Pad { key, .. } => out.push(pad_stroke(key, false))
+            .Button { button, .. } => out.push(button_stroke(button, false, h.swapped))
+            .Text(_) | .CapsLock(_) | .ReleaseAll => ()
+        }
+    }
+    h.counts.left_down += out.len()
+    out
+}
+
+/// Remembers the releases among the strokes that Windows didn't take.
+priv fn Hands.owe(mut h: Hands, refused: [Stroke]) {
+    h.counts.refused += refused.len()
+    for s in refused { if lets_go(s) && !h.owed.contains(s) { h.owed.push(s) } }
+}
+
+/// The viewer's hands on this desktop. It lets go of everything when it ends.
+pub layer WinHands: bloodmoon.seams.HostInput, HandsCare needs { Injector } {
+    let hands: std.sync.Shared<std.sync.Mutex<Hands>> = std.sync.Shared.new_mutex<Hands>(new_hands())
+    defer let_go(hands)
+    fn apply(event: bloodmoon.wire.InputEvent) {
+        let is_button = event is .Button { .. }
+        let g: Option<Ground> = if is_button { .Some(ground(hands)) } else { .None }
+        let swapped = is_button && Injector.is_swapped()
+        let caps = event is .CapsLock(_) && Injector.caps_is_on()
+        give(hands, std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h =>
+            if is_button { h.swapped = swapped }
+            h.apply(event, g, caps)
+        }))
+    }
+    fn motion(m: bloodmoon.wire.Motion) {
+        let g = ground(hands)
+        give(hands, std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h => h.motion(m, g) }))
+    }
+    fn release_all() { let_go(hands) }
+    fn settle() { give(hands, []) }
+    fn counts() -> HandsCounts { std.sync.Shared.with_mutex<Hands, HandsCounts>(hands, { mut h => h.counts }) }
+}
+
+priv fn let_go(hands: std.sync.Shared<std.sync.Mutex<Hands>>) needs { Injector } {
+    give(hands, std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h => h.release() }))
+}
+
+/// Where the picture lies now. The screen is looked for again when the desktop has changed.
+priv fn ground(hands: std.sync.Shared<std.sync.Mutex<Hands>>) -> Ground needs { Injector } {
+    let desk = Injector.desk()
+    let known = std.sync.Shared.with_mutex<Hands, Option<Ground>>(hands, { mut h => h.ground })
+    if known is .Some(g) { if g.desk == desk { return g } }
+    let g = Ground { screen: Injector.screen(), desk }
+    std.sync.Shared.with_mutex<Hands, ()>(hands, { mut h => h.ground = .Some(g) })
+    g
+}
+
+/// Tells Windows: first what it still owes us, then `strokes`.
+priv fn give(hands: std.sync.Shared<std.sync.Mutex<Hands>>, strokes: Vec<Stroke>) needs { Injector } {
+    let all = std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h => std.mem.take(mut h.owed) })
+    for s in strokes { all.push(s) }
+    if all.is_empty() { return }
+    let taken = std.num.min(Injector.send(all), all.len())
+    if taken < all.len() { std.sync.Shared.with_mutex<Hands, ()>(hands, { mut h => h.owe(all[taken..]) }) }
+}
+
+/// The stand-in's side for whoever wants to know.
+pub service Noted {
+    /// The strokes since the last call, at most the first `MOST_NOTED` of them.
+    fn take() -> Vec<Stroke>;
+    /// From now on it takes at most this many strokes in one call, as Windows does while the lock screen is up.
+    fn allow(strokes: u64);
+    fn set_desk(desk: Area, screen: Area);
+    fn set_swapped(on: bool);
+    fn is_caps_on() -> bool;
+}
+
+pub const MOST_NOTED: u64 = 4096
+
+priv struct Pad { strokes: Vec<Stroke>, allowed: u64, desk: Area, screen: Area, swapped: bool, caps: bool }
+priv fn new_pad() -> Pad {
+    let screen = Area { left: 0, top: 0, width: 3840, height: 2160 }
+    Pad { strokes: [], allowed: std.u64.MAX, desk: screen, screen, swapped: false, caps: false }
+}
+
+/// The stand-in: it writes the strokes down and presses nothing. It has one 4K screen until told otherwise.
+pub layer NotedInjector: Injector, Noted {
+    let pad: std.sync.Shared<std.sync.Mutex<Pad>> = std.sync.Shared.new_mutex<Pad>(new_pad())
+    fn send(strokes: [Stroke]) -> u64 { std.sync.Shared.with_mutex<Pad, u64>(pad, { mut p => note(mut p, strokes) }) }
+    fn desk() -> Area { std.sync.Shared.with_mutex<Pad, Area>(pad, { mut p => p.desk }) }
+    fn screen() -> Area { std.sync.Shared.with_mutex<Pad, Area>(pad, { mut p => p.screen }) }
+    fn is_swapped() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.swapped }) }
+    fn caps_is_on() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.caps }) }
+    fn take() -> Vec<Stroke> { std.sync.Shared.with_mutex<Pad, Vec<Stroke>>(pad, { mut p => std.mem.take(mut p.strokes) }) }
+    fn allow(strokes: u64) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.allowed = strokes }) }
+    fn set_desk(desk: Area, screen: Area) {
+        std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p =>
+            p.desk = desk
+            p.screen = screen
+        })
+    }
+    fn set_swapped(on: bool) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.swapped = on }) }
+    fn is_caps_on() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.caps }) }
+}
+
+priv fn note(mut p: Pad, strokes: [Stroke]) -> u64 {
+    let taken = std.num.min(strokes.len(), p.allowed)
+    for i in 0..taken {
+        if strokes[i] == caps_stroke(true) { p.caps = !p.caps }
+        if p.strokes.len() < MOST_NOTED { p.strokes.push(strokes[i]) }
+    }
+    taken
+}

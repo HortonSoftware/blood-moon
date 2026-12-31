@@ -80,6 +80,9 @@ for every later packet. Before the first release, change version 1 freely. After
 - `Button` carries its own place. A `Motion` in a packet older than that button's packet is ignored.
 - `Spot` runs from 0 to 65535 across the picture. Pixel = value * width / 65536.
 - With `view_only`, or after `Control.ViewOnly(true)`, the host drops input itself. It doesn't rely on the viewer.
+- On Windows the only call that presses anything is `Injector.send` in `win/input`. `RealInjector` makes it, and `NotedInjector` stands in for
+  it. A program provides the real one only after an explicit switch (`share --inject`), and a test never does.
+- The host's program calls `HandsCare.settle` in every round. Windows takes no release while the lock screen is up, so it is kept until then.
 - A lost connection, a takeover or an end: the host calls `HostInput.release_all`. Scroll totals begin at 0 again after it.
 
 ## 3. Interfaces (`pkg/seams/seams.blood`)
