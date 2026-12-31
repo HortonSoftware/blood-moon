@@ -227,7 +227,12 @@ pub fn Viewer.set_view_only(mut v: Viewer, on: bool) {
     if v.settings.view_only == on { return }
     v.settings.view_only = on
     if v.stage != .Connected { return }
-    if on { v.motion = newest_new() }
+    if on {
+        v.motion = newest_new()
+        // The two streams don't wait for each other: a press that is sent again may come after looking is over, and its
+        // release was never taken.
+        out_push(mut v.input, .ReleaseAll)
+    }
     out_push(mut v.control, .ViewOnly(on))
 }
 

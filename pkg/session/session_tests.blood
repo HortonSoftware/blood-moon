@@ -402,6 +402,21 @@ test "view only stays so after a reconnect" {
     assert !w.host.guest.view_only
 }
 
+test "a key whose press comes late isn't left down by a moment of only looking" {
+    let w = pair(GOOD, 21)
+    w.seats[0].up.set_shape(DEAD)
+    assert press(mut w, 0, 4, true)
+    turn(mut w)
+    w.seats[0].up.set_shape(GOOD)
+    // The release isn't taken, and the lost press is sent again after the host has stopped only looking.
+    w.seats[0].viewer.set_view_only(true)
+    assert !press(mut w, 0, 4, false)
+    w.seats[0].viewer.set_view_only(false)
+    run(mut w, 500_000)
+    assert !w.host.guest.view_only
+    assert w.held.is_empty()
+}
+
 test "the pointer ends where it was put, and no scrolling is lost" (seed: u64) {
     let w = pair(remote.sim.LinkShape { jitter_us: 9000, loss_permille: 100, twice_permille: 50 }, seed)
     for i in 1..=300u64 {
