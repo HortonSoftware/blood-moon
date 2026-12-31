@@ -105,6 +105,8 @@ priv struct Leaving {
     until_us: u64,
 }
 
+/// How many ports of one address may wait for `Door`.
+priv const KNOCKS_EACH: u64 = 4
 /// How long the end of a session is repeated.
 priv const LEAVE_US: u64 = 3_000_000
 /// A `Ping` follows this long after the last picture part, so that the viewer notices when that part was lost. One that
@@ -236,7 +238,11 @@ priv fn knock(mut h: Host, move k: Knock) {
         }
         let _ = h.knocks.try_remove(i)
     }
-    if h.knocks.len() >= 16 { h.knocks.drop_front(1) }
+    // One device with many ports pushes out only itself.
+    let same = h.knocks.filter({ old => old.from.ip() == k.from.ip() }).len()
+    if same >= KNOCKS_EACH {
+        if h.knocks.find_index({ old => old.from.ip() == k.from.ip() }) is .Some(i) { let _ = h.knocks.try_remove(i) }
+    } else if h.knocks.len() >= 16 { h.knocks.drop_front(1) }
     h.events.push_back(.Ask { caller: k.from })
     h.knocks.push(move k)
 }

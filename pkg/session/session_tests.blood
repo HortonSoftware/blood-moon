@@ -310,6 +310,21 @@ test "whoever isn't allowed in hears nothing" {
     assert v.host.numbers().strange_packets == 1
 }
 
+test "a stranger with many ports doesn't keep the person's own device out" {
+    let host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 5)
+    let viewer = Viewer.new(ViewerSettings { codecs: codecs(), largest: big() }, 6, 0)
+    let hello: Vec<u8> = []
+    assert viewer.next_packet(0, mut hello)
+    host.receive(address(0), hello, 1000)
+    for port in 1..=200u16 {
+        let other = Viewer.new(ViewerSettings { codecs: codecs(), largest: big() }, 1000 + port.to_u64(), 0)
+        assert other.next_packet(0, mut hello)
+        host.receive(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([100, 64, 0, 9]), port), hello, 1000)
+    }
+    host.answer(address(0), .Allowed { device: "mac" }, 2000)
+    assert host.viewer() == .Some("mac")
+}
+
 test "late copies of an old hello change nothing" {
     let w = world(2)
     let _ = sit(mut w, "mac", GOOD, 2)
