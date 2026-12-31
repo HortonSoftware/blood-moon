@@ -1,0 +1,139 @@
+/// Pointer images, on both sides. The host sends a new one once, and the viewer asks for what it misses.
+namespace remote.session
+
+/// How many images the host keeps for sending again.
+priv const KEPT_SHAPES: u64 = 16
+/// How long an image or a part of it may be missing before it is asked for.
+priv const SHAPE_WAIT_US: u64 = 10_000
+
+priv struct ShapeOut { image: remote.wire.PointerImage, sent_us: Vec<u64>, waits: Vec<bool> }
+
+/// Adds an image. False when it can't be sent.
+priv fn sout_add(mut all: Vec<ShapeOut>, move image: remote.wire.PointerImage) -> bool {
+    if (try image.part(0)) is .Err(_) { return false }
+    if all.any({ s => s.image.shape == image.shape }) { return true }
+    let parts = remote.wire.shape_parts(image.data.len())
+    if all.len() >= KEPT_SHAPES { all.drop_front(1) }
+    all.push(ShapeOut { image: move image, sent_us: Vec.filled(parts, 0), waits: Vec.filled(parts, true) })
+    true
+}
+
+priv fn sout_resend(mut all: Vec<ShapeOut>, shape: u32, ranges: Vec<remote.wire.Parts>, rtt_us: u64, now_us: u64) {
+    let .Some(at) = all.find_index({ s => s.image.shape == shape }) else { return }
+    for r in ranges {
+        let end = std.num.min(r.first.to_u64() + r.count.to_u64(), all[at].waits.len())
+        for i in r.first.to_u64()..end {
+            if since(now_us, all[at].sent_us[i]) >= rtt_us * 3 / 4 { all[at].waits[i] = true }
+        }
+    }
+}
+
+/// The next part to send, as the image's place in `all` and the part's number.
+priv fn sout_next(all: Vec<ShapeOut>) -> Option<(u64, u64)> {
+    for s in 0..all.len() {
+        for i in 0..all[s].waits.len() { if all[s].waits[i] { return .Some((s, i)) } }
+    }
+    .None
+}
+
+priv struct ShapeOpen {
+    image: remote.wire.PointerImage,
+    known: bool,
+    have: Vec<bool>,
+    left: u64,
+    ask_us: u64,
+    asks: u64 = 0,
+}
+
+priv struct ShapesIn {
+    open: Vec<ShapeOpen>,
+    /// Images that the sink has.
+    known: Vec<u32>,
+    place: Option<remote.wire.PointerPlace>,
+    /// The packet that `place` came in.
+    number: u64 = 0,
+    /// The image drawn last. It stands in for one that isn't here yet.
+    drawn: u32 = 0,
+}
+
+priv fn sin_new() -> ShapesIn { ShapesIn { open: [], known: [], place: .None } }
+
+priv fn sin_open(mut s: ShapesIn, shape: u32, ask_us: u64) {
+    if s.open.len() >= 4 { s.open.drop_front(1) }
+    let blank = remote.wire.PointerImage { shape, blend: .Alpha, width: 0, height: 0, hot_x: 0, hot_y: 0, data: [] }
+    s.open.push(ShapeOpen { image: move blank, known: false, have: [], left: 0, ask_us })
+}
+
+/// The place to draw the pointer at, with an image that the sink has.
+priv fn sin_draw(mut s: ShapesIn) -> Option<remote.wire.PointerPlace> {
+    let .Some(place) = s.place else { return .None }
+    if place.shape == 0 || s.known.contains(place.shape) { s.drawn = place.shape }
+    .Some(remote.wire.PointerPlace { shape: s.drawn, x: place.x, y: place.y })
+}
+
+/// The pointer moved. Gives the place to draw it at, or `.None` for a place that is old or nothing new.
+priv fn sin_place(mut s: ShapesIn, place: remote.wire.PointerPlace, number: u64, now_us: u64) -> Option<remote.wire.PointerPlace> {
+    if number <= s.number { return .None }
+    s.number = number
+    let unknown = place.shape != 0 && !s.known.contains(place.shape)
+    if unknown && !s.open.any({ o => o.image.shape == place.shape }) { sin_open(mut s, place.shape, now_us + SHAPE_WAIT_US) }
+    if s.place == .Some(place) { return .None }
+    s.place = .Some(place)
+    sin_draw(mut s)
+}
+
+/// Takes one part. Gives the image when it is whole.
+priv fn sin_part(mut s: ShapesIn, v: remote.wire.ShapePart, now_us: u64) -> Option<remote.wire.PointerImage> {
+    if s.known.contains(v.shape) { return .None }
+    if !s.open.any({ o => o.image.shape == v.shape }) { sin_open(mut s, v.shape, now_us) }
+    let .Some(i) = s.open.find_index({ o => o.image.shape == v.shape }) else { return .None }
+    if !s.open[i].known {
+        let len = remote.wire.shape_len(v.width, v.height)
+        let parts = remote.wire.shape_parts(len)
+        s.open[i].known = true
+        s.open[i].left = parts
+        s.open[i].have = Vec.filled(parts, false)
+        s.open[i].image = remote.wire.PointerImage {
+            shape: v.shape,
+            blend: v.blend,
+            width: v.width,
+            height: v.height,
+            hot_x: v.hot_x,
+            hot_y: v.hot_y,
+            data: Vec.zeroed_u8(len),
+        }
+    }
+    let same = {
+        let m = s.open[i].image
+        m.blend == v.blend && m.width == v.width && m.height == v.height && m.hot_x == v.hot_x && m.hot_y == v.hot_y
+    }
+    let index = v.index.to_u64()
+    if !same || s.open[i].have[index] { return .None }
+    s.open[i].have[index] = true
+    s.open[i].left -= 1
+    s.open[i].ask_us = now_us + 15_000 + SHAPE_WAIT_US
+    s.open[i].image.data.copy_from_slice(index * remote.wire.SHAPE_PART_LEN, v.data, 0, v.data.len())
+    if s.open[i].left != 0 { return .None }
+    let .Some(o) = s.open.try_remove(i) else { return .None }
+    let ShapeOpen { image, .. } = move o
+    if s.known.len() >= 256 { s.known.drop_front(1) }
+    s.known.push(image.shape)
+    .Some(move image)
+}
+
+priv fn sin_ask(mut s: ShapesIn, t: Timing, now_us: u64) -> Option<remote.wire.Resend> {
+    // The host may no longer have it. The next `Pointer` starts again.
+    s.open.retain { o => o.asks < 8 || now_us < o.ask_us }
+    let .Some(i) = s.open.find_index({ o => now_us >= o.ask_us }) else { return .None }
+    s.open[i].asks += 1
+    s.open[i].ask_us = now_us + std.num.clamp(time_rtt(t) + 2 * t.var_us + 8000, 20_000, 300_000)
+    let ranges: Vec<remote.wire.Parts> = [remote.wire.Parts { first: 0, count: 65_535 }]
+    if s.open[i].known { ranges = gaps(s.open[i].have, s.open[i].have.len()) }
+    .Some(remote.wire.Resend { item: .Shape(s.open[i].image.shape), ranges })
+}
+
+priv fn sin_wake(s: ShapesIn) -> u64 {
+    let at = std.u64.MAX
+    for o in s.open { at = std.num.min(at, o.ask_us) }
+    at
+}

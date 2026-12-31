@@ -1,0 +1,310 @@
+/// A host, some viewers and the networks between them, on one simulated clock. Nothing is called on a fixed beat: the clock
+/// jumps to the next arrival, the next frame or the next `wake_at`, so a timer that is missing shows as a hang.
+namespace remote.session
+
+/// The host's clock is this far ahead, so code that mixes up the two clocks fails.
+priv const AHEAD_US: u64 = 7_000_000_000
+
+/// A screen that changes 60 times a second, or rests. Its frames follow the pattern of `remote.sim`.
+@derive(Copy)
+priv struct Screen {
+    on: bool = false,
+    config: u16 = 0,
+    frame: u32 = 0,
+    base: u32 = 0,
+    due_us: u64 = 0,
+    rests: bool = false,
+    complete_len: u64 = 40_000,
+    small_len: u64 = 8_000,
+    /// Complete pictures made, and orders to build on an older frame.
+    complete: u64 = 0,
+    orders: u64 = 0,
+}
+
+/// One viewer with its window and its two ways.
+priv struct Seat {
+    viewer: Viewer,
+    device: str,
+    address: std.sys.SocketAddr,
+    up: remote.sim.Link,
+    down: remote.sim.Link,
+    asleep: bool = false,
+    /// What its clock lost while the computer slept.
+    behind_us: u64 = 0,
+    decoded: Vec<u32>,
+    streams: Vec<u16>,
+    /// From the screen to the window, for each frame.
+    delays: Vec<u64>,
+    /// When the last frame came, and the longest time without one.
+    last_us: u64 = 0,
+    freeze_us: u64 = 0,
+    wrong: u64 = 0,
+    log: Vec<ViewerEvent>,
+}
+
+priv struct World {
+    now: u64,
+    host: Host,
+    screen: Screen,
+    seats: Vec<Seat>,
+    host_asleep: bool,
+    /// Devices that `Door` lets in.
+    allowed: Vec<str>,
+    asked: u64,
+    /// What the host's hands did.
+    held: remote.keys.Held,
+    applied: Vec<remote.wire.InputEvent>,
+    motions: Vec<remote.wire.Motion>,
+    /// How far the wheel turned, and the last total.
+    wheel: i64 = 0,
+    wheel_seen: i64 = 0,
+    log: Vec<HostEvent>,
+    /// Every packet the host sent: when, and how long.
+    sent: Vec<(u64, u64)>,
+    steps: u64,
+}
+
+priv fn codecs() -> remote.wire.CodecSet { remote.wire.CodecSet.new().with(.Hevc420) }
+priv fn big() -> remote.picture.Size { remote.picture.Size { width: 3840, height: 2160 } }
+priv fn stream_of(config: u16) -> remote.wire.StreamConfig {
+    remote.wire.StreamConfig {
+        config,
+        codec: .Hevc420,
+        size: big(),
+        rate: 60,
+        color: remote.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
+    }
+}
+priv fn address(n: u64) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost((1000 + n).to_u16()) }
+
+priv fn world(seed: u64) -> World {
+    World {
+        now: 1_000_000,
+        host: Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, seed + 100),
+        screen: Screen {},
+        seats: [],
+        host_asleep: false,
+        allowed: ["mac", "phone"],
+        asked: 0,
+        held: remote.keys.Held.new(),
+        applied: [],
+        motions: [],
+        log: [],
+        sent: [],
+        steps: 0,
+    }
+}
+
+/// Adds a viewer that starts to connect now. Gives its number.
+priv fn sit(mut w: World, device: str, shape: remote.sim.LinkShape, seed: u64) -> u64 {
+    let n = w.seats.len()
+    w.seats.push(Seat {
+        viewer: Viewer.new(ViewerSettings { codecs: codecs(), largest: big() }, seed * 1000 + n + 1, w.now),
+        device: device.clone(),
+        address: address(n),
+        up: remote.sim.Link.new(shape, seed * 7 + n),
+        down: remote.sim.Link.new(shape, seed * 13 + n + 1),
+        decoded: [],
+        streams: [],
+        delays: [],
+        log: [],
+        last_us: w.now,
+    })
+    n
+}
+
+priv fn set_net(mut w: World, seat: u64, shape: remote.sim.LinkShape) {
+    w.seats[seat].up.set_shape(shape)
+    w.seats[seat].down.set_shape(shape)
+}
+
+/// One viewer on `shape`, connected.
+priv fn pair(shape: remote.sim.LinkShape, seed: u64) -> World {
+    let w = world(seed)
+    let _ = sit(mut w, "mac", shape, seed)
+    for _ in 0..5u64 {
+        run(mut w, 1_000_000)
+        if w.seats[0].viewer.stage() == .Connected && !w.seats[0].decoded.is_empty() { break }
+    }
+    assert w.seats[0].viewer.stage() == .Connected
+    w.seats[0].freeze_us = 0
+    w
+}
+
+priv fn local(s: Seat, now: u64) -> u64 { now - s.behind_us }
+
+priv fn give_frame(mut w: World) {
+    w.screen.frame += 1
+    let base = w.screen.base
+    let n = w.screen.frame
+    if base == 0 { w.screen.complete += 1 }
+    w.screen.base = n
+    let len = if base == 0 { w.screen.complete_len } else { w.screen.small_len }
+    let at = w.now + AHEAD_US
+    w.host.frame(remote.wire.Frame {
+        config: w.screen.config,
+        frame: n,
+        base,
+        shown_us: at,
+        encoded_us: at,
+        data: remote.sim.pattern(n, len),
+    }, at)
+}
+
+priv fn host_event(mut w: World, e: HostEvent) {
+    match e {
+        .Ask { caller } => {
+            w.asked += 1
+            let answer: remote.seams.Admission = .Refused(.Unknown)
+            for s in w.seats { if s.address == caller && w.allowed.contains(s.device) { answer = .Allowed { device: s.device.clone() } } }
+            w.host.answer(caller, answer, w.now + AHEAD_US)
+        }
+        .Start(wanted) => {
+            assert wanted.bits_per_second == 40_000_000
+            w.screen.on = true
+            w.screen.config += 1
+            w.screen.base = 0
+            w.screen.due_us = w.now
+            assert w.host.stream(stream_of(w.screen.config))
+            // A screen at rest still gives its first picture.
+            if w.screen.rests { give_frame(mut w) }
+        }
+        .Stop => w.screen.on = false
+        .BuildOn(n) => {
+            w.screen.orders += 1
+            w.screen.base = n
+            // What `HostSource.build_on` ought to do on a screen at rest.
+            if w.screen.on && w.screen.rests { give_frame(mut w) }
+        }
+        .Input(event) => {
+            assert w.held.note(event)
+            w.applied.push(event.clone())
+        }
+        .Motion(m) => {
+            w.wheel += m.scroll_y - w.wheel_seen
+            w.wheel_seen = m.scroll_y
+            w.motions.push(m)
+        }
+        .ReleaseAll => {
+            w.wheel_seen = 0
+            let _ = w.held.release()
+        }
+        _ => ()
+    }
+    w.log.push(e.clone())
+}
+
+priv fn viewer_event(mut s: Seat, e: ViewerEvent, now: u64) {
+    match e {
+        .Stream(c) => s.streams.push(c.config)
+        .Frame(f) => {
+            let known = f.base == 0 || s.decoded.contains(f.base)
+            let rising = s.decoded.is_empty() || s.decoded[s.decoded.len() - 1] < f.frame
+            let open = !s.streams.is_empty() && s.streams[s.streams.len() - 1] == f.config
+            if !known || !rising || !open || f.data != remote.sim.pattern(f.frame, f.data.len()) { s.wrong += 1 }
+            s.decoded.push(f.frame)
+            s.delays.push(now + AHEAD_US - f.shown_us)
+            s.freeze_us = std.num.max(s.freeze_us, now - s.last_us)
+            s.last_us = now
+        }
+        _ => s.log.push(e.clone())
+    }
+}
+
+/// Lets everyone do what is due now.
+priv fn turn(mut w: World) {
+    let packet: Vec<u8> = []
+    if !w.host_asleep {
+        for i in 0..w.seats.len() {
+            while w.seats[i].up.receive(w.now) is .Some(p) { w.host.receive(w.seats[i].address, p, w.now + AHEAD_US) }
+        }
+        if w.screen.on && !w.screen.rests && w.now >= w.screen.due_us {
+            w.screen.due_us = std.num.max(w.screen.due_us + remote.sim.FRAME_US, w.now)
+            give_frame(mut w)
+        }
+        loop {
+            let busy = false
+            while w.host.next_packet(w.now + AHEAD_US, mut packet) is .Some(to) {
+                busy = true
+                w.sent.push((w.now, packet.len()))
+                for i in 0..w.seats.len() { if w.seats[i].address == to { w.seats[i].down.send(w.now, packet) } }
+            }
+            while w.host.next_event() is .Some(e) { busy = true; host_event(mut w, e) }
+            if !busy { break }
+        }
+        assert w.host.wake_at() > w.now + AHEAD_US
+    }
+    for i in 0..w.seats.len() {
+        if w.seats[i].asleep { continue }
+        let now = local(w.seats[i], w.now)
+        while w.seats[i].down.receive(w.now) is .Some(p) { w.seats[i].viewer.receive(p, now) }
+        loop {
+            let busy = false
+            while w.seats[i].viewer.next_packet(now, mut packet) { busy = true; w.seats[i].up.send(w.now, packet) }
+            while w.seats[i].viewer.next_event() is .Some(e) { busy = true; viewer_event(mut w.seats[i], e, w.now) }
+            if !busy { break }
+        }
+        assert w.seats[i].viewer.wake_at() > now
+    }
+}
+
+/// When something happens next.
+priv fn next_time(w: World) -> u64 {
+    let at = std.u64.MAX
+    if !w.host_asleep {
+        let wake = w.host.wake_at()
+        if wake != std.u64.MAX { at = wake - AHEAD_US }
+        if w.screen.on && !w.screen.rests { at = std.num.min(at, w.screen.due_us) }
+        for s in w.seats { if s.up.next_arrival() is .Some(a) { at = std.num.min(at, a) } }
+    }
+    for s in w.seats {
+        if s.asleep { continue }
+        let wake = s.viewer.wake_at()
+        if wake != std.u64.MAX { at = std.num.min(at, wake + s.behind_us) }
+        if s.down.next_arrival() is .Some(a) { at = std.num.min(at, a) }
+    }
+    at
+}
+
+/// Lets `us` go by.
+priv fn run(mut w: World, us: u64) {
+    let end = w.now + us
+    let steps: u64 = 0
+    loop {
+        turn(mut w)
+        let next = next_time(w)
+        if next > end { break }
+        w.now = std.num.max(next, w.now)
+        steps += 1
+        // Every packet is two moments, one when it leaves and one when it comes. Many more is a timer that runs wild.
+        assert steps < 1000 + us / 40
+    }
+    w.now = end
+    turn(mut w)
+    w.steps += steps
+}
+
+priv fn press(mut w: World, seat: u64, usage: u8, down: bool) -> bool {
+    let now = local(w.seats[seat], w.now)
+    w.seats[seat].viewer.input(.Key { usage, down }, now)
+}
+
+/// Numbers in `log` that match.
+priv fn count_viewer(s: Seat, e: ViewerEvent) -> u64 {
+    let n: u64 = 0
+    for x in s.log { if x == e { n += 1 } }
+    n
+}
+priv fn count_host(w: World, e: HostEvent) -> u64 {
+    let n: u64 = 0
+    for x in w.log { if x == e { n += 1 } }
+    n
+}
+
+/// The value that `percent` of `all` don't exceed.
+priv fn share(all: Vec<u64>, percent: u64) -> u64 {
+    if all.is_empty() { return 0 }
+    let sorted = all.clone()
+    sorted.sort()
+    sorted[(sorted.len() - 1) * percent / 100]
+}

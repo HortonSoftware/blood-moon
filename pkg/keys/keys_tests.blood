@@ -1,0 +1,234 @@
+/// The tables agree with each other and with a few keys known by heart, and Command does what a Mac user expects.
+namespace remote.keys
+
+priv fn down(usage: u8) -> MacAct { .Send(.Key { usage, down: true }) }
+priv fn up(usage: u8) -> MacAct { .Send(.Key { usage, down: false }) }
+
+/// Plays (code, down) pairs and gives everything that came of them.
+priv fn play(mut m: MacKeyboard, keys: Vec<(u16, bool)>) -> Vec<MacAct> {
+    let out: Vec<MacAct> = []
+    for k in keys { m.key(k.0, k.1, mut out) }
+    out
+}
+
+/// What the host holds after `acts`.
+priv fn held_after(acts: Vec<MacAct>) -> Held {
+    let held = Held.new()
+    for a in acts { if a is .Send(e) { let _ = held.note(e) } }
+    held
+}
+
+const CMD: u16 = 0x37
+const SHIFT: u16 = 0x38
+const CTRL: u16 = 0x3B
+const C: u16 = 0x08
+const V: u16 = 0x09
+const Z: u16 = 0x06
+const E: u16 = 0x0E
+
+test "every Mac key has its own usage, and Windows knows it" {
+    let seen: Vec<u8> = []
+    for code in 0..200u64 {
+        let .Some(usage) = from_mac(code.to_u16(), false) else { continue }
+        assert remote.wire.is_key_usage(usage)
+        // The ` key and the section key are one place on two kinds of keyboard.
+        assert !seen.contains(usage) || usage == 0x35
+        seen.push(usage)
+        if usage != NUM_LOCK { assert to_windows(usage) is .Some(_) }
+    }
+    assert seen.len() == 116
+    assert from_mac(0x32, false) == .Some(0x35)
+    assert from_mac(0x32, true) == .Some(0x64)
+    assert from_mac(0x0A, true) == .Some(0x35)
+    assert from_mac(0x3F, false) is .None
+    assert from_mac(65535, false) is .None
+}
+
+test "known keys reach Windows as the right scan codes" {
+    let known: Vec<(u16, u8, bool)> = [
+        (0x00, 0x1E, false), (0x0C, 0x10, false), (0x06, 0x2C, false), (0x12, 0x02, false), (0x1D, 0x0B, false),
+        (0x24, 0x1C, false), (0x4C, 0x1C, true), (0x35, 0x01, false), (0x33, 0x0E, false), (0x75, 0x53, true),
+        (0x7E, 0x48, true), (0x7D, 0x50, true), (0x7B, 0x4B, true), (0x7C, 0x4D, true), (0x73, 0x47, true),
+        (0x7A, 0x3B, false), (0x6F, 0x58, false), (0x4B, 0x35, true), (0x2C, 0x35, false), (0x45, 0x4E, false),
+        (0x3B, 0x1D, false), (0x3E, 0x1D, true), (0x3A, 0x38, false), (0x3D, 0x38, true), (0x38, 0x2A, false),
+        (0x3C, 0x36, false), (0x37, 0x5B, true), (0x36, 0x5C, true), (0x6E, 0x5D, true), (0x32, 0x29, false),
+    ]
+    for k in known {
+        let .Some(usage) = from_mac(k.0, false) else { fail std.NotFound {} }
+        assert to_windows(usage) == .Some(.Scan { code: k.1, extended: k.2 })
+    }
+}
+
+test "no two keys share a scan code, except the two backslashes" {
+    let seen: Vec<WindowsKey> = []
+    for usage in 0..256u64 {
+        if usage == 0x32 { continue }
+        let .Some(key) = to_windows(usage.to_u8()) else { continue }
+        assert !seen.contains(key)
+        seen.push(key)
+    }
+    assert to_windows(0x32) == to_windows(0x31)
+}
+
+test "the number pad never depends on the host's Num Lock" {
+    // Mac codes of pad 0 to 9.
+    let codes: Vec<u16> = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
+    for d in 0..10u64 {
+        let m = MacKeyboard.new(false)
+        let digit = remote.wire.PadKey.Digit(d.to_u8())
+        assert play(mut m, [(codes[d], true), (codes[d], false)])
+            == [MacAct.Send(.Pad { key: digit, down: true }), .Send(.Pad { key: digit, down: false })]
+        // VK_NUMPAD0 to VK_NUMPAD9: a meaning, not a place.
+        assert pad_to_windows(digit) == 0x60 + d.to_u8()
+    }
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(0x41, true)]) == [MacAct.Send(.Pad { key: .Decimal, down: true })]
+    assert pad_to_windows(.Decimal) == 0x6E
+    // No key of the pad goes by a scan code that Num Lock would change.
+    for usage in 0x59..=0x63u64 { assert to_windows(usage.to_u8()) is .Some(.Meaning(_)) }
+    assert to_windows(0x59) == .Some(.Meaning(0x23))
+    assert to_windows(0x60) == .Some(.Meaning(0x26))
+    // Num Lock and the Mac's Clear are never sent.
+    assert to_windows(NUM_LOCK) is .None
+    assert play(mut m, [(0x47, true), (0x47, false)]).is_empty()
+}
+
+test "only the pad's digits and point have a meaning of their own" {
+    assert pad_key(0x60) == .Some(.Digit(8))
+    assert pad_key(0x62) == .Some(.Digit(0))
+    assert pad_key(0x58) is .None
+    assert pad_key(0x64) is .None
+}
+
+test "the seven Command shortcuts arrive as Ctrl" {
+    for code in [0x08u16, 0x09, 0x07, 0x00, 0x06, 0x03, 0x01] {
+        let .Some(usage) = from_mac(code, false) else { fail std.NotFound {} }
+        let m = MacKeyboard.new(false)
+        assert play(mut m, [(CMD, true), (code, true), (code, false), (CMD, false)])
+            == [down(0xE0), down(usage), up(usage), up(0xE0)]
+    }
+}
+
+test "copy and paste in one hold of Command" {
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(CMD, true), (C, true), (C, false), (V, true), (V, false), (CMD, false)])
+        == [down(0xE0), down(0x06), up(0x06), down(0x19), up(0x19), up(0xE0)]
+}
+
+test "a key whose release macOS keeps to itself doesn't stick" {
+    let m = MacKeyboard.new(false)
+    let acts = play(mut m, [(CMD, true), (C, true), (V, true), (CMD, false)])
+    assert acts == [down(0xE0), down(0x06), up(0x06), down(0x19), up(0x19), up(0xE0)]
+    // And a late one does nothing.
+    assert play(mut m, [(C, false), (V, false)]).is_empty()
+}
+
+test "Shift stays Shift with Command" {
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(CMD, true), (SHIFT, true), (Z, true), (Z, false), (SHIFT, false), (CMD, false)])
+        == [down(0xE1), down(0xE0), down(0x1D), up(0x1D), up(0xE1), up(0xE0)]
+}
+
+test "Command with another key, or alone, is the Windows key" {
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(CMD, true), (E, true), (E, false), (CMD, false)])
+        == [down(0xE3), down(0x08), up(0x08), up(0xE3)]
+    assert play(mut m, [(CMD, true), (CMD, false)]) == [down(0xE3), up(0xE3)]
+    assert play(mut m, [(0x36, true), (0x36, false)]) == [down(0xE3), up(0xE3)]
+    // With a click, or with Shift, it wasn't alone.
+    assert play(mut m, [(CMD, true)]).is_empty()
+    m.pointer_used()
+    assert play(mut m, [(CMD, false)]).is_empty()
+    assert play(mut m, [(SHIFT, true), (CMD, true), (CMD, false), (SHIFT, false)]) == [down(0xE1), up(0xE1)]
+    // From one meaning to the other without letting go.
+    assert play(mut m, [(CMD, true), (E, true), (E, false), (C, true), (C, false), (CMD, false)])
+        == [down(0xE3), down(0x08), up(0x08), up(0xE3), down(0xE0), down(0x06), up(0x06), up(0xE0)]
+}
+
+test "Command-Tab, Command-L and Command-Q send nothing" {
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(CMD, true), (0x30, true), (0x30, false), (CMD, false)]).is_empty()
+    assert play(mut m, [(CMD, true), (0x25, true), (0x25, false), (CMD, false)]).is_empty()
+    assert play(mut m, [(CMD, true), (0x0C, true), (0x0C, false), (CMD, false)]) == [MacAct.Leave]
+    // Without Command they are ordinary keys.
+    assert play(mut m, [(0x25, true), (0x25, false)]) == [down(0x0F), up(0x0F)]
+}
+
+test "a Ctrl key that is really down isn't let go with Command" {
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(CTRL, true), (CMD, true), (C, true), (C, false), (CMD, false), (CTRL, false)])
+        == [down(0xE0), down(0x06), up(0x06), up(0xE0)]
+}
+
+test "a held key repeats, and Caps Lock isn't a key" {
+    let m = MacKeyboard.new(false)
+    assert play(mut m, [(0, true), (0, true), (0, false), (0x39, true), (0x39, false)]) == [down(4), down(4), up(4)]
+}
+
+test "after a broken connection the held modifiers come back with the next key" {
+    let m = MacKeyboard.new(false)
+    let _ = play(mut m, [(SHIFT, true), (0, true)])
+    m.host_released()
+    // The A that was down is forgotten, and Shift is put down again.
+    assert play(mut m, [(0, false), (1, true), (1, false), (SHIFT, false)]) == [down(0xE1), down(0x16), up(0x16), up(0xE1)]
+    // The same for a Command shortcut.
+    let _ = play(mut m, [(CMD, true), (C, true)])
+    m.host_released()
+    assert play(mut m, [(V, true), (V, false), (CMD, false)]) == [down(0xE0), down(0x19), up(0x19), up(0xE0)]
+}
+
+test "losing focus lets go of everything" {
+    let m = MacKeyboard.new(false)
+    let _ = play(mut m, [(SHIFT, true), (CMD, true), (E, true)])
+    let out: Vec<MacAct> = []
+    m.lost_focus(mut out)
+    assert out == [MacAct.Send(.ReleaseAll)]
+    assert play(mut m, [(E, false), (CMD, false), (SHIFT, false)]).is_empty()
+}
+
+test "left and right modifiers are told apart by the flags" {
+    assert mac_modifier_down(0x38, 0x20002) == .Some(true)
+    assert mac_modifier_down(0x3C, 0x20002) == .Some(false)
+    assert mac_modifier_down(0x3C, 0x20004) == .Some(true)
+    assert mac_modifier_down(0x36, 0x100010) == .Some(true)
+    assert mac_modifier_down(0x3E, 0x42000) == .Some(true)
+    assert mac_modifier_down(0x00, 0xFFFF) is .None
+}
+
+test "random typing leaves nothing held when all fingers are up" (seed: u64) {
+    let state = seed + 1
+    let codes: Vec<u16> = [CMD, 0x36, SHIFT, CTRL, 0x3A, C, V, Z, E, 0x30, 0x25, 0x53, 0x4C]
+    for _ in 0..300u64 {
+        let m = MacKeyboard.new(false)
+        let keys: Vec<(u16, bool)> = []
+        for _ in 0..30u64 {
+            let code = codes[draw(mut state, codes.len())]
+            // Sometimes macOS forgets to say that a key came up, but only while Command is down.
+            keys.push((code, draw(mut state, 2) == 0))
+        }
+        for code in codes { keys.push((code, false)) }
+        let acts = play(mut m, keys)
+        assert held_after(acts).is_empty()
+    }
+}
+
+@overflow(wrap)
+priv fn draw(mut state: u64, below: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 33) % below
+}
+
+test "what is held is known, and all of it can be let go" {
+    let held = Held.new()
+    let at = remote.wire.Spot { x: 5, y: 6 }
+    assert held.note(.Key { usage: 4, down: true })
+    assert held.note(.Key { usage: 4, down: true })
+    assert held.note(.Pad { key: .Digit(4), down: true })
+    assert held.note(.Button { button: .Left, down: true, at })
+    assert held.note(.Text("x"))
+    assert !held.note(.Key { usage: 5, down: false })
+    assert held.note(.Pad { key: .Digit(4), down: false })
+    assert held.release() == [remote.wire.InputEvent.Button { button: .Left, down: false, at }, .Key { usage: 4, down: false }]
+    assert held.is_empty()
+    assert !held.note(.Key { usage: 4, down: false })
+}

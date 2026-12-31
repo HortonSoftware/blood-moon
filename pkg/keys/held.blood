@@ -1,0 +1,55 @@
+/// What is held down on the host.
+namespace remote.keys
+
+/// Everything pressed and not let go. The host's input code keeps one, so that nothing can stay stuck.
+pub struct Held { priv down: Vec<remote.wire.InputEvent> }
+
+pub fn Held.new() -> Held { Held { down: [] } }
+
+pub fn Held.is_empty(h: Held) -> bool { h.down.is_empty() }
+
+/// The same key or button, whichever way it goes.
+priv fn same_key(a: remote.wire.InputEvent, b: remote.wire.InputEvent) -> bool {
+    match (a, b) {
+        (.Key { usage: x, .. }, .Key { usage: y, .. }) => x == y
+        (.Pad { key: x, .. }, .Pad { key: y, .. }) => x == y
+        (.Button { button: x, .. }, .Button { button: y, .. }) => x == y
+        _ => false
+    }
+}
+
+/// Notes `event`. False when there is nothing to do for it: it lets go of something that isn't held.
+/// For `ReleaseAll`, call `release` instead.
+pub fn Held.note(mut h: Held, event: remote.wire.InputEvent) -> bool {
+    let down = match event {
+        .Key { down, .. } => down
+        .Pad { down, .. } => down
+        .Button { down, .. } => down
+        .Text(_) | .CapsLock(_) | .ReleaseAll => return true
+    }
+    let at = h.down.find_index({ e => same_key(e, event) })
+    match at {
+        .Some(i) => {
+            if !down { let _ = h.down.try_remove(i) }
+            true
+        }
+        .None => {
+            if down { h.down.push(event.clone()) }
+            down
+        }
+    }
+}
+
+/// The events that let go of everything, the last pressed first. Nothing is held afterwards.
+pub fn Held.release(mut h: Held) -> Vec<remote.wire.InputEvent> {
+    let ups: Vec<remote.wire.InputEvent> = []
+    while h.down.try_pop() is .Some(e) {
+        match e {
+            .Key { usage, .. } => ups.push(.Key { usage, down: false })
+            .Pad { key, .. } => ups.push(.Pad { key, down: false })
+            .Button { button, at, .. } => ups.push(.Button { button, down: false, at })
+            .Text(_) | .CapsLock(_) | .ReleaseAll => ()
+        }
+    }
+    ups
+}

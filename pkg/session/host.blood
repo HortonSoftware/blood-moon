@@ -1,0 +1,593 @@
+/// The host's end: it lets one viewer in at a time.
+namespace remote.session
+
+@derive(Copy)
+pub struct HostSettings {
+    /// What this host can make.
+    pub codecs: remote.wire.CodecSet,
+    /// The encoder's bitrate. It is fixed for now.
+    pub bits_per_second: u32,
+}
+
+/// Packets may leave at this many percent of the encoder's bitrate, so that a large frame doesn't hold up the next ones and
+/// repeated parts have room.
+pub const PACE_PERCENT: u64 = 150
+
+/// What the host's app has to do.
+@derive(Eq, Show)
+pub enum HostEvent {
+    /// Somebody wants to come in. Ask `Door`, then call `Host.answer` with the same address.
+    Ask { caller: std.sys.SocketAddr },
+    /// This device is in. `resumed` when it came back to its old session.
+    Joined { device: str, resumed: bool },
+    /// Call `HostSource.start`. If that fails, tell the viewer with `Host.status`.
+    Start(remote.seams.Wanted),
+    /// Call `HostSource.stop`: nobody is watching.
+    Stop,
+    /// Call `HostSource.build_on`.
+    BuildOn(u32),
+    Input(remote.wire.InputEvent),
+    /// Call `HostInput.motion`. The scroll totals count from the last `ReleaseAll`.
+    Motion(remote.wire.Motion),
+    /// Call `HostInput.release_all`. The scroll totals begin at 0 again.
+    ReleaseAll,
+    /// Nothing comes from the viewer any more. Its session is kept until it returns or another one comes.
+    Away { device: str },
+    /// Its session is over.
+    Left { device: str, why: remote.wire.ByeWhy },
+}
+
+/// Counts since the host was made, and what was measured last.
+@derive(Eq, Show)
+pub struct HostNumbers {
+    pub rtt_us: u64,
+    /// Packets that were refused.
+    pub bad_packets: u64,
+    /// Why the last one was.
+    pub last_bad: Option<remote.wire.WireError>,
+    /// Packets that belong to no session, or come from the wrong address.
+    pub strange_packets: u64,
+    /// Frames that weren't sent, or not to the end, because they were of no use or had to wait too long.
+    pub skipped: u64,
+    /// Parts sent again.
+    pub repeated: u64,
+}
+
+/// Someone at the door.
+priv struct Knock { from: std.sys.SocketAddr, hello: remote.wire.Hello, number: u64, at_us: u64 }
+
+@derive(Copy, Eq)
+priv enum GuestState { Nobody, Here, Away }
+
+/// The one viewer.
+priv struct Guest {
+    state: GuestState = .Nobody,
+    session: u64 = 0,
+    device: str = "",
+    to: std.sys.SocketAddr,
+    nonce: u64 = 0,
+    /// `Welcome` has to be sent, and what it says.
+    welcome: bool = false,
+    resumed: bool = false,
+    version: u8 = remote.wire.VERSION,
+    /// Packets up to this one are from before the last `Hello`.
+    floor: u64 = 0,
+    number: u64 = 0,
+    heard_us: u64 = 0,
+    view_only: bool = false,
+    timing: Timing,
+    control: Outbox<remote.wire.Control>,
+    control_in: Inbox = Inbox {},
+    input_in: Inbox = Inbox {},
+    /// The newest packet with a pointer place that was used.
+    moved: u64 = 0,
+    motion: Option<remote.wire.Motion> = .None,
+    /// The newest scroll totals, and what they were when the host last let go of everything.
+    scrolled: (i64, i64),
+    scroll_base: (i64, i64),
+    pointer: Newest<remote.wire.PointerPlace>,
+    /// When a picture part went out last, and whether the `Ping` that follows it did.
+    video_us: u64 = 0,
+    followed: bool = true,
+}
+
+/// A session that ended here. The viewer may not know yet.
+priv struct Leaving {
+    session: u64,
+    device: str,
+    to: std.sys.SocketAddr,
+    number: u64,
+    why: remote.wire.ByeWhy,
+    control: Outbox<remote.wire.Control>,
+    control_in: Inbox,
+    until_us: u64,
+}
+
+/// How long the end of a session is repeated.
+priv const LEAVE_US: u64 = 3_000_000
+/// A `Ping` follows this long after the last picture part, so that the viewer notices when that part was lost. One that
+/// comes sooner is no use: its report would be too early to tell lost from late.
+priv const PROBE_US: u64 = 25_000
+
+/// See `remote.session` for how to use it.
+pub struct Host {
+    priv settings: HostSettings,
+    priv random: u64,
+    priv events: std.VecDeque<HostEvent>,
+    priv knocks: Vec<Knock>,
+    /// Nonces that were answered. A late copy of an old `Hello` must not start anything.
+    priv nonces: Vec<u64>,
+    priv refusals: Vec<(std.sys.SocketAddr, remote.wire.Refused)>,
+    priv refused: u64,
+    priv guest: Guest,
+    priv leaving: Vec<Leaving>,
+    priv picture: PictureOut,
+    priv shapes: Vec<ShapeOut>,
+    priv place: Option<remote.wire.PointerPlace>,
+    priv status: remote.wire.HostStatus,
+    priv pace: Pace,
+    priv bad: u64,
+    priv last_bad: Option<remote.wire.WireError>,
+    priv strange: u64,
+}
+
+priv fn guest_new(to: std.sys.SocketAddr) -> Guest {
+    Guest { to, timing: time_new(), control: out_new(), pointer: newest_new(), scrolled: (0, 0), scroll_base: (0, 0) }
+}
+
+/// A host without a viewer. `seed` comes from the system's random numbers.
+pub fn Host.new(settings: HostSettings, seed: u64) -> Host {
+    let rate = std.num.max(settings.bits_per_second.to_u64(), 100_000)
+    Host {
+        settings: HostSettings { codecs: settings.codecs, bits_per_second: rate.to_u32() },
+        random: seed,
+        events: std.VecDeque.new(),
+        knocks: [],
+        nonces: [],
+        refusals: [],
+        refused: 0,
+        guest: guest_new(std.sys.SocketAddr.localhost(0)),
+        leaving: [],
+        picture: pout_new(),
+        shapes: [],
+        place: .None,
+        status: .Showing,
+        pace: Pace { bits_per_second: rate * PACE_PERCENT / 100 },
+        bad: 0,
+        last_bad: .None,
+        strange: 0,
+    }
+}
+
+/// The device that is in, or `.None`. A device that is away doesn't count.
+pub fn Host.viewer(h: Host) -> Option<str> { if h.guest.state == .Here { .Some(h.guest.device.clone()) } else { .None } }
+
+pub fn Host.numbers(h: Host) -> HostNumbers {
+    HostNumbers {
+        rtt_us: h.guest.timing.rtt_us,
+        bad_packets: h.bad,
+        last_bad: h.last_bad,
+        strange_packets: h.strange,
+        skipped: h.picture.skipped,
+        repeated: h.picture.repeated,
+    }
+}
+
+/// The next thing for the app to do, or `.None`.
+pub fn Host.next_event(mut h: Host) -> Option<HostEvent> { h.events.pop_front() }
+
+priv fn let_go(mut h: Host) {
+    h.guest.scroll_base = h.guest.scrolled
+    h.guest.motion = .None
+    h.events.push_back(.ReleaseAll)
+}
+
+/// Notices silence. Every way in calls this first, so that nothing old is taken for new after a sleep.
+priv fn watch_guest(mut h: Host, now_us: u64) {
+    if h.guest.state != .Here || since(now_us, h.guest.heard_us) <= LOST_US { return }
+    h.guest.state = .Away
+    h.guest.welcome = false
+    h.guest.pointer = newest_new()
+    pout_restart(mut h.picture)
+    let_go(mut h)
+    h.events.push_back(.Stop)
+    h.events.push_back(.Away { device: h.guest.device.clone() })
+}
+
+/// Takes a packet.
+pub fn Host.receive(mut h: Host, from: std.sys.SocketAddr, packet: [u8], now_us: u64) {
+    watch_guest(mut h, now_us)
+    let p = remote.wire.parse(packet, .Viewer) catch { e => { h.bad += 1; h.last_bad = .Some(e); return } }
+    if p.number > MAX_NUMBER { h.bad += 1; return }
+    if p.message is .Hello(m) { knock(mut h, Knock { from, hello: m, number: p.number, at_us: now_us }); return }
+    if h.guest.state == .Here && p.session == h.guest.session && from == h.guest.to {
+        if p.number > h.guest.floor { from_guest(mut h, p, now_us) }
+        return
+    }
+    let at = h.leaving.find_index({ l => l.session == p.session && l.to == from })
+    let .Some(i) = at else { h.strange += 1; return }
+    match p.message {
+        .Control(b) => { let _ = in_accept(mut h.leaving[i].control_in, b.first, b.items.len()) }
+        .Confirm(m) => if m.stream == .Control { out_confirm(mut h.leaving[i].control, m.next, now_us, 100_000) }
+        _ => ()
+    }
+}
+
+priv fn knock(mut h: Host, move k: Knock) {
+    let nonce = k.hello.nonce
+    if h.guest.state == .Here && nonce == h.guest.nonce {
+        // The `Welcome` got lost.
+        if k.from == h.guest.to { h.guest.welcome = true }
+        return
+    }
+    if h.nonces.contains(nonce) { return }
+    if h.knocks.find_index({ old => old.from == k.from }) is .Some(i) {
+        // The newest counts. After a while the question is asked again.
+        let asked = h.knocks[i].at_us
+        if since(k.at_us, asked) <= LOST_US {
+            if k.number > h.knocks[i].number { h.knocks[i] = Knock { at_us: asked, ..k } }
+            return
+        }
+        let _ = h.knocks.try_remove(i)
+    }
+    if h.knocks.len() >= 16 { h.knocks.drop_front(1) }
+    h.events.push_back(.Ask { caller: k.from })
+    h.knocks.push(move k)
+}
+
+/// What `Door` said about a caller that `HostEvent.Ask` named.
+pub fn Host.answer(mut h: Host, caller: std.sys.SocketAddr, admission: remote.seams.Admission, now_us: u64) {
+    watch_guest(mut h, now_us)
+    let .Some(i) = h.knocks.find_index({ k => k.from == caller }) else { return }
+    let .Some(k) = h.knocks.try_remove(i) else { return }
+    // Silence for everyone who isn't allowed.
+    let .Allowed { device } = admission else { return }
+    if h.nonces.len() >= 256 { h.nonces.drop_front(1) }
+    h.nonces.push(k.hello.nonce)
+    let .Some(version) = remote.wire.pick_version(k.hello) else { refuse(mut h, k, .Version); return }
+    if !shares_codec(h.settings.codecs, k.hello.codecs) { refuse(mut h, k, .Codec); return }
+    let old = k.hello.resume
+    if old != 0 {
+        if h.guest.state != .Nobody && old == h.guest.session && device == h.guest.device {
+            return_guest(mut h, k, now_us)
+            return
+        }
+        // It comes back by itself, perhaps after a long sleep. That must not throw out the one who is here now.
+        if h.guest.state == .Here {
+            let gone = h.leaving.find_index({ l => l.session == old && l.device == device && l.why != .Closed })
+            match gone {
+                .Some(l) => {
+                    h.leaving[l].to = k.from
+                    h.leaving[l].until_us = now_us + LEAVE_US
+                    h.leaving[l].control.cursor = 0
+                    return
+                }
+                .None => if h.guest.device != device { refuse(mut h, k, .NotReady); return }
+            }
+        }
+    }
+    if h.guest.state != .Nobody { dismiss(mut h, .TakenOver, now_us) }
+    h.guest = guest_new(k.from)
+    h.guest.session = draw(mut h.random)
+    h.guest.device = device.clone()
+    h.guest.version = version
+    settle(mut h, k, false, now_us)
+}
+
+priv fn shares_codec(a: remote.wire.CodecSet, b: remote.wire.CodecSet) -> bool {
+    for c in [remote.wire.Codec.H264, .Hevc420, .Hevc444] { if a.contains(c) && b.contains(c) { return true } }
+    false
+}
+
+priv fn refuse(mut h: Host, k: Knock, why: remote.wire.RefusedWhy) {
+    let answer = remote.wire.Refused {
+        nonce: k.hello.nonce,
+        why,
+        oldest_version: remote.wire.OLDEST_VERSION,
+        newest_version: remote.wire.VERSION,
+    }
+    h.refusals.push((k.from, answer))
+}
+
+/// The old session goes on, perhaps from another address.
+priv fn return_guest(mut h: Host, k: Knock, now_us: u64) {
+    if h.guest.state == .Here { let_go(mut h) }
+    time_restart(mut h.guest.timing, now_us)
+    h.guest.control.cursor = 0
+    h.guest.motion = .None
+    settle(mut h, k, true, now_us)
+}
+
+/// What a new and a returning viewer have in common.
+priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
+    h.guest.state = .Here
+    h.guest.to = k.from
+    h.guest.nonce = k.hello.nonce
+    h.guest.floor = k.number
+    h.guest.moved = k.number
+    h.guest.view_only = k.hello.view_only
+    h.guest.heard_us = now_us
+    h.guest.resumed = resumed
+    h.guest.welcome = true
+    h.guest.followed = true
+    pout_restart(mut h.picture)
+    if h.place is .Some(p) { newest_set(mut h.guest.pointer, p, now_us) }
+    if !resumed {
+        let_go(mut h)
+        if h.status != .Showing { out_push(mut h.guest.control, .Status(h.status)) }
+    }
+    h.events.push_back(.Joined { device: h.guest.device.clone(), resumed })
+    h.events.push_back(.Start(remote.seams.Wanted {
+        codecs: k.hello.codecs,
+        largest: k.hello.largest,
+        bits_per_second: h.settings.bits_per_second,
+    }))
+}
+
+/// Ends the session. The viewer is told, also when it only comes back later.
+priv fn dismiss(mut h: Host, why: remote.wire.ByeWhy, now_us: u64) {
+    if h.guest.state == .Nobody { return }
+    if h.guest.state == .Here {
+        let_go(mut h)
+        h.events.push_back(.Stop)
+    }
+    h.events.push_back(.Left { device: h.guest.device.clone(), why })
+    let g = std.mem.replace(mut h.guest, guest_new(std.sys.SocketAddr.localhost(0)))
+    let Guest { session, device, to, number, control, control_in, .. } = move g
+    if h.leaving.len() >= 16 { h.leaving.drop_front(1) }
+    h.leaving.push(Leaving {
+        session,
+        device: move device,
+        to,
+        number,
+        why,
+        control: move control,
+        control_in,
+        until_us: now_us + LEAVE_US,
+    })
+    // The viewer said it itself when it closed.
+    if why != .Closed {
+        let last = h.leaving.len() - 1
+        out_push(mut h.leaving[last].control, .Bye(why))
+    }
+    pout_restart(mut h.picture)
+}
+
+/// The host's program is stopping. Go on sending until `is_quiet`, or for a moment.
+pub fn Host.close(mut h: Host, now_us: u64) { dismiss(mut h, .Stopping, now_us) }
+
+/// This device may no longer connect. `Door` has to refuse it from now on.
+pub fn Host.block(mut h: Host, device: str, now_us: u64) {
+    if h.guest.device == device { dismiss(mut h, .Blocked, now_us) }
+}
+
+/// True when no viewer is left to be told anything.
+pub fn Host.is_quiet(h: Host) -> bool {
+    h.guest.state != .Here && !h.leaving.any({ l => !l.control.items.is_empty() && l.until_us != 0 })
+}
+
+/// A packet of the viewer that is in.
+priv fn from_guest(mut h: Host, p: remote.wire.Packet, now_us: u64) {
+    h.guest.heard_us = now_us
+    let rtt = time_rtt(h.guest.timing)
+    match p.message {
+        .Ping(m) => time_asked(mut h.guest.timing, m, now_us)
+        .Pong(m) => time_pong(mut h.guest.timing, m, now_us)
+        .Confirm(m) => if m.stream == .Control {
+            out_confirm(mut h.guest.control, m.next, now_us, time_rto(h.guest.timing))
+        }
+        .Input(b) => input(mut h, b, p.number)
+        .Motion(m) => {
+            if p.number <= h.guest.moved { return }
+            if h.guest.view_only { h.guest.scrolled = (m.scroll_x, m.scroll_y); return }
+            h.guest.moved = p.number
+            if h.guest.motion == .Some(m) { return }
+            h.guest.motion = .Some(m)
+            h.guest.scrolled = (m.scroll_x, m.scroll_y)
+            h.events.push_back(.Motion(remote.wire.Motion {
+                at: m.at,
+                scroll_x: m.scroll_x - h.guest.scroll_base.0,
+                scroll_y: m.scroll_y - h.guest.scroll_base.1,
+            }))
+        }
+        .Resend(m) => match m.item {
+            .Frame(n) => pout_resend(mut h.picture, n, m.ranges, rtt, now_us)
+            .Shape(n) => sout_resend(mut h.shapes, n, m.ranges, rtt, now_us)
+        }
+        .Refresh(m) => if pout_refresh(mut h.picture, m, rtt, now_us) is .Some(good) { h.events.push_back(.BuildOn(good)) }
+        .Report(m) => pout_report(mut h.picture, m, rtt, now_us)
+        .Control(b) => guest_control(mut h, b, now_us)
+        _ => ()
+    }
+}
+
+priv fn input(mut h: Host, b: remote.wire.InputBatch, number: u64) {
+    let .Some(skip) = in_accept(mut h.guest.input_in, b.first, b.items.len()) else { return }
+    if h.guest.view_only { return }
+    for i in skip..b.items.len() {
+        match b.items[i] {
+            .ReleaseAll => let_go(mut h)
+            .Button { .. } => {
+                // A `Motion` from before the click may still be on its way.
+                h.guest.moved = std.num.max(h.guest.moved, number)
+                h.guest.motion = .None
+                h.events.push_back(.Input(b.items[i].clone()))
+            }
+            _ => h.events.push_back(.Input(b.items[i].clone()))
+        }
+    }
+}
+
+priv fn guest_control(mut h: Host, b: remote.wire.ControlBatch, now_us: u64) {
+    let .Some(skip) = in_accept(mut h.guest.control_in, b.first, b.items.len()) else { return }
+    for i in skip..b.items.len() {
+        match b.items[i] {
+            .ViewOnly(on) => {
+                if on && !h.guest.view_only { let_go(mut h) }
+                h.guest.view_only = on
+            }
+            .Bye(_) => { dismiss(mut h, .Closed, now_us); return }
+            .Stream(_) | .Status(_) => ()
+        }
+    }
+}
+
+/// The source says what the picture will be. False when that can't be sent.
+pub fn Host.stream(mut h: Host, config: remote.wire.StreamConfig) -> bool {
+    if h.guest.state != .Here { return true }
+    if !can_send(.Host, .Control(remote.wire.ControlBatch { first: 1, items: [.Stream(config)] })) { return false }
+    out_push(mut h.guest.control, .Stream(config))
+    true
+}
+
+/// The source has a frame. Without a viewer it is dropped.
+pub fn Host.frame(mut h: Host, move frame: remote.wire.Frame, now_us: u64) {
+    watch_guest(mut h, now_us)
+    if h.guest.state != .Here { return }
+    if pout_frame(mut h.picture, move frame, h.pace.bits_per_second, now_us) is .Some(good) {
+        h.events.push_back(.BuildOn(good))
+    }
+}
+
+/// Where the host's pointer is.
+pub fn Host.pointer(mut h: Host, place: remote.wire.PointerPlace, now_us: u64) {
+    if !can_send(.Host, .Pointer(place)) || h.place == .Some(place) { return }
+    h.place = .Some(place)
+    if h.guest.state == .Here { newest_set(mut h.guest.pointer, place, now_us) }
+}
+
+/// A new pointer image. Hand it in before the first place that names it. False when it can't be sent.
+pub fn Host.shape(mut h: Host, move image: remote.wire.PointerImage) -> bool { sout_add(mut h.shapes, move image) }
+
+/// What the screen is doing.
+pub fn Host.status(mut h: Host, now: remote.wire.HostStatus) {
+    if h.status == now { return }
+    h.status = now
+    if h.guest.state != .Nobody { out_push(mut h.guest.control, .Status(now)) }
+}
+
+/// Puts `message` for the viewer into `out`, and gives the address to send it to.
+priv fn send_guest(mut h: Host, mut out: Vec<u8>, move message: remote.wire.Message) -> Option<std.sys.SocketAddr> {
+    h.guest.number += 1
+    let sent = try remote.wire.write(mut out, .Host, remote.wire.Packet { session: h.guest.session, number: h.guest.number, message })
+    if sent is .Err(_) { return .None }
+    .Some(h.guest.to)
+}
+
+/// Puts the next packet into `out` and gives the address to send it to, or `.None` when there is nothing to send now.
+pub fn Host.next_packet(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys.SocketAddr> {
+    out.clear()
+    watch_guest(mut h, now_us)
+    if h.refusals.try_pop() is .Some(r) {
+        h.refused += 1
+        let packet = remote.wire.Packet { session: 0, number: h.refused, message: .Refused(r.1) }
+        return if (try remote.wire.write(mut out, .Host, packet)) is .Ok(_) { .Some(r.0) } else { .None }
+    }
+    if last_words(mut h, now_us, mut out) is .Some(to) { return .Some(to) }
+    if h.guest.state != .Here { return .None }
+    let to = to_guest(mut h, now_us, mut out)
+    if to is .Some(_) {
+        pace_spend(mut h.pace, out.len(), now_us)
+        return to
+    }
+    picture(mut h, now_us, mut out)
+}
+
+/// Tells viewers whose session ended.
+priv fn last_words(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys.SocketAddr> {
+    for i in 0..h.leaving.len() {
+        let message: Option<remote.wire.Message> = .None
+        if h.leaving[i].control_in.confirm {
+            h.leaving[i].control_in.confirm = false
+            message = .Some(.Confirm(remote.wire.Confirm { stream: .Control, next: h.leaving[i].control_in.next }))
+        } else if now_us < h.leaving[i].until_us {
+            if out_batch(mut h.leaving[i].control, now_us, 100_000, control_cost) is .Some(b) {
+                let (first, items) = move b
+                message = .Some(.Control(remote.wire.ControlBatch { first, items }))
+            }
+        } else {
+            h.leaving[i].until_us = 0
+        }
+        let .Some(m) = move message else { continue }
+        h.leaving[i].number += 1
+        let packet = remote.wire.Packet { session: h.leaving[i].session, number: h.leaving[i].number, message: move m }
+        if (try remote.wire.write(mut out, .Host, packet)) is .Ok(_) { return .Some(h.leaving[i].to) }
+    }
+    .None
+}
+
+/// Everything small. It doesn't wait for its turn, but the picture then waits longer.
+priv fn to_guest(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys.SocketAddr> {
+    if h.guest.welcome {
+        h.guest.welcome = false
+        let m = remote.wire.Welcome { nonce: h.guest.nonce, version: h.guest.version, resumed: h.guest.resumed }
+        return send_guest(mut h, mut out, .Welcome(m))
+    }
+    if h.guest.input_in.confirm {
+        h.guest.input_in.confirm = false
+        return send_guest(mut h, mut out, .Confirm(remote.wire.Confirm { stream: .Input, next: h.guest.input_in.next }))
+    }
+    if h.guest.control_in.confirm {
+        h.guest.control_in.confirm = false
+        return send_guest(mut h, mut out, .Confirm(remote.wire.Confirm { stream: .Control, next: h.guest.control_in.next }))
+    }
+    let rto = time_rto(h.guest.timing)
+    if out_batch(mut h.guest.control, now_us, rto, control_cost) is .Some(b) {
+        let (first, items) = move b
+        return send_guest(mut h, mut out, .Control(remote.wire.ControlBatch { first, items }))
+    }
+    if h.guest.timing.answers.try_pop() is .Some(a) {
+        return send_guest(mut h, mut out, .Pong(remote.wire.Pong { asked_us: a.0, received_us: a.1, answered_us: now_us }))
+    }
+    if newest_take(mut h.guest.pointer, now_us) is .Some(m) { return send_guest(mut h, mut out, .Pointer(m)) }
+    if !h.guest.followed && now_us >= h.guest.video_us + PROBE_US {
+        h.guest.followed = true
+        h.guest.timing.due_us = now_us
+    }
+    if time_ping(mut h.guest.timing, now_us) is .Some(m) { return send_guest(mut h, mut out, .Ping(m)) }
+    .None
+}
+
+/// A part of a pointer image or of the picture, when it is its turn.
+priv fn picture(mut h: Host, now_us: u64, mut out: Vec<u8>) -> Option<std.sys.SocketAddr> {
+    if now_us < pace_wake(h.pace) { return .None }
+    let packet_number = h.guest.number + 1
+    let session = h.guest.session
+    if sout_next(h.shapes) is .Some(s) {
+        h.shapes[s.0].waits[s.1] = false
+        h.shapes[s.0].sent_us[s.1] = now_us
+        let .Ok(part) = try h.shapes[s.0].image.part(s.1) else { return .None }
+        let sent = try remote.wire.write(mut out, .Host, remote.wire.Packet { session, number: packet_number, message: .Shape(part) })
+        if sent is .Err(_) { return .None }
+    } else {
+        let .Some(f) = pout_next(mut h.picture, packet_number, now_us) else { return .None }
+        let .Ok(part) = try h.picture.kept[f.0].frame.part(f.1) else { return .None }
+        let sent = try remote.wire.write(mut out, .Host, remote.wire.Packet { session, number: packet_number, message: .Video(part) })
+        if sent is .Err(_) { return .None }
+    }
+    h.guest.number = packet_number
+    h.guest.video_us = now_us
+    h.guest.followed = false
+    pace_spend(mut h.pace, out.len(), now_us)
+    .Some(h.guest.to)
+}
+
+/// When to call `next_packet` again if nothing else happens: a time in the past means at once, and `std.u64.MAX` never.
+pub fn Host.wake_at(h: Host) -> u64 {
+    if !h.events.is_empty() || !h.refusals.is_empty() { return 0 }
+    let at = std.u64.MAX
+    for l in h.leaving {
+        if l.control_in.confirm { return 0 }
+        if l.until_us != 0 && !l.control.items.is_empty() { at = std.num.min(at, std.num.min(out_wake(l.control), l.until_us)) }
+    }
+    if h.guest.state != .Here { return at }
+    let g = h.guest
+    if g.welcome || g.input_in.confirm || g.control_in.confirm || !g.timing.answers.is_empty() { return 0 }
+    at = std.num.min(at, g.heard_us + LOST_US + 1)
+    at = std.num.min(at, out_wake(g.control))
+    at = std.num.min(at, newest_wake(g.pointer))
+    at = std.num.min(at, g.timing.due_us)
+    if !g.followed { at = std.num.min(at, g.video_us + PROBE_US) }
+    if pout_waits(h.picture) || sout_next(h.shapes) is .Some(_) { at = std.num.min(at, pace_wake(h.pace)) }
+    at
+}

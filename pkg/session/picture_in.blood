@@ -1,0 +1,357 @@
+/// The viewer's side of the picture: puts frames together, asks for missing parts, and gives up on what takes too long.
+namespace remote.session
+
+/// The most that unfinished frames may hold.
+priv const OPEN_FRAMES: u64 = 48
+priv const OPEN_BYTES: u64 = 24 * 1024 * 1024
+/// Frames that a new one may build on: the encoder knows only the last few.
+priv const HANDED: u64 = 64
+
+/// One part of a frame.
+@derive(Copy)
+priv struct Slot {
+    have: bool = false,
+    /// When it should have been here, because a later one was. 0: nothing says so yet.
+    seen_us: u64 = 0,
+    /// When to ask for it, once `seen_us` is set, and when that was done last.
+    due_us: u64 = 0,
+    asked_us: u64 = 0,
+}
+
+/// A frame that isn't complete, or waits for the one it builds on.
+priv struct Open {
+    frame: remote.wire.Frame,
+    /// False while no part has come: then only the number is known.
+    known: bool,
+    parts: Vec<Slot>,
+    left: u64,
+    /// One past the highest part that came or should have.
+    reach: u64 = 0,
+    /// When a part came last, or when the frame was noticed.
+    moved_us: u64,
+    /// When to look for parts to ask for.
+    ask_us: u64,
+    /// When it was asked for first. 0: never.
+    asked_us: u64 = 0,
+}
+
+priv struct PictureIn {
+    /// Rising by frame number.
+    open: Vec<Open>,
+    /// The last frames that the sink got and didn't call broken, rising.
+    handed: Vec<u32>,
+    /// The highest number that the sink got.
+    newest: u32 = 0,
+    /// The highest number that was given up.
+    lost: u32 = 0,
+    /// Something was given up and nothing came after it yet.
+    need: bool = false,
+    refresh_us: u64 = 0,
+    /// Announced streams that no frame has used yet.
+    streams: Vec<remote.wire.StreamConfig>,
+    config: u16 = 0,
+    /// How late parts are that others overtook.
+    late_us: u64 = 0,
+    given_up: u64 = 0,
+    asked: u64 = 0,
+}
+
+priv fn pin_new() -> PictureIn { PictureIn { open: [], handed: [], streams: [] } }
+
+/// After a broken connection the host starts again with a complete picture. Numbers go on.
+priv fn pin_restart(mut p: PictureIn) {
+    p.open = []
+    p.handed = []
+    p.need = false
+    p.lost = std.num.max(p.lost, p.newest)
+}
+
+priv fn is_whole(o: Open) -> bool { o.known && o.left == 0 }
+
+priv fn pin_find(p: PictureIn, frame: u32) -> Option<u64> { p.open.find_index({ o => o.frame.frame == frame }) }
+
+/// Puts an unfinished frame in its place by number.
+priv fn pin_insert(mut p: PictureIn, move o: Open) {
+    p.open.push(move o)
+    let at = p.open.len() - 1
+    while at > 0 && p.open[at - 1].frame.frame > p.open[at].frame.frame {
+        p.open.swap(at - 1, at)
+        at -= 1
+    }
+}
+
+/// How long a hole may last before it is asked for. On a network where packets overtake each other it is longer.
+priv fn hole_wait(p: PictureIn) -> u64 { std.num.clamp(p.late_us * 5 / 4, 3000, 40_000) }
+
+/// With no part for this long, the rest of a frame may be lost.
+priv const QUIET_US: u64 = 15_000
+
+/// Notes that the parts before `end` should be here by now.
+priv fn miss(mut o: Open, end: u64, wait_us: u64, now_us: u64) {
+    for i in o.reach..end {
+        if o.parts[i].have { continue }
+        o.parts[i].seen_us = std.num.max(now_us, 1)
+        o.parts[i].due_us = now_us + wait_us
+        o.ask_us = std.num.min(o.ask_us, now_us + wait_us)
+    }
+    o.reach = std.num.max(o.reach, end)
+}
+
+/// A frame of which nothing arrived.
+priv fn expect_frame(mut p: PictureIn, frame: u32, now_us: u64) {
+    let blank = remote.wire.Frame { config: 0, frame, base: 0, shown_us: 0, encoded_us: 0, data: [] }
+    pin_insert(mut p, Open {
+        frame: move blank,
+        known: false,
+        parts: [],
+        left: 0,
+        moved_us: now_us,
+        ask_us: now_us + hole_wait(p),
+    })
+}
+
+/// Takes one part. False when it contradicts the other parts of its frame.
+priv fn pin_part(mut p: PictureIn, v: remote.wire.VideoPart, t: Timing, now_us: u64) -> bool {
+    if v.frame <= p.newest { return true }
+    // The last number there is: `Refresh` could not name a later one.
+    if v.frame == std.u32.MAX { return false }
+    let place = pin_find(p, v.frame)
+    if place is .None && v.frame <= p.lost { return true }
+    let fresh = match place { .None => true, .Some(i) => !p.open[i].known }
+    if fresh && !begin(mut p, v, place, now_us) { return true }
+    let .Some(i) = pin_find(p, v.frame) else { return true }
+    let index = v.index.to_u64()
+    let same = {
+        let f = p.open[i].frame
+        f.config == v.config && f.base == v.base && f.data.len() == v.frame_len.to_u64() && f.shown_us == v.shown_us
+            && f.encoded_us == v.encoded_us
+    }
+    if !same { return false }
+    let part = p.open[i].parts[index]
+    if part.have { return true }
+    if part.seen_us != 0 && (part.asked_us == 0 || since(now_us, part.asked_us) < time_rtt(t) / 2) {
+        // Not lost, only overtaken.
+        p.late_us = std.num.max(p.late_us, since(now_us, part.seen_us))
+    }
+    p.open[i].parts[index].have = true
+    p.open[i].left -= 1
+    p.open[i].moved_us = now_us
+    p.open[i].frame.data.copy_from_slice(index * remote.wire.PART_LEN, v.data, 0, v.data.len())
+    let wait = hole_wait(p)
+    miss(mut p.open[i], index + 1, wait, now_us)
+    true
+}
+
+/// The first part of a frame came. False when the frame can't be used.
+priv fn begin(mut p: PictureIn, v: remote.wire.VideoPart, place: Option<u64>, now_us: u64) -> bool {
+    let len = v.frame_len.to_u64()
+    let held = len
+    for o in p.open { held += o.frame.data.len() }
+    if held > OPEN_BYTES || p.open.len() + 18 > OPEN_FRAMES {
+        // Too much at once. Only a new start helps.
+        for o in p.open { p.lost = std.num.max(p.lost, o.frame.frame) }
+        p.lost = std.num.max(p.lost, v.frame)
+        p.given_up += 1
+        p.open = []
+        p.need = true
+        return false
+    }
+    if v.base != 0 && !p.handed.contains(v.base) && pin_find(p, v.base) is .None {
+        if v.base <= p.lost || v.base < p.newest {
+            // It builds on something that is gone, and so does all that builds on it.
+            p.lost = std.num.max(p.lost, v.frame)
+            p.need = true
+            if place is .Some(i) { let _ = p.open.try_remove(i) }
+            pin_bury(mut p, [v.frame])
+            return false
+        }
+        // The frame it builds on got lost whole, and perhaps some just before that one.
+        let seen = std.num.max(p.newest, p.lost)
+        for o in p.open { if o.frame.frame < v.base { seen = std.num.max(seen, o.frame.frame) } }
+        let from = if seen == 0 { v.base } else { std.num.max(seen + 1, std.num.max(v.base, 16) - 15) }
+        for n in from..v.base { expect_frame(mut p, n, now_us) }
+        expect_frame(mut p, v.base, now_us)
+    }
+    // All of the older frames should be here now.
+    p.late_us -= p.late_us / 256
+    let wait = hole_wait(p)
+    for i in 0..p.open.len() {
+        if p.open[i].frame.frame >= v.frame { continue }
+        let all = p.open[i].parts.len()
+        miss(mut p.open[i], all, wait, now_us)
+    }
+    let parts = remote.wire.frame_parts(len)
+    let frame = remote.wire.Frame {
+        config: v.config,
+        frame: v.frame,
+        base: v.base,
+        shown_us: v.shown_us,
+        encoded_us: v.encoded_us,
+        data: Vec.zeroed_u8(len),
+    }
+    let slots: Vec<Slot> = Vec.filled(parts, Slot {})
+    // An older one than others that have begun: all of it should be here.
+    let old = p.open.any({ o => o.known && o.frame.frame > v.frame })
+    match pin_find(p, v.frame) {
+        .Some(i) => {
+            p.open[i].frame = move frame
+            p.open[i].parts = move slots
+            p.open[i].left = parts
+            p.open[i].known = true
+        }
+        .None => pin_insert(mut p, Open {
+            frame: move frame,
+            known: true,
+            parts: move slots,
+            left: parts,
+            moved_us: now_us,
+            ask_us: now_us + QUIET_US,
+        })
+    }
+    if old && pin_find(p, v.frame) is .Some(i) { miss(mut p.open[i], parts, wait, now_us) }
+    true
+}
+
+/// Gives up on these frames and on all that build on them.
+priv fn pin_bury(mut p: PictureIn, move dead: Vec<u32>) {
+    for o in p.open { if o.known && dead.contains(o.frame.base) && !dead.contains(o.frame.frame) { dead.push(o.frame.frame) } }
+    for n in dead { p.lost = std.num.max(p.lost, n) }
+    p.given_up += dead.len()
+    p.open.retain { o => !dead.contains(o.frame.frame) }
+}
+
+/// Gives up on frames for which asking doesn't help.
+priv fn pin_expire(mut p: PictureIn, t: Timing, now_us: u64) {
+    let dead: Vec<u32> = []
+    for o in p.open { if now_us >= expires(o, t) { dead.push(o.frame.frame) } }
+    if dead.is_empty() { return }
+    pin_bury(mut p, move dead)
+    p.need = true
+}
+
+/// When a frame is given up: some time after the first question or after the last part, whichever is later.
+priv fn expires(o: Open, t: Timing) -> u64 {
+    if is_whole(o) || o.asked_us == 0 { return std.u64.MAX }
+    let wait = std.num.clamp(3 * time_rtt(t) + 60_000, 150_000, 1_000_000)
+    std.num.min(std.num.max(o.asked_us, o.moved_us) + wait, o.asked_us + 3_000_000)
+}
+
+/// The sink couldn't decode a frame it got.
+priv fn pin_broken(mut p: PictureIn, frame: u32) {
+    if !p.handed.contains(frame) { return }
+    p.handed.retain { n => n < frame }
+    p.lost = std.num.max(p.lost, p.newest)
+    p.need = true
+    let dead: Vec<u32> = []
+    for o in p.open {
+        let base = o.frame.base
+        if o.known && base >= frame && base <= p.newest { dead.push(o.frame.frame) }
+    }
+    if !dead.is_empty() { pin_bury(mut p, move dead) }
+}
+
+/// The next frame for the sink, with the stream to open before it when that changed.
+priv fn pin_ready(mut p: PictureIn) -> Option<(Option<remote.wire.StreamConfig>, remote.wire.Frame)> {
+    let config = p.config
+    let at = p.open.find_index({ o =>
+        is_whole(o) && (o.frame.base == 0 || p.handed.contains(o.frame.base))
+            && (o.frame.config == config || p.streams.any({ s => s.config == o.frame.config }))
+    })
+    let .Some(i) = at else { return .None }
+    let .Some(o) = p.open.try_remove(i) else { return .None }
+    let Open { frame, .. } = move o
+    let stream: Option<remote.wire.StreamConfig> = .None
+    if frame.config != p.config {
+        if p.streams.find_index({ s => s.config == frame.config }) is .Some(s) {
+            stream = .Some(p.streams[s])
+            p.streams.drop_front(s + 1)
+        }
+        p.config = frame.config
+    }
+    p.newest = frame.frame
+    p.need = false
+    if frame.base == 0 { p.handed = [] }
+    if p.handed.len() >= HANDED { p.handed.drop_front(1) }
+    p.handed.push(frame.frame)
+    let newest = p.newest
+    p.open.retain { o => o.frame.frame > newest }
+    .Some((stream, move frame))
+}
+
+/// What to ask for now: the missing parts of one frame.
+priv fn pin_ask(mut p: PictureIn, t: Timing, now_us: u64) -> Option<remote.wire.Resend> {
+    for i in 0..p.open.len() {
+        if is_whole(p.open[i]) || now_us < p.open[i].ask_us { continue }
+        let again = now_us + std.num.clamp(time_rtt(t) + 2 * t.var_us + hole_wait(p), 20_000, 300_000)
+        let ranges: Vec<remote.wire.Parts> = [remote.wire.Parts { first: 0, count: 65_535 }]
+        if p.open[i].known {
+            if now_us >= p.open[i].moved_us + QUIET_US {
+                let all = p.open[i].parts.len()
+                miss(mut p.open[i], all, 0, now_us)
+            }
+            ranges = overdue(mut p.open[i], again, now_us)
+            if ranges.is_empty() { continue }
+        } else {
+            p.open[i].ask_us = again
+        }
+        if p.open[i].asked_us == 0 { p.open[i].asked_us = std.num.max(now_us, 1) }
+        p.asked += 1
+        return .Some(remote.wire.Resend { item: .Frame(p.open[i].frame.frame), ranges })
+    }
+    .None
+}
+
+/// The parts to ask for now. Notes that this was done, and when to look again.
+priv fn overdue(mut o: Open, again_us: u64, now_us: u64) -> Vec<remote.wire.Parts> {
+    let fine: Vec<bool> = []
+    for s in o.parts { fine.push(s.have || s.seen_us == 0 || now_us < s.due_us) }
+    let ranges = gaps(fine, fine.len())
+    for r in ranges {
+        for i in r.first.to_u64()..r.first.to_u64() + r.count.to_u64() {
+            o.parts[i].asked_us = now_us
+            o.parts[i].due_us = again_us
+        }
+    }
+    let soonest = now_us + 1000
+    let next = if o.reach == o.parts.len() { std.u64.MAX } else { std.num.max(o.moved_us + QUIET_US, soonest) }
+    for i in 0..o.reach { if !o.parts[i].have { next = std.num.min(next, std.num.max(o.parts[i].due_us, soonest)) } }
+    o.ask_us = next
+    ranges
+}
+
+/// The runs of `false` before `end`, as many as one packet takes.
+priv fn gaps(have: Vec<bool>, end: u64) -> Vec<remote.wire.Parts> {
+    let ranges: Vec<remote.wire.Parts> = []
+    let from: Option<u64> = .None
+    for i in 0..end + 1 {
+        let here = i == end || have[i]
+        if !here && from is .None { from = .Some(i) }
+        if here && from is .Some(f) {
+            if ranges.len() < remote.wire.MAX_RANGES {
+                ranges.push(remote.wire.Parts { first: f.to_u16(), count: (i - f).to_u16() })
+            }
+            from = .None
+        }
+    }
+    ranges
+}
+
+/// Whether to ask the host for a frame that builds on something we have.
+priv fn wants_refresh(p: PictureIn) -> bool { p.need && p.open.is_empty() }
+
+priv fn pin_refresh(mut p: PictureIn, t: Timing, now_us: u64) -> Option<remote.wire.Refresh> {
+    if !wants_refresh(p) || now_us < p.refresh_us { return .None }
+    p.refresh_us = now_us + std.num.clamp(time_rtt(t) + 4 * t.var_us + 20_000, 50_000, 500_000)
+    let last_good = if p.handed.is_empty() { 0u32 } else { p.handed[p.handed.len() - 1] }
+    .Some(remote.wire.Refresh { lost: std.num.max(p.lost, last_good + 1), last_good })
+}
+
+/// When there is something to do, or never.
+priv fn pin_wake(p: PictureIn, t: Timing) -> u64 {
+    let at = std.u64.MAX
+    for o in p.open {
+        if is_whole(o) { continue }
+        at = std.num.min(at, std.num.min(o.ask_us, expires(o, t)))
+    }
+    if wants_refresh(p) { std.num.min(at, p.refresh_us) } else { at }
+}
