@@ -128,7 +128,7 @@ test "late frames are skipped, and frames that can't be decoded are broken" {
         screen.show(frame(4, 0, frames[0]))?
         assert drain(mut screen) == [.Skipped { frame: 4 }]
         screen.show(frame(7, 6, frames[2]))?
-        assert drain(mut screen) == [.Broken { frame: 7 }]
+        assert drain(mut screen) == [.Broken { frame: 7, last_good: 5 }]
         screen.show(frame(8, 5, frames[1]))?
         assert drain(mut screen)[0] is .Shown { frame: 8, .. }
     }

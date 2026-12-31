@@ -20,7 +20,8 @@ pub fn Size.is_usable(s: Size) -> bool {
 /// The graphics object that holds the picture. The numbers are addresses in this process.
 @derive(Copy, Eq, Show)
 pub enum Handle {
-    /// An `ID3D11Texture2D`, and which slice of it. The texture belongs to the process's one Direct3D device.
+    /// An `ID3D11Texture2D`, and which slice of it. The texture belongs to the Direct3D
+    /// device of whoever gets the picture. Capture may have a device of its own.
     D3d11 { texture: u64, slice: u32 },
     /// A `CVPixelBuffer` that lies in an IOSurface.
     CoreVideo { buffer: u64 },

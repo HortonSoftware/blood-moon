@@ -2,7 +2,9 @@
 /// All times are microseconds.
 namespace remote.seams
 
-/// Time that never goes back. Its zero means nothing, so a time is only good on the computer it was taken on.
+/// Time that never goes back. Its zero means nothing, so a time is only good on the computer it was taken on. It goes on
+/// while the computer sleeps, so that waking up is noticed at once. On Windows it must be `remote.win.capture.WinClock`, and
+/// on a Mac `remote.mac.decode.MacClock`: the times inside frames come from those.
 pub shareable service PacketClock {
     fn now_us() -> u64;
 }
@@ -49,9 +51,17 @@ pub enum RefusedBecause {
     Unknown,
 }
 
-/// The rule for who may connect. There is no error: whatever goes wrong is a refusal.
+/// The rule for who may connect. There is no error: whatever goes wrong is a refusal. An answer can take about two seconds, so
+/// a session never calls this itself: see `Doorman`.
 pub service Door {
     fn admit(caller: std.sys.IpAddr) -> Admission;
+}
+
+/// Asks `Door` without making a session wait, on a thread of its own or wherever `Door` can be asked.
+pub service Doorman {
+    fn ask(caller: std.sys.IpAddr);
+    /// The oldest answer not yet taken, or `.None`. Each question gets one, in any order.
+    fn poll() -> Option<(std.sys.IpAddr, Admission)>;
 }
 
 /// What the viewer can take, from its `Hello`.
@@ -89,13 +99,15 @@ pub enum SourceEvent {
 /// The host's screen as compressed frames. Capture and encoder lie behind it, and pictures stay on the card in there.
 /// All calls come from one thread.
 pub service HostSource {
-    /// Begins. The first frame is a complete picture. Calling it again starts over with other wishes; `config` and frame
-    /// numbers go on rising.
+    /// Begins. The first frame is a complete picture and comes promptly, also when nothing moves on the screen. Calling it
+    /// again starts over with other wishes; `config`, frame numbers and the numbers of pointer images go on rising.
     fn start(wanted: Wanted) fails { SourceError };
-    /// Waits up to `wait_us` for something new. `.None` is normal: nothing changed on the screen.
+    /// Waits up to `wait_us` for something new. `.None` is normal: nothing changed on the screen. It may come up to about 15
+    /// ms late on Windows. A frame can be many times one frame's share of the bitrate, so whoever sends it spreads it out.
     fn next(wait_us: u64) -> Option<SourceEvent> fails { SourceError };
     /// The viewer lost frames. The next frame must build on `last_good` or an older frame it has decoded, or be a complete
-    /// picture. 0 means that it has none.
+    /// picture. 0 means that it has none. That frame comes promptly, also when nothing moves. Each call may make another
+    /// complete picture, so the session drops repeated requests.
     fn build_on(last_good: u32);
     fn set_bitrate(bits_per_second: u32);
     fn stop();
@@ -107,7 +119,7 @@ pub service HostInput {
     fn apply(event: remote.wire.InputEvent);
     /// Moves the pointer, and scrolls by the difference to the totals of the last call.
     fn motion(m: remote.wire.Motion);
-    /// Lets go of everything and forgets the scroll totals. Called when a session begins, breaks or ends.
+    /// Lets go of everything and forgets the scroll totals: they begin at 0 again. Called when a session begins, breaks or ends.
     fn release_all();
 }
 
@@ -123,18 +135,21 @@ pub enum SinkError {
 /// What became of a frame, or of the window.
 @derive(Copy, Eq, Show)
 pub enum SinkEvent {
-    /// On the screen. Both times are on the viewer's clock.
+    /// On the screen. Both times are on the viewer's clock. On a Mac `decoded_us` is when the picture was finished, and
+    /// `shown_us` when the display had it, or without a window when the card had drawn it. On Windows they are when the
+    /// frame was handed to the card, and when Windows took the picture.
     Shown { frame: u32, decoded_us: u64, shown_us: u64 },
-    /// Decoded, but a newer one was shown instead.
+    /// Not shown: a newer one was, or it came too late to decode, or nobody can see the window.
     Skipped { frame: u32 },
-    /// It couldn't be decoded. The session then asks for a frame that builds on an older one.
-    Broken { frame: u32 },
+    /// It couldn't be decoded. The session then asks for a frame that builds on `last_good` or an older one. 0 means that
+    /// only a complete picture helps.
+    Broken { frame: u32, last_good: u32 },
     /// The person closed the picture.
     Closed,
 }
 
 /// The window that shows the host. Decoder and drawing lie behind it, and pictures stay on the card in there. It always
-/// shows the newest picture and never builds a queue. All calls come from one thread, and none waits for the display.
+/// shows the newest picture and never builds a queue. It keeps at least the last 256 pointer images. All calls come from one thread, and none waits for the display.
 pub service ViewerSink {
     /// The stream is about to change. Opens a decoder for it.
     fn open(stream: remote.wire.StreamConfig) fails { SinkError };

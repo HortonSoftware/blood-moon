@@ -51,7 +51,7 @@ priv const MOST_FAILURES: u32 = 3
 /// Opens the screen, runs a round, and opens it again, until told to stop.
 priv fn capture_thread(r: Room, at: u64) needs { Native, std.Unsafe } {
     remote.win.capture.raise_this_thread()
-    let images = Images { known: [], next: 1, current: 0, hot_x: 0, hot_y: 0, x: 0, y: 0, visible: false }
+    let images = Images { known: [], next: r.with<u32>() { mut d => d.shape_last } + 1, current: 0, hot_x: 0, hot_y: 0, x: 0, y: 0, visible: false }
     let failures: u32 = 0
     loop {
         let before = r.with<u32>() { mut d => d.next_frame }
@@ -247,6 +247,7 @@ priv fn Images.note(mut i: Images, r: Room, move seen: remote.win.capture.Seen) 
         let number = i.current
         let old = r.with<u64>() { mut d =>
             d.shape_number = number
+            d.shape_last = std.num.max(d.shape_last, number)
             d.shape_blend = if about.0 == .Invert { 1 } else { 0 }
             d.shape_width = about.1.to_u32()
             d.shape_height = about.2.to_u32()

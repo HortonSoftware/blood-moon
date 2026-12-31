@@ -17,10 +17,12 @@ A graphics object with its size, layout, colour and times. **It never holds pixe
   whoever calls that releases the object (`Release`, `CVPixelBufferRelease`).
 - `handle`, `about` and `stamps` read it. An address from `handle` is good only while the picture lives.
 - To pass a picture through a callback of the system, pass the raw address and make the `Picture` on the other side.
-- On Windows all textures of a process belong to one Direct3D device.
+- On Windows a texture belongs to the Direct3D device of whoever receives the picture. Capture has a device of its own, because
+  waiting for the screen locks the device it waits on.
 - `size` is what to show and `coded` is the whole texture. Decoders round up, so 1080 lines may lie in 1088.
 - The colour is always stated. There is no "unknown" and nobody guesses. A viewer obeys `StreamConfig.color`. If the video
-  stream says something else, that is a fault in the host.
+  stream says something else, that is a fault in the host. The host turns RGB into the stream's colours: `WinSource` lets the
+  card do it, as BT.709 limited range (measured). FFmpeg's NVENC writes BT.601 for RGB in 4:4:4, so its clips aren't ours.
 
 ## 2. Wire (`pkg/wire`)
 
@@ -53,16 +55,18 @@ for every later packet. Before the first release, change version 1 freely. After
 | | Messages | Rule |
 |---|---|---|
 | Reliable | `Control`, `Input` | Items are numbered from 1 for each stream and direction. Repeat them until `Confirm.next` passes them. Apply each once, in order |
-| Newest wins | `Motion`, `Pointer` | The highest packet number counts. Never repeated. Scrolling is a running total, so a lost packet loses no movement |
+| Newest wins | `Motion`, `Pointer` | The highest packet number counts. The last one is repeated a few times with new numbers, or its loss would go unnoticed. Scrolling is a running total, so a lost packet loses no movement |
 | Picture | `Video`, `Resend`, `Refresh` | See below |
 | Pointer image | `Shape` | In parts, like a frame. A viewer that sees an unknown number in `Pointer.shape` asks with `Resend` |
 | Timing | `Ping`, `Pong`, `Report` | Round trip, clock difference, arrival times. A resent part gets a new packet number, so a `Report` is never ambiguous |
 
 ### Pictures
-- Frames count from 1. `base` is the frame that a frame builds on, and 0 means a complete picture. A viewer hands a frame to its
+- Frames rise by one while the host runs, so a later session begins with a higher number. They arrive in the order they are shown:
+  no encoder here reorders. `base` is the frame that a frame builds on, and 0 means a complete picture. A viewer hands a frame to its
   sink only after its base.
 - `Frame.part(i)` cuts, and `index * PART_LEN` says where a part belongs. Every part but the last is full. A viewer needs only one
-  part to know the size of the whole, at most 8 MiB. Don't reserve memory for more than a few frames at once.
+  part to know the size of the whole, at most 8 MiB. A complete picture can be several times one frame's share of the bitrate, so
+  the sender paces every frame. Don't reserve memory for more than a few frames at once.
 - All parts of a frame must agree in everything but `index` and `data`. The parser sees one packet at a time, so `session` checks
   this.
 - Missing parts: `Resend` while there is time. After that `Refresh { lost, last_good }`, repeated until a frame arrives that
@@ -74,7 +78,7 @@ for every later packet. Before the first release, change version 1 freely. After
 - `Button` carries its own place. A `Motion` in a packet older than that button's packet is ignored.
 - `Spot` runs from 0 to 65535 across the picture. Pixel = value * width / 65536.
 - With `view_only`, or after `Control.ViewOnly(true)`, the host drops input itself. It doesn't rely on the viewer.
-- A lost connection, a takeover or an end: the host calls `HostInput.release_all`.
+- A lost connection, a takeover or an end: the host calls `HostInput.release_all`. Scroll totals begin at 0 again after it.
 
 ## 3. Interfaces (`pkg/seams/seams.blood`)
 
@@ -88,17 +92,25 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 | `HostInput` | `win.input` | `host` | write one that notes the calls |
 | `ViewerSink` | `mac.show`, `win.show` | `view` | `remote.sim.SimSink` |
 | `ViewerInput` | `mac.input`, later Windows | `view` | write one that plays a list |
-| `Door` | `who` | `host` | write one that says yes or no |
+| `Door` | `who` | whoever answers a `Doorman` | write one that says yes or no |
+| `Doorman` | the host's program | `host` | `remote.host.DoorHere`, which asks `Door` at once |
 
 - `PacketClock` and `PacketNet` are `shareable`, so threads may use them. The others belong to one thread.
 - `session` is plain state: hand it the time and the packets. It needs none of these services, and `remote.sim.Link` is the bad
   network for its tests: delay, unevenness, loss, copies and a narrow place, all repeatable from a seed.
 - `HostSource.next` and `PacketNet.receive` may wait. Nothing else may.
+- `Door.admit` can take about two seconds, so the session asks through `Doorman`.
+- A worker under `remote.who.supervise` must write nothing to its standard output: that is the pipe to the supervisor.
+- `SinkEvent.Broken.last_good` says what the decoder can still build on. VideoToolbox refuses everything after damage until a
+  complete picture, and then it is 0.
+- Pointer images keep their number for as long as the host runs, also across `HostSource.start`. A sink keeps at least 256, as many
+  as the session remembers.
+- A frame is handed over whole. Sending slices before the frame is finished would need another form of `Frame`; nobody needs it yet.
 - No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
 
 ## Chosen here, not in the design
 
 - `Input` uses USB HID numbers, because a Mac viewer and a phone don't have Windows' scan codes.
-- The port is 24870, in `remote.product`. It isn't in this Mac's `/etc/services`. Nobody has tried it on the AI PC.
+- The port is 24870, in `remote.product`. It was free on the AI PC on December 30, 2026.
 - `HostInput`, `ViewerInput` and `Door` were added to the four interfaces asked for, so that those tracks have an end to build to.
 - The lock and Ctrl+Alt+Del requests, sound and clipboard have no messages yet. They come with their milestones.

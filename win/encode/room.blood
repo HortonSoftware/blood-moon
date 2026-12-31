@@ -95,6 +95,8 @@ pub struct Desk {
     /// A pointer image for the caller, or 0.
     shape: u64,
     shape_number: u32,
+    /// The highest number that any image has had. It outlives a start, because the viewer remembers images by number.
+    shape_last: u32,
     shape_blend: u32,
     shape_width: u32,
     shape_height: u32,

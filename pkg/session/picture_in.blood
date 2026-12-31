@@ -236,16 +236,16 @@ priv fn expires(o: Open, t: Timing) -> u64 {
     std.num.min(std.num.max(o.asked_us, o.moved_us) + wait, o.asked_us + 3_000_000)
 }
 
-/// The sink couldn't decode a frame it got.
-priv fn pin_broken(mut p: PictureIn, frame: u32) {
+/// The sink couldn't decode a frame it got, and can only go on from `last_good` or an older one.
+priv fn pin_broken(mut p: PictureIn, frame: u32, last_good: u32) {
     if !p.handed.contains(frame) { return }
-    p.handed.retain { n => n < frame }
+    p.handed.retain { n => n < frame && n <= last_good }
     p.lost = std.num.max(p.lost, p.newest)
     p.need = true
     let dead: Vec<u32> = []
     for o in p.open {
         let base = o.frame.base
-        if o.known && base >= frame && base <= p.newest { dead.push(o.frame.frame) }
+        if o.known && base > last_good && base <= p.newest { dead.push(o.frame.frame) }
     }
     if !dead.is_empty() { pin_bury(mut p, move dead) }
 }

@@ -120,6 +120,8 @@ pub enum RefusedWhy {
     Codec,
     /// The host can't show a screen now.
     NotReady,
+    /// Another device is in, and this one only came back by itself.
+    Busy,
 }
 
 /// "Not now", with the reason.
@@ -138,7 +140,7 @@ priv fn Refused.check(m: Refused) fails { WireError } {
 priv fn take_refused(mut r: std.bytes.Reader) -> Refused fails { WireError } {
     let m = Refused {
         nonce: take_u64(mut r)?,
-        why: match take_u8(mut r)? { 1 => .Version, 2 => .Codec, 3 => .NotReady, _ => fail .Value { field: .Reason } },
+        why: match take_u8(mut r)? { 1 => .Version, 2 => .Codec, 3 => .NotReady, 4 => .Busy, _ => fail .Value { field: .Reason } },
         oldest_version: take_u8(mut r)?,
         newest_version: take_u8(mut r)?,
     }
@@ -148,7 +150,7 @@ priv fn take_refused(mut r: std.bytes.Reader) -> Refused fails { WireError } {
 priv fn put_refused(m: Refused, mut out: Vec<u8>) fails { WireError } {
     m.check()?
     out.push_u64_le(m.nonce)
-    out.push(match m.why { .Version => 1u8, .Codec => 2u8, .NotReady => 3u8 })
+    out.push(match m.why { .Version => 1u8, .Codec => 2u8, .NotReady => 3u8, .Busy => 4u8 })
     out.push(m.oldest_version)
     out.push(m.newest_version)
 }

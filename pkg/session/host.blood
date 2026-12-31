@@ -51,6 +51,8 @@ pub struct HostNumbers {
     pub skipped: u64,
     /// Parts sent again.
     pub repeated: u64,
+    /// Packets sent in this session.
+    pub sent: u64,
 }
 
 /// Someone at the door.
@@ -170,8 +172,12 @@ pub fn Host.numbers(h: Host) -> HostNumbers {
         strange_packets: h.strange,
         skipped: h.picture.skipped,
         repeated: h.picture.repeated,
+        sent: h.guest.number,
     }
 }
+
+/// The newest frame whose last part has gone out, and when that was. 0 before the first one.
+pub fn Host.last_out(h: Host) -> (u32, u64) { h.picture.out }
 
 /// The next thing for the app to do, or `.None`.
 pub fn Host.next_event(mut h: Host) -> Option<HostEvent> { h.events.pop_front() }
@@ -262,7 +268,7 @@ pub fn Host.answer(mut h: Host, caller: std.sys.SocketAddr, admission: remote.se
                     h.leaving[l].control.cursor = 0
                     return
                 }
-                .None => if h.guest.device != device { refuse(mut h, k, .NotReady); return }
+                .None => if h.guest.device != device { refuse(mut h, k, .Busy); return }
             }
         }
     }

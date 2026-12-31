@@ -85,7 +85,7 @@ test "after a burst of loss the encoder builds on a frame the viewer has" (seed:
 test "a frame that the decoder refuses is replaced" {
     let w = pair(GOOD, 3)
     let bad = w.seats[0].decoded[w.seats[0].decoded.len() - 1]
-    w.seats[0].viewer.broken(bad)
+    w.seats[0].viewer.broken(bad, bad - 1)
     run(mut w, 200_000)
     let s = w.seats[0]
     assert w.screen.orders == 1
@@ -284,7 +284,7 @@ test "after the host restarted, waking up doesn't throw out another device" {
     run(mut w, 3_000_000)
     assert w.host.viewer() == .Some("phone")
     assert w.seats[0].viewer.stage() == .Reconnecting
-    assert count_viewer(w.seats[0], .Refused(.NotReady)) >= 2
+    assert count_viewer(w.seats[0], .Refused(.Busy)) >= 2
     // It gets in when the place is free.
     w.seats[b].viewer.close(w.now)
     run(mut w, 2_500_000)

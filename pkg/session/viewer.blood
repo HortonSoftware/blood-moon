@@ -17,7 +17,7 @@ pub enum ViewerEvent {
     Connected { resumed: bool },
     /// Nothing comes from the host any more. The session tries to get back by itself for as long as it takes.
     Lost,
-    /// The host doesn't want to. After `NotReady` it goes on asking; the other reasons end it.
+    /// The host doesn't want to. After `NotReady` and `Busy` it goes on asking; the other reasons end it.
     Refused(remote.wire.RefusedWhy),
     /// It is over. Nothing comes after this.
     Ended(remote.wire.ByeWhy),
@@ -46,6 +46,9 @@ pub struct ViewerNumbers {
     pub asked: u64,
     /// Frames that were given up.
     pub given_up: u64,
+    /// Packets that the host sent while connected, by their numbers, and how many of those came.
+    pub sent: u64,
+    pub came: u64,
 }
 
 /// Input that isn't confirmed for this many events means that something is badly wrong. The connection counts as lost then,
@@ -58,6 +61,7 @@ priv struct Arrivals {
     /// Packets up to this one don't count.
     floor: u64,
     newest: u64,
+    came: u64 = 0,
     /// By number % `MAX_REPORTED`.
     numbers: Vec<u64>,
     times: Vec<u64>,
@@ -81,6 +85,7 @@ priv fn arrived(mut a: Arrivals, number: u64, now_us: u64) {
     let at = number % remote.wire.MAX_REPORTED
     if a.numbers[at] >= number { return }
     a.numbers[at] = number
+    a.came += 1
     a.times[at] = now_us
     let soon = now_us + if now_us < a.hurry_us { 10_000u64 } else { REPORT_GAP_US }
     a.due_us = std.num.min(a.due_us, std.num.max(soon, a.sent_us + REPORT_GAP_US / 2))
@@ -116,6 +121,8 @@ pub struct Viewer {
     priv close_us: u64,
     priv timing: Timing,
     priv arrivals: Arrivals,
+    /// Packets sent and come before the last `Welcome`.
+    priv before: (u64, u64),
     priv control: Outbox<remote.wire.Control>,
     priv control_in: Inbox,
     priv input: Outbox<remote.wire.InputEvent>,
@@ -148,6 +155,7 @@ pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
         close_us: 0,
         timing: time_new(),
         arrivals: arrivals_new(0),
+        before: (0, 0),
         control: out_new(),
         control_in: Inbox {},
         input: out_new(),
@@ -170,6 +178,8 @@ pub fn Viewer.numbers(v: Viewer) -> ViewerNumbers {
         last_bad: v.last_bad,
         asked: v.picture.asked,
         given_up: v.picture.given_up,
+        sent: v.before.0 + v.arrivals.newest - v.arrivals.floor,
+        came: v.before.1 + v.arrivals.came,
     }
 }
 
@@ -218,8 +228,8 @@ pub fn Viewer.set_view_only(mut v: Viewer, on: bool) {
     out_push(mut v.control, .ViewOnly(on))
 }
 
-/// The sink couldn't decode this frame.
-pub fn Viewer.broken(mut v: Viewer, frame: u32) { pin_broken(mut v.picture, frame) }
+/// The sink couldn't decode this frame: see `SinkEvent.Broken`.
+pub fn Viewer.broken(mut v: Viewer, frame: u32, last_good: u32) { pin_broken(mut v.picture, frame, last_good) }
 
 /// Leaves. Go on sending until the stage is `Ended`: that takes one round trip, or a second at most.
 pub fn Viewer.close(mut v: Viewer, now_us: u64) {
@@ -320,6 +330,7 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, resumed: bool, now_us:
     v.session = session
     v.stage = .Connected
     v.heard_us = now_us
+    v.before = (v.before.0 + v.arrivals.newest - v.arrivals.floor, v.before.1 + v.arrivals.came)
     v.arrivals = arrivals_new(number)
     time_restart(mut v.timing, now_us)
     if same {
@@ -340,7 +351,7 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, resumed: bool, now_us:
 
 priv fn refused(mut v: Viewer, why: remote.wire.RefusedWhy, now_us: u64) {
     v.events.push_back(.Refused(why))
-    if why == .NotReady {
+    if why is .NotReady | .Busy {
         v.nonce = draw(mut v.random)
         v.nonce_until_us = now_us + 1_000_000 + LOST_US
         v.hello_us = now_us + 1_000_000

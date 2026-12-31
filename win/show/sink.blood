@@ -172,7 +172,7 @@ priv fn decode(mut d: remote.win.decode.Decoder, card: remote.win.decode.Card, f
 priv fn show_frame(mut s: Stage, frame: remote.wire.Frame) -> Option<remote.seams.SinkError>
     needs { remote.seams.PacketClock, std.Unsafe, Desk, remote.win.decode.Win, remote.win.decode.Com } {
     if frame.config != s.config {
-        s.events.push_back(.Broken { frame: frame.frame })
+        s.events.push_back(.Broken { frame: frame.frame, last_good: 0 })
         return .None
     }
     let .Some(old_decoder) = std.mem.replace(mut s.decoder, .None) else { return .Some(.NoDecoder) }
@@ -187,7 +187,7 @@ priv fn show_frame(mut s: Stage, frame: remote.wire.Frame) -> Option<remote.seam
         }
         .Broken => {
             s.decoder = .Some(d)
-            s.events.push_back(.Broken { frame: frame.frame })
+            s.events.push_back(.Broken { frame: frame.frame, last_good: 0 })
             return .None
         }
         .Fault(f) => {

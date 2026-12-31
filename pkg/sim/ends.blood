@@ -87,7 +87,7 @@ pub layer SimSink: remote.seams.ViewerSink, SinkControl needs { remote.seams.Pac
                 s.decoded.push(frame.frame)
                 s.events.push_back(.Shown { frame: frame.frame, decoded_us: now, shown_us: now })
             } else {
-                s.events.push_back(.Broken { frame: frame.frame })
+                s.events.push_back(.Broken { frame: frame.frame, last_good: if s.decoded.is_empty() { 0 } else { s.decoded[s.decoded.len() - 1] } })
             }
         })
     }

@@ -50,9 +50,11 @@ priv struct PictureOut {
     first: u32 = 0,
     skipped: u64 = 0,
     repeated: u64 = 0,
+    /// The newest frame that went out whole, and when.
+    out: (u32, u64),
 }
 
-priv fn pout_new() -> PictureOut { PictureOut { kept: [], again: std.VecDeque.new(), log: [], cut: .None } }
+priv fn pout_new() -> PictureOut { PictureOut { kept: [], again: std.VecDeque.new(), log: [], cut: .None, out: (0, 0) } }
 
 /// The source starts over with a complete picture.
 priv fn pout_restart(mut p: PictureOut) {
@@ -200,6 +202,7 @@ priv fn pout_next(mut p: PictureOut, number: u64, now_us: u64) -> Option<(u64, u
             if is_out(p.kept[i]) { continue }
             found = .Some((i, p.kept[i].next))
             p.kept[i].next += 1
+            if is_out(p.kept[i]) { p.out = (p.kept[i].frame.frame, now_us) }
             break
         }
     }

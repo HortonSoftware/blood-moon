@@ -192,6 +192,7 @@ pub fn Screen.show(mut s: Screen, frame: remote.wire.Frame)
     let decoder = std.mem.replace(mut s.decoder, .None)
     let .Some(d) = move decoder else { fail .NoDecoder }
     let decoded: Result<Held, remote.mac.decode.NoPicture> = try { hold(d.decode(frame)?) } catch { e => .Err(e) }
+    let last_good = d.last_good()
     s.set_decoder(move d)
     match decoded {
         .Ok(h) => {
@@ -204,7 +205,7 @@ pub fn Screen.show(mut s: Screen, frame: remote.wire.Frame)
             s.draw()?
         }
         .Err(.Late) => s.events.push_back(.Skipped { frame: number })
-        .Err(_) => s.events.push_back(.Broken { frame: number })
+        .Err(_) => s.events.push_back(.Broken { frame: number, last_good })
     }
 }
 
