@@ -179,6 +179,8 @@ priv fn Source.start(mut s: Source, wanted: bloodmoon.seams.Wanted) -> bool need
     s.list = .None
     s.held = false
     s.retry_us = 0
+    // It may be another viewer, and the session keeps only the newest few images for that one.
+    bloodmoon.mac.capture.PointerDesk.forget()
     true
 }
 
@@ -460,8 +462,12 @@ priv fn Source.set_bitrate(mut s: Source, bits_per_second: u32) needs { Encoder 
 /// When something is due that rings no bell. Not before `now`.
 priv fn Source.due_us(s: Source, now: u64) -> u64 {
     let at: u64 = now + RETRY_US
-    if s.live.is_none() { if s.retry_us != 0 { at = std.num.min(at, s.retry_us) } } else {
-        at = std.num.min(at, s.mend_us)
+    if s.live.is_none() {
+        // After the person's stop nothing is tried again.
+        if s.retry_us != 0 && !s.barred { at = std.num.min(at, s.retry_us) }
+    } else if !s.held {
+        // Without a picture, or without a place for it, the bell says when it goes on.
+        if s.kept.is_some() && s.inside.len() < MOST_INSIDE.to_u64() { at = std.num.min(at, s.mend_us) }
         if s.pace.open_us() > now { at = std.num.min(at, s.pace.open_us()) }
         if s.inside.is_empty() && (s.polish > 0 || s.out < s.picture) { at = std.num.min(at, s.again_us) }
     }

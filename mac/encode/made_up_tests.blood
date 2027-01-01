@@ -24,7 +24,7 @@ priv struct Opening { display: u32, size: bloodmoon.picture.Size, codec: bloodmo
 
 priv struct Stage {
     screens: Vec<bloodmoon.mac.capture.Shown>, changes: u64, opening: Opening, waits: Option<(u64, u64)>, over: Option<bloodmoon.mac.capture.NoCapture>, blank: bool,
-    out: Vec<u64>, most: u64, wrong: u64, images: bool, place: Option<bloodmoon.wire.PointerPlace>, shapes: u32,
+    out: Vec<u64>, most: u64, wrong: u64, images: bool, place: Option<bloodmoon.wire.PointerPlace>, placed: Option<bloodmoon.wire.PointerPlace>, shapes: u32,
 }
 
 priv fn screen(number: u16, size: bloodmoon.picture.Size) -> bloodmoon.mac.capture.Shown {
@@ -33,7 +33,7 @@ priv fn screen(number: u16, size: bloodmoon.picture.Size) -> bloodmoon.mac.captu
 priv fn new_stage() -> Stage {
     Stage {
         screens: [screen(1, SMALL)], changes: 1, opening: Opening { display: 0, size: SMALL, codec: .Hevc420, pointer: false, times: 0, is_open: false }, waits: .None, over: .None, blank: false,
-        out: [], most: 0, wrong: 0, images: true, place: .None, shapes: 0,
+        out: [], most: 0, wrong: 0, images: true, place: .None, placed: .None, shapes: 0,
     }
 }
 
@@ -93,7 +93,8 @@ priv layer MadeUpScreen: bloodmoon.mac.capture.Screens, bloodmoon.mac.capture.Ca
     fn set_blank(on: bool) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.blank = on }) }
     fn set_screens(all: Vec<bloodmoon.mac.capture.Shown>) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.screens = all.clone(); s.changes += 1 }) }
     fn set_images(on: bool) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.images = on }) }
-    fn move_pointer(x: i32) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.place = .Some(bloodmoon.wire.PointerPlace { shape: 1, x, y: 5, on: 1 }) }) }
+    fn move_pointer(x: i32) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.place = .Some(bloodmoon.wire.PointerPlace { shape: 1, x, y: 5, on: 1 }); s.placed = s.place }) }
+    fn forget() { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.shapes = 0; s.place = s.placed }) }
     fn opened() -> Opening { std.sync.Shared.with_mutex<Stage, Opening>(stage, { mut s => s.opening }) }
     fn held() -> (u64, u64) { std.sync.Shared.with_mutex<Stage, (u64, u64)>(stage, { mut s => (s.out.len(), s.most) }) }
     fn wrong() -> u64 { std.sync.Shared.with_mutex<Stage, u64>(stage, { mut s => s.wrong }) }

@@ -322,7 +322,7 @@ test "the encoder gives every picture back, also when it refuses it or is closed
 }
 
 @target(os: "macos") @timeout(ms: 120_000)
-test "the encoder proves full colour, and keeps columns of red and blue apart" {
+test "the encoder proves full colour, and its stream says 4:4:4 at each size" {
     provide { std.Unsafe, Apple, Brush, bloodmoon.mac.threads.Threads, VideoToolbox(0) } {
         let begun = clock_us()
         let can = Encoder.has_full_color()
@@ -358,6 +358,21 @@ test "the encoder proves full colour, and keeps columns of red and blue apart" {
             Encoder.close()
             Apple.release(sharp)
         }
+    }
+}
+
+priv fn came_out(move outcome: Outcome) -> Option<Coded> { .Some(Coded { shown_us: 0, submitted_us: 0, encoded_us: 0, outcome: move outcome }) }
+test "only a clear no about full colour is remembered" {
+    provide { std.sys.Host } {
+        let size = bloodmoon.picture.Size { width: 640, height: 360 }
+        assert (try proof_of(came_out(.Frame { data: clip("apple444")?[0].clone(), token: .None }), size)) == .Ok(true)
+        // It made something else, or something that nobody can read.
+        assert (try proof_of(came_out(.Frame { data: clip("apple")?[0].clone(), token: .None }), size)) == .Ok(false)
+        assert (try proof_of(came_out(.Frame { data: [], token: .None }), size)) == .Ok(false)
+        // The system failed, left it out, or never answered.
+        assert (try proof_of(came_out(.LeftOut { code: -12912 }), size)) == .Err(.System { code: -12912 })
+        assert (try proof_of(came_out(.LeftOut { code: 0 }), size)) == .Err(.System { code: 0 })
+        assert (try proof_of(.None, size)) == .Err(.System { code: 0 })
     }
 }
 
@@ -410,7 +425,7 @@ test "over thousands of pictures nothing grows, and only the first is complete" 
             if i % 10 == 9 { opened.push(footprint() / 1024) }
         }
         let _ = dbg("KiB in use after each 10 times of opening: $opened")
-        assert opened[5] < opened[1] + 4000
+        assert opened[5] < opened[1] + 1000
         Apple.release(sharp)
     }
 }

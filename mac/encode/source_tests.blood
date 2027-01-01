@@ -395,3 +395,57 @@ test "a repair that comes out broken is asked for again at once, and after three
         }
     }
 }
+
+@target(os: "macos")
+test "the next viewer hears the pointer's image and place again" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            Studio.move_pointer(7)
+            let _ = drain()?
+            assert brief(show_next(1)?) == "stream1 1<0 shape1 pointer1"
+            assert brief(show_next(2)?) == "2<1"
+            // It hasn't moved since, and this viewer has nothing yet.
+            bloodmoon.seams.HostSource.stop()
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            assert brief(show_next(3)?) == "stream2 3<0 shape1 pointer1"
+        }
+    }
+}
+
+/// How long `next` waits when it may wait for 40 ms.
+priv fn waited() -> u64 needs { bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource } {
+    let begun = bloodmoon.seams.PacketClock.now_us()
+    assert (try bloodmoon.seams.HostSource.next(40_000)) == .Ok(.None)
+    bloodmoon.seams.PacketClock.now_us() - begun
+}
+
+@target(os: "macos")
+test "a wait lasts while nothing can be done: before the first picture, while it is held, and after the person's stop" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        provide { bloodmoon.mac.decode.MacClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(bell) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            // A repair is due, and there is no picture for it.
+            bloodmoon.seams.HostSource.build_on(5)
+            assert waited() > 30_000
+            Studio.show(1, 1)
+            let _ = drain()?
+            bloodmoon.seams.HostSource.hold(true)
+            bloodmoon.seams.HostSource.build_on(0)
+            assert waited() > 30_000
+            bloodmoon.seams.HostSource.hold(false)
+            let _ = drain()?
+            Studio.end_capture(.StoppedHere)
+            let _ = drain()?
+            // Past the time for a new try, which never comes.
+            bloodmoon.mac.threads.wait_for(bell, 1_100_000)
+            assert waited() > 30_000
+        }
+        bloodmoon.mac.threads.Threads.drop_bell(bell)
+    }
+}

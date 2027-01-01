@@ -361,8 +361,14 @@ priv fn prove_full_color() -> bool needs { std.Unsafe, Apple } fails { NoCoder }
     d.encode(buffer, 0, .Complete)
     Apple.release(buffer)
     let _ = Apple.complete(d.session, NO_TIME)
-    let .Some(coded) = d.take() else { return false }
-    let .Frame { data, .. } = coded.outcome else { return false }
+    proof_of(d.take(), size)?
+}
+
+/// What the made-up picture's stream says. A picture that didn't come out says nothing about this Mac, so that is no answer.
+priv fn proof_of(move coded: Option<Coded>, size: bloodmoon.picture.Size) -> bool fails { NoCoder } {
+    let .Some(c) = move coded else { fail .System { code: 0 } }
+    let Coded { outcome, .. } = move c
+    let data: Vec<u8> = match move outcome { .Frame { data, .. } => data, .LeftOut { code } => fail .System { code } }
     let h = bloodmoon.stream.Hevc.new()
     let .Ok(plan) = try h.plan(data) else { return false }
     plan.instant && plan.sps.chroma == 3 && plan.sps.luma_bits == 8 && plan.sps.chroma_bits == 8 && plan.sps.shown == size

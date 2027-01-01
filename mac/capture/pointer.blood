@@ -11,4 +11,6 @@ pub service PointerDesk {
     /// An image that `place` names and that wasn't given yet. Ask before `place`. Numbers begin at 1 and rise for as long as the program runs, and the same image keeps its
     /// number for at least 256 others. At most 10 new ones a second.
     fn shape() -> Option<bloodmoon.wire.PointerImage>;
+    /// Somebody else watches now, who has no image yet: each one is given again, with a new number, and the place is said again.
+    fn forget();
 }
