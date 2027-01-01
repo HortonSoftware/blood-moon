@@ -1,0 +1,281 @@
+/// Clips of Apple's encoder, read as a host would. `mac/decode/clips/make.sh` says what was asked for when they were made.
+namespace bloodmoon.annexb
+
+priv fn announced(codec: bloodmoon.wire.Codec) -> bloodmoon.wire.StreamConfig {
+    let size = bloodmoon.picture.Size { width: 640, height: 360 }
+    let color = bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
+    bloodmoon.wire.StreamConfig { config: 1, codec, size, screen: size, rate: 60, color }
+}
+
+/// The frames of a clip, the first at 0.
+priv fn clip(name: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("mac/decode/clips/$name.clip")?
+    bloodmoon.stream.frames(data).map { s => data[s.from..s.to].to_vec() }
+}
+
+priv fn begun(codec: bloodmoon.wire.Codec) -> Chain {
+    let c = Chain.new()
+    c.begin(announced(codec))
+    c
+}
+
+/// Frames `from` to `to` of a clip, one at a time, with nothing asked that matters. Their bases. `tokens` are the frames that had one; a token is one less than the number.
+priv fn play(mut c: Chain, frames: Vec<Vec<u8>>, from: u32, to: u32, tokens: Vec<u32>) -> Vec<u32> fails { NotSent } {
+    let out: Vec<u32> = []
+    for n in from..=to {
+        let _ = c.next()
+        let link = c.came(frames[n.to_u64() - 1], token_of(tokens, n))?
+        assert link.frame == n
+        out.push(link.base)
+    }
+    out
+}
+priv fn token_of(tokens: Vec<u32>, n: u32) -> Option<i64> { if tokens.contains(n) { .Some(n.to_i64() - 1) } else { .None } }
+
+priv fn refused(mut c: Chain, data: [u8]) -> Option<NotSent> {
+    try { let _ = c.came(data, .None)?; Option<NotSent>.None } catch { e => .Some(e) }
+}
+
+priv fn unwritten(mut out: Vec<u8>, sets: Vec<Vec<u8>>, data: [u8]) -> Option<BadPicture> {
+    try { write(mut out, sets, data, true)?; Option<BadPicture>.None } catch { e => .Some(e) }
+}
+
+/// The units of a frame as Apple gives them: the parameter sets on their own, and the rest with lengths.
+priv fn as_apple(frame: Vec<u8>) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let sets: Vec<Vec<u8>> = []
+    let data: Vec<u8> = []
+    for s in bloodmoon.stream.units(frame) {
+        let unit = frame[s.from..s.to]
+        let kind = kind_of(unit)
+        if kind >= 32 && kind <= 34 { sets.push(unit.to_vec()) } else {
+            let n = unit.len()
+            for shift in [24u64, 16, 8, 0] { data.push(((n >> shift) & 255).to_u8()) }
+            data.push_bytes(unit)
+        }
+    }
+    (sets, data)
+}
+
+test "lengths become start codes, and a length that is too long is refused" {
+    let sets: Vec<Vec<u8>> = [b"\x40\x01\x0a".to_vec(), b"\x42\x01\x0b".to_vec(), b"\x44\x01\x0c".to_vec()]
+    let two = b"\x00\x00\x00\x03\x4e\x01\x05\x00\x00\x00\x04\x26\x01\xaf\x07"
+    let out: Vec<u8> = []
+    write(mut out, sets, two, true)?
+    assert out == b"\x00\x00\x00\x01\x40\x01\x0a\x00\x00\x00\x01\x42\x01\x0b\x00\x00\x00\x01\x44\x01\x0c\x00\x00\x00\x01\x4e\x01\x05\x00\x00\x00\x01\x26\x01\xaf\x07"
+    // Parameter sets only go in front of a complete picture, and then all three.
+    let plain: Vec<u8> = []
+    write(mut plain, sets, two, false)?
+    assert plain == b"\x00\x00\x00\x01\x4e\x01\x05\x00\x00\x00\x01\x26\x01\xaf\x07"
+    assert unwritten(mut plain, sets[..2].to_vec(), two) == .Some(.SetsMissing)
+    let wrong: Vec<Vec<u8>> = [[], b"\x00\x00\x00".to_vec(), b"\x00\x00\x00\x04\x26\x01\xaf".to_vec(), b"\xff\xff\xff\xff\x26\x01\xaf".to_vec(), b"\x00\x00\x00\x02\x26\x01".to_vec(),
+        b"\x00\x00\x00\x03\x26\x01\xaf\x00\x00".to_vec(), b"\x00\x00\x00\x03\x26\x01\xaf\x00\x00\x00\x04\x26\x01\xaf".to_vec()]
+    for bad in wrong {
+        assert unwritten(mut plain, sets, bad) == .Some(.Length)
+    }
+    assert plain.len() == 15
+
+    // The frames of a clip, taken apart as Apple gives them, come out as the same file.
+    provide { std.sys.Host } {
+        let again: Vec<u8> = []
+        for f in clip("apple")? {
+            let (own, data) = as_apple(f)
+            write(mut again, own, data, !own.is_empty())?
+        }
+        assert again == std.sys.Fs.read("mac/decode/clips/apple.clip")?
+    }
+}
+
+test "a frame's base is what it really uses" {
+    provide { std.sys.Host } {
+        for (name, codec) in [("apple", bloodmoon.wire.Codec.Hevc420), ("apple444", .Hevc444)] {
+            let frames = clip(name)?
+            let c = begun(codec)
+            // Frame 20 came from 15, as a repair, and frame 24 is complete.
+            assert play(mut c, frames, 1, 27, [])? == [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 15, 20, 21, 22, 0, 24, 25, 26]
+            // Another encoder begins. The numbers go on, and nothing builds on what the last one made.
+            c.begin(announced(codec))
+            assert refused(mut c, frames[1]) == .Some(.Unreadable(.NoParameters))
+            assert c.came(frames[0], .None)? == Link { frame: 28, base: 0 }
+            assert c.came(frames[1], .None)? == Link { frame: 29, base: 28 }
+        }
+        // A complete picture that doesn't bring its parameter sets is no beginning.
+        let frames = clip("apple")?
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 1, [])?
+        let (_, data) = as_apple(frames[23])
+        let bare: Vec<u8> = []
+        write(mut bare, [], data, false)?
+        assert refused(mut c, bare) == .Some(.NotComplete) && c.next() == .Complete
+    }
+}
+
+test "after a loss only what the viewer has is built on" {
+    provide { std.sys.Host } {
+        // The clip itself: the encoder made frame 20 for a viewer that has frame 17, and it had tokens for 1 and 15.
+        let frames = clip("apple")?
+        let c = begun(.Hevc420)
+        assert c.next() == .Complete
+        let _ = c.came(frames[0], .Some(0))?
+        let _ = play(mut c, frames, 2, 18, [15])?
+        assert c.next() == .None
+        // Frame 19 is in the encoder when the news comes, so it still builds on 18. The repair is asked for once, also when the viewer repeats itself.
+        c.build_on(17)
+        assert c.next() == .From([14])
+        c.build_on(17)
+        assert c.next() == .None
+        assert refused(mut c, frames[18]) == .Some(.BaseMissing)
+        assert c.next() == .None
+        // Nobody has seen frame 19, so the repair gets its number.
+        assert c.came(frames[19], .None)? == Link { frame: 19, base: 15 }
+        assert c.came(frames[20], .None)? == Link { frame: 20, base: 19 }
+        assert c.next() == .None
+
+        // What builds on lost frames isn't sent, even when nobody asked for a repair in time. Then only a complete picture is sure.
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 19, [1, 15])?
+        c.build_on(14)
+        let asked = c.next()
+        // Frame 15 was lost, and the encoder has thrown frame 1 away.
+        assert asked == .Complete
+        assert refused(mut c, frames[19]) == .Some(.BaseMissing)
+        assert c.next() == .Complete
+
+        // A repair that the encoder left out is asked for again. Here frame 13 has a made-up token as well.
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 19, [13, 15])?
+        c.build_on(17)
+        assert c.next() == .From([12, 14])
+        c.left_out()
+        assert c.next() == .From([12, 14])
+        // The encoder was told of 15 and would take it, so it isn't asked for 13 alone.
+        c.build_on(14)
+        assert c.next() == .Complete
+        // A viewer that has nothing, or that names a frame that never was, gets a complete picture.
+        for good in [0u32, 99] {
+            let c = begun(.Hevc420)
+            let _ = play(mut c, frames, 1, 19, [15])?
+            c.build_on(good)
+            assert c.next() == .Complete
+        }
+    }
+}
+
+test "a refresh that the encoder couldn't do ends in a complete picture" {
+    provide { std.sys.Host } {
+        // In this clip frame 18 was asked to be a refresh. It came out complete, and 19 to 21 name pictures from before it. Frame 22 was asked for as complete.
+        let frames = clip("apple_broken")?
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 17, [15])?
+        c.build_on(16)
+        assert c.next() == .From([14])
+        // Frame 18 is right, and yet the next one has to be complete. Frame 19 is in the encoder already.
+        assert c.next() == .None
+        assert c.came(frames[17], .Some(17))? == Link { frame: 18, base: 0 }
+        assert c.next() == .Complete
+        assert refused(mut c, frames[18]) == .Some(.Unreadable(.NoReference))
+        assert c.next() == .None
+        assert c.came(frames[21], .None)? == Link { frame: 19, base: 0 }
+        assert c.came(frames[22], .None)? == Link { frame: 20, base: 19 }
+        assert c.next() == .None
+
+        // Any failure of our reader does it, without a loss too.
+        for (at, why) in [(18u64, bloodmoon.stream.StreamError.NoReference), (19, .Damaged), (20, .NoReference)] {
+            let c = begun(.Hevc420)
+            let _ = play(mut c, frames, 1, 18, [])?
+            assert c.next() == .None
+            assert refused(mut c, frames[at]) == .Some(.Unreadable(why))
+            assert c.next() == .Complete && c.next() == .None
+        }
+    }
+}
+
+test "a frame older than fifteen isn't built on" {
+    provide { std.sys.Host } {
+        // Each frame was acknowledged when it was 12 frames old, too late for this encoder. Frame 50 was asked for when everything after 38 was lost, and builds on frame 1.
+        let frames = clip("apple_far")?
+        let tokens: Vec<u32> = [1]
+        for n in 13u32..50 { if n % 2 == 1 { tokens.push(n) } }
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 49, tokens)?
+        c.build_on(16)
+        // Exactly 15 older, and still in the encoder, which had been told of it.
+        assert c.next() == .From([0])
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 49, tokens)?
+        c.build_on(17)
+        assert c.next() == .Complete
+        c.left_out()
+        c.build_on(38)
+        assert c.next() == .Complete
+        assert refused(mut c, frames[49]) == .Some(.BaseMissing)
+        // For a viewer that has nothing newer than frame 1 it would be right.
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 49, tokens)?
+        c.build_on(1)
+        assert c.next() == .From([0])
+        assert c.came(frames[49], .None)? == Link { frame: 50, base: 1 }
+        // Without a loss it is too old as well.
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 49, tokens)?
+        let _ = c.next()
+        assert refused(mut c, frames[49]) == .Some(.TooOld)
+        assert c.next() == .Complete
+    }
+}
+
+test "the encoder hears once of each frame that arrived" {
+    provide { std.sys.Host } {
+        let frames = clip("apple")?
+        let c = begun(.Hevc420)
+        let _ = play(mut c, frames, 1, 18, [13, 15, 17])?
+        // Frame 16 was made from 13 and 15, and not from 17.
+        c.has(16)
+        assert c.next() == .Arrived([12, 14])
+        c.has(16)
+        assert c.next() == .None
+        c.left_out()
+        c.left_out()
+        // What is lost isn't acknowledged, and a repair takes the place of the news.
+        c.build_on(16)
+        c.has(17)
+        assert c.next() == .From([12, 14])
+    }
+}
+
+test "another size than the announced one isn't sent" {
+    provide { std.sys.Host } {
+        let frames = clip("apple")?
+        let right = announced(.Hevc420)
+        let wrong = [right, right, right, right, right]
+        wrong[0].size = bloodmoon.picture.Size { width: 640, height: 368 }
+        wrong[1].codec = .Hevc444
+        wrong[2].color.transfer = .Bt709
+        wrong[3].color.matrix = .Bt601
+        wrong[4].color.range = .Full
+        for stream in wrong {
+            let c = Chain.new()
+            c.begin(stream)
+            let _ = c.next()
+            assert refused(mut c, frames[0]) == .Some(.NotAsAnnounced)
+            // Nor does anything that builds on it.
+            assert c.next() == .Complete
+            assert refused(mut c, frames[1]) is .Some(_)
+            // No number was used up.
+            c.begin(right)
+            assert c.came(frames[0], .None)? == Link { frame: 1, base: 0 }
+        }
+    }
+}
+
+test "a picture is never shown after it was encoded" {
+    // Shown 3 ms ago by the display's clock, which has nothing to do with ours.
+    assert shown_at(1_000_000, 77_000, 74_000) == 997_000
+    // A time that is still to come counts as now, and one from before our clock began as its beginning.
+    assert shown_at(1_000_000, 77_000, 85_000) == 1_000_000
+    assert shown_at(1_000, 77_000, 7_000) == 0
+    let l = Link { frame: 7, base: 6 }
+    let f = l.frame(3, 500, 900, [1, 2])
+    assert f == bloodmoon.wire.Frame { config: 3, frame: 7, base: 6, shown_us: 500, encoded_us: 900, data: [1, 2] }
+    let late = l.frame(3, 901, 900, [1, 2])
+    assert late.shown_us == 900 && late.encoded_us == 900
+}

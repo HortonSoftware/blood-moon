@@ -1,0 +1,277 @@
+/// Which frames came out of Apple's encoder, what each one was made from, and how a loss is mended. What counts is what the stream says,
+/// read as a viewer reads it, and not what the encoder was asked for. See "After a loss" in docs/MACHOST.md.
+namespace bloodmoon.annexb
+
+/// A frame may build on one that is at most this much older than the newest that the viewer has: viewers on a Mac remember 16.
+pub const MOST_BACK: u32 = 15
+
+/// How many frames since the last complete picture are remembered. A viewer that is further behind gets a complete picture.
+priv const REMEMBERED: u64 = 256
+
+/// Why a frame must not be sent. It gets no number. What to ask for next is in `Chain.next`.
+@derive(Copy, Eq, Show)
+pub enum NotSent {
+    /// Another size, colour, depth or chroma than announced. This choice of the encoder's won't do.
+    NotAsAnnounced,
+    /// No viewer can decode it.
+    Unreadable(bloodmoon.stream.StreamError),
+    /// It needs no other frame, and yet decoding can't begin with it.
+    NotComplete,
+    /// It builds on a frame that the viewer doesn't have.
+    BaseMissing,
+    /// It builds on a frame that a viewer on a Mac has forgotten.
+    TooOld,
+}
+
+/// What to ask of the encoder for the next picture.
+@derive(Eq, Show)
+pub enum Repair {
+    None,
+    /// An ordinary picture, and these tokens in `AcknowledgedLTRTokens`: the encoder may keep those frames for a repair.
+    Arrived(Vec<i64>),
+    /// `ForceLTRRefresh`, with these tokens in `AcknowledgedLTRTokens`.
+    From(Vec<i64>),
+    /// `ForceKeyFrame`.
+    Complete,
+}
+
+/// A frame that was sent.
+priv struct Sent {
+    /// What it was made from.
+    uses: Vec<u32>,
+    token: Option<i64>,
+    /// Others may build on it: as far as we know, the viewer has it or will have it.
+    good: bool = true,
+    /// The viewer said so.
+    arrived: bool = false,
+    /// The encoder was told that it arrived.
+    told: bool = false,
+}
+
+/// What the stream needs before it can go on.
+@derive(Copy, Eq)
+priv enum Need { Nothing, Refresh, Complete }
+
+/// What was asked for a picture that hasn't come out yet.
+@derive(Eq)
+priv enum Asked {
+    Ordinary,
+    /// The frames that it may build on.
+    From(Vec<u32>),
+    Complete,
+}
+
+/// The state between frames, for as long as the host runs. One encoder after the other.
+pub struct Chain {
+    priv stream: Option<bloodmoon.wire.StreamConfig>,
+    priv hevc: bloodmoon.stream.Hevc,
+    /// The last number that was given.
+    priv newest: u32,
+    /// The frames up to `newest`, from the last complete picture on.
+    priv sent: Vec<Sent>,
+    /// Which frame lies in each place of `hevc`, or 0 for one that wasn't sent.
+    priv places: Vec<u32>,
+    /// What the encoder still keeps, as its newest frame says.
+    priv kept: Vec<u32>,
+    priv need: Need,
+    /// One for each picture in the encoder, the oldest first.
+    priv asked: Vec<Asked>,
+}
+
+pub fn Chain.new() -> Chain {
+    Chain { stream: .None, hevc: bloodmoon.stream.Hevc.new(), newest: 0, sent: [], places: [], kept: [], need: .Complete, asked: [] }
+}
+
+/// A new encoder begins, for what was announced as `stream`. Nothing builds on earlier frames, and the numbers go on rising.
+pub fn Chain.begin(mut c: Chain, stream: bloodmoon.wire.StreamConfig) {
+    c.stream = .Some(stream)
+    c.hevc = bloodmoon.stream.Hevc.new()
+    c.sent = []
+    c.places = []
+    c.kept = []
+    c.need = .Complete
+    c.asked = []
+}
+
+/// What to ask of the encoder for the picture that goes in now. Each call stands for one picture, which then ends in `came` or in `left_out`.
+pub fn Chain.next(mut c: Chain) -> Repair {
+    // A repair that is still in the encoder isn't asked for twice, unless it may build on what has been lost since.
+    let asked = match c.need {
+        .Nothing => true
+        .Refresh => c.asked.any({ a => match a { .Ordinary => false, .From(frames) => frames.all({ f => c.is_good(f) }), .Complete => true } })
+        .Complete => c.asked.any({ a => a == .Complete })
+    }
+    if asked {
+        c.asked.push(.Ordinary)
+        if c.need != .Nothing { return .None }
+        let news = c.kept_ones { s => s.good && s.arrived && !s.told }
+        return if news.is_empty() { .None } else { .Arrived(c.tell(news)) }
+    }
+    if c.need == .Refresh {
+        let frames = c.trusted()
+        if !frames.is_empty() {
+            c.asked.push(.From(frames.clone()))
+            return .From(c.tell(frames))
+        }
+    }
+    c.asked.push(.Complete)
+    .Complete
+}
+
+/// Reads a frame that came out of the encoder, as `write` made it, and also one that `write` refused. Gives its number and its base, or the reason not to
+/// send it. `token` is the encoder's name for a frame that it keeps for longer.
+pub fn Chain.came(mut c: Chain, data: [u8], token: Option<i64>) -> Link fails { NotSent } {
+    let asked: Asked = if c.asked.is_empty() { .Ordinary } else { c.asked.remove(0) ?? .Ordinary }
+    let base = c.read(data, token) catch { e => {
+        // Frames that went in before a repair was asked for still build on what is lost, and say nothing about the repair.
+        let before = asked == .Ordinary && c.need != .Nothing && (e == .BaseMissing || e == .TooOld)
+        if !before { c.need = .Complete }
+        fail e
+    } }
+    if base == 0 {
+        c.need = match asked {
+            .Complete => .Nothing
+            // The encoder couldn't do the refresh. This frame is right, and the ones after it name pictures from before it.
+            .From(_) => .Complete
+            .Ordinary => if c.need == .Complete { .Complete } else { .Nothing }
+        }
+    } else if c.need == .Refresh {
+        c.need = .Nothing
+    }
+    Link { frame: c.newest, base }
+}
+
+/// The encoder gave nothing for its oldest picture, or refused it. What was asked for with that picture is asked for again: that is
+/// right whether the encoder remembers it or not. Seen once at 1080p: it did, and the next picture that came was the refresh.
+pub fn Chain.left_out(mut c: Chain) {
+    if !c.asked.is_empty() { c.asked.drop_front(1) }
+}
+
+/// The viewer has `good` and not what came after it. 0 when it has nothing.
+pub fn Chain.build_on(mut c: Chain, good: u32) {
+    let made = c.made_from(good)
+    let oldest = std.u32.saturating_sub(good, MOST_BACK)
+    for i in 0..c.sent.len() { c.sent[i].good = made[i] && c.number(i) >= oldest }
+    if c.need == .Nothing { c.need = .Refresh }
+}
+
+/// The viewer has this frame and everything it was made from: it may be acknowledged. Nothing lost has to have come before.
+pub fn Chain.has(mut c: Chain, frame: u32) {
+    if !c.is_good(frame) { return }
+    let made = c.made_from(frame)
+    for i in 0..c.sent.len() { if made[i] { c.sent[i].arrived = true } }
+}
+
+priv fn Chain.read(mut c: Chain, data: [u8], token: Option<i64>) -> u32 fails { NotSent } {
+    let .Some(stream) = c.stream else { fail .NotAsAnnounced }
+    let p = c.hevc.plan(data) catch { e => fail .Unreadable(e) }
+    while c.places.len() < p.slots.to_u64() { c.places.push(0) }
+    let place = p.slot.to_u64()
+    c.places[place] = 0
+    c.kept = []
+    for r in p.refs {
+        let frame = c.places[r.slot.to_u64()]
+        if frame != 0 { c.kept.push(frame) }
+    }
+    if !as_announced(stream, p.sps) { fail .NotAsAnnounced }
+    let uses: Vec<u32> = []
+    for list in [p.before, p.after, p.long] { for i in list { uses.push(c.places[p.refs[i.to_u64()].slot.to_u64()]) } }
+    let base: u32 = 0
+    if uses.is_empty() {
+        if !p.instant || !p.intra || !brings_sets(data) { fail .NotComplete }
+        c.sent = []
+    } else {
+        for f in uses {
+            if !c.is_good(f) { fail .BaseMissing }
+            base = std.num.max(base, f)
+        }
+        if c.newest_good() - base > MOST_BACK { fail .TooOld }
+    }
+    if c.sent.len() >= REMEMBERED { c.sent.drop_front(1) }
+    c.sent.push(Sent { uses, token })
+    c.newest += 1
+    c.places[place] = c.newest
+    base
+}
+
+/// The number of `sent[i]`.
+priv fn Chain.number(c: Chain, i: u64) -> u32 { c.newest - (c.sent.len() - 1 - i).to_u32() }
+
+/// Where `frame` is in `sent`.
+priv fn Chain.find(c: Chain, frame: u32) -> Option<u64> {
+    if frame == 0 || frame > c.newest { return .None }
+    let back = (c.newest - frame).to_u64()
+    if back < c.sent.len() { .Some(c.sent.len() - 1 - back) } else { .None }
+}
+
+priv fn Chain.is_good(c: Chain, frame: u32) -> bool { if c.find(frame) is .Some(i) { c.sent[i].good } else { false } }
+
+priv fn Chain.newest_good(c: Chain) -> u32 {
+    for back in 1..=c.sent.len() {
+        let i = c.sent.len() - back
+        if c.sent[i].good { return c.number(i) }
+    }
+    0
+}
+
+/// Which of `sent` are `frame` or something that it was made from.
+priv fn Chain.made_from(c: Chain, frame: u32) -> Vec<bool> {
+    let made = Vec.filled(c.sent.len(), false)
+    let .Some(last) = c.find(frame) else { return made }
+    made[last] = true
+    for back in 0..=last {
+        let i = last - back
+        if !made[i] { continue }
+        for f in c.sent[i].uses { if c.find(f) is .Some(k) { made[k] = true } }
+    }
+    made
+}
+
+/// The frames that the encoder keeps, can be told of and that fit, the oldest first. At most 15, because HEVC keeps no more, and the encoder reads 16 tokens.
+priv fn Chain.kept_ones(c: Chain, fits: fn(Sent) -> bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for f in c.kept { if c.find(f) is .Some(i) { if c.sent[i].token is .Some(_) && fits(c.sent[i]) { out.push(f) } } }
+    out.sort()
+    out
+}
+
+/// The frames that a refresh may build on, or none when a refresh could go wrong.
+priv fn Chain.trusted(c: Chain) -> Vec<u32> {
+    let frames = c.kept_ones { s => s.good }
+    if frames.is_empty() { return [] }
+    // The encoder takes the newest frame that it was ever told of, and not only from the last list.
+    let told = c.kept_ones { s => s.told }
+    if !told.is_empty() && told[told.len() - 1] > frames[frames.len() - 1] { return [] }
+    frames
+}
+
+/// The tokens of `frames`, which count as told from now on.
+priv fn Chain.tell(mut c: Chain, frames: Vec<u32>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for f in frames {
+        let .Some(i) = c.find(f) else { continue }
+        c.sent[i].told = true
+        if c.sent[i].token is .Some(t) { out.push(t) }
+    }
+    out
+}
+
+/// Whether a viewer can begin with this frame alone.
+priv fn brings_sets(data: [u8]) -> bool {
+    let found: u8 = 0
+    for s in bloodmoon.stream.units(data) {
+        let kind = kind_of(data[s.from..s.to])
+        if kind >= 32 && kind <= 34 { found = found | (1u8 << (kind - 32)) }
+    }
+    found == 7
+}
+
+/// Size, layout and colour are what the viewer was told. Apple's encoder states its colour, so one that it doesn't state is wrong too: a viewer on a Mac would show
+/// another curve without a word, and one on Windows refuses it.
+priv fn as_announced(want: bloodmoon.wire.StreamConfig, s: bloodmoon.stream.Sps) -> bool {
+    let chroma: u32 = match want.codec { .Hevc420 => 1, .Hevc444 => 3, .H264 => return false }
+    let matrix: u32 = match want.color.matrix { .Bt709 => 1, .Bt601 => 6, .Rgb => return false }
+    let transfer: u32 = match want.color.transfer { .Srgb => 13, .Bt709 => 1 }
+    let color = bloodmoon.stream.StatedColor { primaries: 1, transfer, matrix, full: want.color.range == .Full }
+    s.chroma == chroma && s.luma_bits == 8 && s.chroma_bits == 8 && s.shown == want.size && s.left == 0 && s.top == 0 && s.color == .Some(color)
+}

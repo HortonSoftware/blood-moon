@@ -1,0 +1,76 @@
+/// From what Apple's encoder gives to a frame of the wire. No system calls.
+namespace bloodmoon.annexb
+
+/// Why a compressed picture can't be written.
+@derive(Copy, Eq, Show)
+pub enum BadPicture {
+    /// Nothing in it, or a length that doesn't fit.
+    Length,
+    /// A complete picture without its VPS, SPS or PPS.
+    SetsMissing,
+}
+
+/// The kinds of the three parameter sets, in the order in which a decoder wants them: VPS, SPS, PPS.
+priv const SET_KINDS: [u8; 3] = [32, 33, 34]
+
+/// The kind of a unit, which begins with the two bytes of its header.
+priv fn kind_of(unit: [u8]) -> u8 { (unit[0] >> 1) & 63 }
+
+/// One compressed picture of Apple's, with 4-byte lengths, as the wire has it: start codes, and in front of a complete one its parameter
+/// sets. After a failure `out` is as before. The encoder has built on the picture all the same, so `Chain.came` must hear of it.
+pub fn write(mut out: Vec<u8>, sets: [Vec<u8>], data: [u8], complete: bool) fails { BadPicture } {
+    let before = out.len()
+    try { put(mut out, sets, data, complete)? } catch { e => {
+        out.truncate(before)
+        fail e
+    } }
+}
+
+priv fn put(mut out: Vec<u8>, sets: [Vec<u8>], data: [u8], complete: bool) fails { BadPicture } {
+    if complete {
+        for kind in SET_KINDS {
+            let found = false
+            for s in sets {
+                if s.len() < 3 || kind_of(s) != kind { continue }
+                put_unit(mut out, s)
+                found = true
+            }
+            if !found { fail .SetsMissing }
+        }
+    }
+    if data.is_empty() { fail .Length }
+    let at: u64 = 0
+    while at < data.len() {
+        if data.len() - at < 4 { fail .Length }
+        let len = (data[at].to_u64() << 24) | (data[at + 1].to_u64() << 16) | (data[at + 2].to_u64() << 8) | data[at + 3].to_u64()
+        at += 4
+        // A viewer on a Mac refuses a frame with a unit of less than 3 bytes.
+        if len < 3 || len > data.len() - at { fail .Length }
+        put_unit(mut out, data[at..at + len])
+        at += len
+    }
+}
+
+priv fn put_unit(mut out: Vec<u8>, unit: [u8]) {
+    out.push_bytes(b"\x00\x00\x00\x01")
+    out.push_bytes(unit)
+}
+
+/// When the screen showed a picture, on our own clock. Apple says it on another one: `display_us` is the picture's time there, and
+/// `display_now_us` is what that clock says at `now_us`. Never later than now, and work it out for each picture.
+pub fn shown_at(now_us: u64, display_now_us: u64, display_us: u64) -> u64 {
+    std.u64.saturating_sub(now_us, std.u64.saturating_sub(display_now_us, display_us))
+}
+
+/// A frame that came out: its number, and what it was made from.
+@derive(Copy, Eq, Show)
+pub struct Link {
+    pub frame: u32,
+    /// The newest frame that it really uses, or 0 for a complete picture.
+    pub base: u32,
+}
+
+/// The frame as the wire has it. `data` is what `write` made. A viewer refuses a picture that was shown after it was encoded, so that is never said.
+pub fn Link.frame(l: Link, config: u16, shown_us: u64, encoded_us: u64, move data: Vec<u8>) -> bloodmoon.wire.Frame {
+    bloodmoon.wire.Frame { config, frame: l.frame, base: l.base, shown_us: std.num.min(shown_us, encoded_us), encoded_us, data: move data }
+}

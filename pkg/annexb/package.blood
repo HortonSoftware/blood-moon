@@ -1,0 +1,7 @@
+/// What Apple's encoder gives, as the wire has it, and which of its frames the next one may build on.
+Package {
+    name: "bloodmoon.annexb"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.stream" }]
+}
