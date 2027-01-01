@@ -202,6 +202,8 @@ pub fn Chain.new() -> Chain
 pub fn Chain.came(mut c: Chain, data: [u8], token: Option<i64>) -> Link fails { NotSent }
 /// The viewer has `good` and not what came after it.
 pub fn Chain.build_on(mut c: Chain, good: u32)
+/// The viewer has this frame and everything it was made from: it may be acknowledged. Nothing lost has to have come before.
+pub fn Chain.has(mut c: Chain, frame: u32)
 /// What to ask of the encoder next.
 pub fn Chain.next(c: Chain) -> Repair
 
@@ -322,7 +324,8 @@ pub enum KeyStyle { Pc, Mac }
 - **The style must not get lost.** When the connection breaks, the viewer blanks what wasn't confirmed (`pkg/session/viewer.blood:381`), and a resumed session isn't told `Computer` again (`pkg/session/host.blood:445-450`). So `Viewer` keeps the wished style and what `Computer` said, and puts `Keys` into the
   input stream at `Computer(.Mac)` and after each resumed `Connected`, before any key. The app's `MacKeyboard` changes its own style at the same moment, after letting go of everything, and not before.
 - **`Keys` also counts while the viewer only looks.** Both sides drop input then (`pkg/session/viewer.blood:276`, `pkg/session/host.blood:654`), and the two streams don't wait for each other, so a `Keys` sent when looking ends could still be dropped. It presses nothing, so both let it through.
-- `Viewer.input` checks against its own newest version, not the agreed one (`pkg/session/viewer.blood:277`). For `Keys` it must check the agreed one.
+- `Viewer.input` checks against the agreed version, for every event (done in A1).
+- Until the Windows host says `Computer(.Windows)`, a missing `Computer` means Windows at version 5 too. **Nothing is released between A1 and A2:** both call themselves version 5.
 
 | Viewer | Host | What happens |
 |---|---|---|
@@ -373,7 +376,8 @@ Codecs: `Hevc420`. `Hevc444` joins after the probe below. **No H.264:** the Wind
 |---|---|
 | At opening | `EnableLowLatencyRateControl`, `RequireHardwareAcceleratedVideoEncoder` |
 | Must be taken, else no encoder | `RealTime`, `ProfileLevel` HEVC Main auto, `AllowFrameReordering` false, `ExpectedFrameRate`, `AverageBitRate`, primaries and matrix BT.709, transfer sRGB |
-| Tried, and noted when refused | `EnableLTR`, `PrioritizeEncodingSpeedOverQuality`, `MaxKeyFrameInterval` 7200 or more, `AllowOpenGOP` false, `MaximumRealTimeFrameRate` |
+| Tried, and noted when refused | `EnableLTR`, `MaxKeyFrameInterval` 7200 or more |
+| Refused in low latency *(measured)* | `PrioritizeEncodingSpeedOverQuality`, `AllowOpenGOP`, `MaximumRealTimeFrameRate` |
 | Never | `DataRateLimits` ([Chromium: not together with low latency](https://raw.githubusercontent.com/chromium/chromium/main/media/gpu/mac/vt_video_encode_accelerator_mac.mm) *(study)*), constant or variable bitrate modes, `MaxFrameDelayCount`, `BaseLayerFrameRateFraction`, look-ahead |
 
 All are in Apple's header: [VTCompressionProperties.h](https://raw.githubusercontent.com/alexey-lysiuk/macos-sdk/main/MacOSX26.5.sdk/System/Library/Frameworks/VideoToolbox.framework/Versions/A/Headers/VTCompressionProperties.h). The most bitrate a viewer can wish for stays 40 Mbit/s.
@@ -381,22 +385,31 @@ All are in Apple's header: [VTCompressionProperties.h](https://raw.githubusercon
 **What comes out.** Lengths become start codes. VPS, SPS and PPS go in front of each complete picture. A frame gets its number when it comes out, because the encoder may drop one. Then the host runs `Hevc.plan` of `pkg/stream/plan.blood:248` over
 it, as a viewer does:
 - `base` is the newest frame that it really uses, and 0 for a complete picture. What we asked of the encoder doesn't count.
-- If the SPS says another size, colour, depth or chroma than we announced, nothing is sent and the next choice is tried. The Windows viewer would refuse it (`win/decode/decoder.blood:105-122`).
+- If the SPS says another size, colour, depth or chroma than we announced, nothing is sent and the next choice is tried. The Windows viewer would refuse it (`win/decode/decoder.blood:105-122`), and a Mac viewer would show a wrong curve without a word. So the curve is compared too.
 
 ### After a loss
 
+Measured on an M5 Max with macOS 27.2.1 (`docs/proofs/macencode.md`), and the reason for the first two rules:
+
 1. `build_on(good)`. To be trusted are `good` and everything that it was made from, if it is at most 15 frames older than `good`: viewers on a Mac remember 16 (`mac/decode/decode.blood:22`).
-2. If one of these is a long-term frame whose token we have: acknowledge only such tokens, and `ForceLTRRefresh`. A small frame.
-3. Else, or when the frame that comes out uses anything else: `ForceKeyFrame`. A large one, and always right.
+2. `ForceLTRRefresh` only when one of these is a long-term frame whose token we have **and** which the encoder still keeps, by `refs` in `Hevc.plan` of the newest frame that came out. Only such tokens are named, at most 16, because the encoder reads no more. A small frame.
+   A refresh that the encoder can't do gives a complete picture that looks right, and then frames that no viewer can decode.
+3. Else `ForceKeyFrame`. A large one, and always right. Also when the frame that comes out uses anything else, when a complete picture comes in answer to a refresh, and after **any** failure of `Hevc.plan` on our own encoder's output, `Damaged` as well as `NoReference`.
 4. On a still screen the kept picture is encoded again at once.
+
+**Small repairs need to hear of arrivals all the time.** The encoder keeps 6 pictures at 4K and at 1080p up to 20 Mbit/s, and 12 to 16 at 720p, 5K and 1080p from 30 Mbit/s on. Until something is acknowledged, a long-term frame comes only about each 10th to 40th. So at the common sizes an acknowledgement has to be back within about 5 frames, or the repair is a complete picture. The reports of `pkg/wire/report.blood` may be the source for it; `Chain` takes such news (`has`), and whether the session hands it on is decided with measured losses at step P.
+
+**The encoder leaves out pictures by itself** when the bitrate is tight, up to six after a complete one. When the last one was left out, `MacSource` encodes the kept picture again, or a still screen stays old.
 
 **A still picture gets sharper** as on Windows: 2.5 frame times after the last change, then every frame time, at most 12 times (`win/encode/threads.blood:336,443`), always with the `shown_us` of the picture itself.
 
 ### Full colour
 
 No page of Apple's promises 4:4:4 from the hardware encoder in the low-latency mode. [A question on Apple's forum](https://developer.apple.com/forums/thread/837412) and [Chromium's change](https://github.com/chromium/chromium/commit/3eaf2f4e5259ef902a25920f85794d2ab4805c4e) say it works on some *(study)*.
-So the host tries it once at the start, without a viewer: convert one made-up picture from BGRA to `444v`, encode it with the profile `HEVC_Main444_AutoLevel`, and look whether it was hardware and whether the SPS says 4:4:4. Only then
-it offers `Hevc444`. Without long-term frames in this mode every repair is a complete picture, and that must be measured before full colour is the default for a Mac.
+So the host tries it once at the start, without a viewer: convert one made-up picture from BGRA to `444v`, encode it with the profile `HEVC_Main444_AutoLevel` and hardware required, and look whether the SPS says 4:4:4. Only then it offers `Hevc444`. (Whether it was hardware can't be asked in low latency: -12900.)
+On an M5 Max it works, as fast as 4:2:0 and with long-term frames. Other chips are open.
+
+**Above 4K low latency is too slow for 60 pictures a second.** On an M5 Max a picture takes 5.5 ms at 1080p, 15.1 ms at 4K, 25.9 ms at 5K (38 a second) and 38.1 ms at 6K (26 a second); several at once don't help. The normal mode takes 11.7 ms at 5K and 15.8 at 6K, but has no long-term frames. First build: a screen above 4K is captured at a size that low latency manages at the wished rate, and the normal mode is compared at step P.
 
 High quality wishes for `Hevc444`. Without it `MacSource` takes 4:2:0 and `PictureUse` says so. No viewer needs a change.
 
@@ -551,7 +564,7 @@ They can change the design, and each is one small program or one letter.
 
 ### 1. Without a Mac
 
-**First these two, one after the other,** because both touch `win/encode/room.blood`, and the rest needs the first one's types:
+**First these two, one after the other** (done; the shared state is `bloodmoon.source.Turn`, and three of D1's tests live in `bloodmoon.source` now), because both touch `win/encode/room.blood`, and the rest needs the first one's types:
 
 | Piece | Package | Tests |
 |---|---|---|
@@ -618,7 +631,7 @@ Then the lead: everything once, on both computers, and the release.
 
 **By anyone on a Mac with our code: everything.** In detail, the largest risks first:
 
-1. Apple's HEVC in our reader and in Windows' decoders with real cards (0.1). With it, whether the SPS says our colours.
+1. Apple's HEVC in our reader and in Windows' decoders: **answered, yes, for an M5 Max with macOS 27.2.1 and two NVIDIA cards**, colours included (`docs/proofs/macencode.md`). Open for other chips and for macOS 15 and 26.
 2. Permissions of an agent that is the bundle's own program (0.3). What macOS 26 and 27 do at the repeated question: whether the picture stops, and how often it comes. Whether the Remote Desktop pane helps.
 3. Long-term frames: whether each chip takes `EnableLTR`, when a token comes, and whether a refresh uses only what was acknowledged. If not, every repair is a complete picture.
 4. 4:4:4 in hardware, in low latency, for each chip.
@@ -634,7 +647,7 @@ Then the lead: everything once, on both computers, and the release.
 14. The Keychain item between window and agent, and the helper's permission (0.3).
 
 **For the owner to decide:**
-- Whether N, O, P, T and W join the list of Ctrl keys. Until then it is the Mac app's list of today, A C F S V X Z. Proposed: N, O, P and T yes, W no, because in a terminal inside an editor Ctrl+W would close the tab instead of deleting a word. Ctrl with arrows and Ctrl with
+- Whether N, O, P, T and W join the list of Ctrl keys. First build: today's list of the Mac app, A C F S V X Z, with N, O, P and T. Not W, because in a terminal inside an editor Ctrl+W would close the tab instead of deleting a word. Ctrl with arrows and Ctrl with
   Backspace are left out: on a Mac, Control with an arrow changes the space, where a PC's user expects a word.
 - If 0.2 says that the lock screen can't be used: whether a shared Mac with power should keep its display on, so that it doesn't lock itself, also while nobody watches. Proposed: no. It would leave an unlocked Mac standing there all day.
 
