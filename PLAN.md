@@ -11,7 +11,7 @@ files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and pub
 
 ## Version 0.4.1
 
-Prepared, not built: 0.4.0 with Blood 0.0.30 instead of 0.0.28, and nothing new to see. What was tried and what wasn't is in
+Built on January 1, 2027: 0.4.0 with Blood 0.0.30 instead of 0.0.28, and nothing new to see. What was tried and what wasn't is in
 [docs/release-notes/0.4.1.md](docs/release-notes/0.4.1.md). **Unproven** with these programs: everything that the tables below call done by use or by trial.
 
 ## Version 0.4.0
