@@ -1,0 +1,469 @@
+/// The screen of this Mac as compressed frames: `HostSource`. It has no thread of its own. Each call looks at everything, does what is due and goes back.
+namespace bloodmoon.mac.encode
+
+/// What the stream says about its colours, as on Windows.
+pub const STREAM_COLOR: bloodmoon.picture.Color = bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
+
+/// The most pictures a second. More has never been measured.
+priv const MOST_RATE: u16 = 60
+/// The low-latency mode takes about 15 ms for these at 60 a second, measured on one chip (docs/proofs/macencode.md), and above that as much longer as the picture is larger.
+priv const MOST_PIXELS: u64 = 3840 * 2160
+
+/// How long until capture or the encoder is tried again after it failed.
+priv const RETRY_US: u64 = 1_000_000
+/// A still picture is encoded again until it is as fine as it gets, at most this many times.
+priv const MOST_POLISH: u32 = 12
+/// The last place in the encoder is for a picture that mends something, so that it never waits for two others.
+priv const ORDINARY_INSIDE: u64 = MOST_INSIDE.to_u64() - 1
+/// So many repairs in a row that came out wrong mean that the encoder itself is broken.
+priv const MOST_BAD: u32 = 3
+
+priv const NEVER: u64 = std.u64.MAX
+
+/// The size to capture `screen` in: as the viewer wishes it, with even sides, and above 4K only as large as the low-latency mode manages at `rate`.
+pub fn capture_size(screen: bloodmoon.picture.Size, lines: u16, largest: bloodmoon.picture.Size, rate: u16) -> bloodmoon.picture.Size {
+    let s = screen.fit(lines, largest)
+    let pixels = s.width.to_u64() * s.height.to_u64()
+    let most = MOST_PIXELS * MOST_RATE.to_u64() / std.num.clamp(rate, 1, MOST_RATE).to_u64()
+    if pixels <= most { return bloodmoon.picture.Size { width: even(s.width.to_f64()), height: even(s.height.to_f64()) } }
+    let smaller = std.f64.sqrt(most.to_f64() / pixels.to_f64())
+    bloodmoon.picture.Size { width: even(s.width.to_f64() * smaller), height: even(s.height.to_f64() * smaller) }
+}
+/// Rounded down, but not for a hair's breadth.
+priv fn even(side: f64) -> u32 {
+    let n = (side + 0.001).to_u32()
+    std.num.max(n - n % 2, 2)
+}
+
+/// The codecs to try, the best first. H.264 isn't made here. Without a wish it is 4:2:0: whether full colour becomes the default for a Mac waits for step T.
+priv fn codecs_to_try(wanted: bloodmoon.seams.Wanted, full_color: bool) -> Vec<bloodmoon.wire.Codec> {
+    let all: Vec<bloodmoon.wire.Codec> = []
+    if wanted.codec == .Some(.Hevc444) { all.push(.Hevc444) }
+    all.push(.Hevc420)
+    if wanted.codec != .Some(.Hevc444) { all.push(.Hevc444) }
+    all.retain({ c => wanted.codecs.contains(c) && (c != .Hevc444 || full_color) })
+    all
+}
+
+/// One picture in the encoder.
+@derive(Copy)
+priv struct Mark {
+    /// Which picture of the screen it is, counted from 1.
+    picture: u64,
+    /// It was asked to mend something.
+    mends: bool,
+}
+
+/// While capture and encoder are open.
+@derive(Copy)
+priv struct Live {
+    shown: bloodmoon.mac.capture.Shown,
+    stream: bloodmoon.wire.StreamConfig,
+    /// The stream is announced with its first picture, so the viewer never hears "showing" without one.
+    told: bool,
+    pointer_in_picture: bool,
+    opened_us: u64,
+}
+
+/// A `Shot` at rest. What lies in a shared box can't be a `linear` value, so `hold_shot` and `let_go` go in pairs by hand, and a test counts them.
+@derive(Copy)
+priv struct Kept { buffer: u64, shown_us: u64, ready_us: u64 }
+priv fn hold_shot(move shot: bloodmoon.mac.capture.Shot) -> Kept {
+    let shown_us = shot.shown_us()
+    let ready_us = shot.ready_us()
+    Kept { buffer: shot.into_buffer(), shown_us, ready_us }
+}
+priv fn let_go(k: Kept) needs { bloodmoon.mac.capture.Capture } { bloodmoon.mac.capture.Capture.give_back(bloodmoon.mac.capture.Shot.new(k.buffer, k.shown_us, k.ready_us)) }
+
+priv struct Source {
+    /// `.None` while nobody watches.
+    wanted: Option<bloodmoon.seams.Wanted>,
+    /// What goes out before anything else, the oldest first.
+    say: Vec<bloodmoon.seams.SourceEvent>,
+    /// What the viewer believes, as far as it was said since the start.
+    said: Option<bloodmoon.wire.HostStatus>,
+    /// The screens that were told since the start, and the count that goes with them.
+    list: Option<bloodmoon.wire.ScreenList>,
+    changes: u64,
+    live: Option<Live>,
+    /// Not before this time.
+    retry_us: u64,
+    /// Capture was forbidden, or the person stopped it. Only a new program tries again.
+    barred: bool,
+    /// These came out as something else than announced.
+    wrong: Vec<bloodmoon.wire.Codec>,
+    config: u16,
+    chain: bloodmoon.annexb.Chain,
+    /// The last frame that went out.
+    newest: u32,
+    held: bool,
+    /// From when on a picture is due that mends something, or `NEVER`.
+    mend_us: u64,
+    bad: u32,
+    inside: Vec<Mark>,
+    /// The picture that went into the encoder last. It is given back when the next one has gone in.
+    kept: Option<Kept>,
+    /// Its count, and that of the newest picture that went out.
+    picture: u64,
+    out: u64,
+    /// How often the kept picture may still be encoded again to make it sharper, and when.
+    polish: u32,
+    again_us: u64,
+    pace: bloodmoon.source.Pace,
+}
+
+priv fn new_source() -> Source {
+    Source {
+        wanted: .None, say: [], said: .None, list: .None, changes: 0, live: .None, retry_us: 0, barred: false, wrong: [], config: 0, chain: bloodmoon.annexb.Chain.new(), newest: 0,
+        held: false, mend_us: NEVER, bad: 0, inside: [], kept: .None, picture: 0, out: 0, polish: 0, again_us: 0, pace: bloodmoon.source.Pace.new(0, 0),
+    }
+}
+
+/// What the source asks for everything.
+pub bundle Screenwork = { bloodmoon.mac.capture.Screens, bloodmoon.mac.capture.Capture, bloodmoon.mac.capture.PointerDesk, Encoder, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock }
+
+/// The screen of this Mac. `bell` is the semaphore that `next` waits for, and the one that `Capture` and `Encoder` ring. With 0 it never waits.
+///
+/// What is due at a time of its own (a still picture once more, a picture that came too early, a new try) rings no bell. So a loop that waits for something else than `next` has to
+/// come back every few milliseconds: `nap_us` of `bloodmoon.host.serve_with`.
+///
+/// `start` fails only when the viewer knows nothing that this Mac makes, and `next` only when the encoder makes nothing of what the viewer knows.
+/// All the rest it says, and goes on trying: see `HostSource` in section 3 of docs/MACHOST.md.
+pub layer MacSource(bell: u64): bloodmoon.seams.HostSource needs { Screenwork, bloodmoon.mac.threads.Threads } {
+    let source: std.sync.Shared<std.sync.Mutex<Source>> = shared_source()
+    defer stop_all(source)
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
+        let can = std.sync.Shared.with_mutex<Source, bool>(source, { mut s => s.start(wanted) })
+        if !can { fail .NoCodec }
+    }
+    fn next(wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        let first = std.sync.Shared.with_mutex<Source, Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.seams.SourceError>>(source, { mut s => try s.round() })
+        let got = first?
+        if got.is_some() || wait_us == 0 || bell == 0 { return move got }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let due = std.sync.Shared.with_mutex<Source, u64>(source, { mut s => s.due_us(now) })
+        bloodmoon.mac.threads.wait_for(bell, std.num.min(wait_us, due - now))
+        // Every picture rang it once, and all of them are looked at now.
+        while bloodmoon.mac.threads.Threads.wait(bell, 0) == 0 { () }
+        let second = std.sync.Shared.with_mutex<Source, Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.seams.SourceError>>(source, { mut s => try s.round() })
+        second?
+    }
+    fn build_on(last_good: u32) { std.sync.Shared.with_mutex<Source, ()>(source, { mut s => s.build_on(last_good) }) }
+    fn set_bitrate(bits_per_second: u32) { std.sync.Shared.with_mutex<Source, ()>(source, { mut s => s.set_bitrate(bits_per_second) }) }
+    fn hold(on: bool) {
+        std.sync.Shared.with_mutex<Source, ()>(source, { mut s =>
+            s.held = on
+            s.feed(bloodmoon.seams.PacketClock.now_us())
+        })
+    }
+    fn stop() { stop_all(source) }
+}
+
+priv fn shared_source() -> std.sync.Shared<std.sync.Mutex<Source>> { std.sync.Shared.new_mutex<Source>(new_source()) }
+priv fn stop_all(source: std.sync.Shared<std.sync.Mutex<Source>>) needs { Screenwork } {
+    std.sync.Shared.with_mutex<Source, ()>(source, { mut s =>
+        s.shut()
+        s.wanted = .None
+        s.say.clear()
+    })
+}
+
+/// False when the viewer knows nothing that this Mac makes.
+priv fn Source.start(mut s: Source, wanted: bloodmoon.seams.Wanted) -> bool needs { Screenwork } {
+    s.shut()
+    s.say.clear()
+    s.wanted = .None
+    if s.choices(wanted).is_empty() { return false }
+    s.wanted = .Some(wanted)
+    s.said = .None
+    s.list = .None
+    s.held = false
+    s.retry_us = 0
+    true
+}
+
+priv fn Source.choices(s: Source, wanted: bloodmoon.seams.Wanted) -> Vec<bloodmoon.wire.Codec> needs { Encoder } {
+    // Asked only for a viewer that could take it: the first answer takes a moment.
+    let full = wanted.codecs.contains(.Hevc444) && Encoder.has_full_color()
+    let all = codecs_to_try(wanted, full)
+    all.retain({ c => !s.wrong.contains(c) })
+    all
+}
+
+/// Says it once.
+priv fn Source.tell(mut s: Source, status: bloodmoon.wire.HostStatus) {
+    if s.said == .Some(status) { return }
+    s.said = .Some(status)
+    s.say.push(.Status(status))
+}
+
+/// Closes capture and encoder. Every picture is given back when it returns, and nothing that was made goes out any more.
+priv fn Source.shut(mut s: Source) needs { Screenwork } {
+    Encoder.close()
+    if std.mem.replace(mut s.kept, .None) is .Some(old) { let_go(old) }
+    bloodmoon.mac.capture.Capture.close()
+    s.live = .None
+    s.inside.clear()
+    s.mend_us = NEVER
+    s.bad = 0
+    s.polish = 0
+    s.say.retain({ e => match e { .Stream(_) | .Frame(_) | .Pointer(_) | .Shape(_) => false, .Status(_) | .Screens(_) => true } })
+}
+
+/// The same, and the viewer hears that there is no picture now. It is tried again, but never more than once a second.
+priv fn Source.fall(mut s: Source, now: u64) needs { Screenwork } {
+    let opened: u64 = match s.live { .Some(l) => l.opened_us, .None => now }
+    s.shut()
+    s.retry_us = std.num.max(now, opened + RETRY_US)
+    s.tell(.Starting)
+}
+
+/// The next thing for the caller.
+priv fn Source.round(mut s: Source) -> Option<bloodmoon.seams.SourceEvent> needs { Screenwork } fails { bloodmoon.seams.SourceError } {
+    while s.wanted.is_some() {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        s.look(now)?
+        if !s.say.is_empty() { return s.say.try_remove(0) }
+        let .Some(live) = s.live else { return .None }
+        if Encoder.take() is .Some(coded) {
+            if s.came(move coded, now) is .Some(frame) { return .Some(.Frame(move frame)) }
+            continue
+        }
+        s.feed(now)
+        if !s.say.is_empty() || s.live.is_none() { continue }
+        return if live.told && !live.pointer_in_picture { pointer_news() } else { .None }
+    }
+    .None
+}
+
+/// An image goes before the place that names it.
+priv fn pointer_news() -> Option<bloodmoon.seams.SourceEvent> needs { bloodmoon.mac.capture.PointerDesk } {
+    if bloodmoon.mac.capture.PointerDesk.shape() is .Some(image) { return .Some(.Shape(move image)) }
+    if bloodmoon.mac.capture.PointerDesk.place() is .Some(place) { return .Some(.Pointer(place)) }
+    .None
+}
+
+/// Which screens there are, whether they may be seen, and whether capture still runs. Opens what should be open, and closes what shouldn't.
+priv fn Source.look(mut s: Source, now: u64) needs { Screenwork } fails { bloodmoon.seams.SourceError } {
+    s.look_at_screens(now)
+    if !bloodmoon.mac.sight.Sight.may_be_seen() {
+        if s.live.is_some() { s.shut() }
+        // It is tried at once when it may be seen again.
+        s.retry_us = 0
+        s.tell(.LockedHere)
+        return
+    }
+    let .Some(live) = s.live else {
+        if s.barred { s.tell(.Starting) } else if now >= s.retry_us { s.open(now)? }
+        return
+    }
+    if bloodmoon.mac.capture.Capture.is_over() is .Some(why) {
+        s.fall(now)
+        s.note(why)
+        return
+    }
+    let in_picture = !bloodmoon.mac.capture.PointerDesk.has_images()
+    if in_picture != live.pointer_in_picture {
+        // The same stream goes on, with the pointer in the picture or without it.
+        live.pointer_in_picture = in_picture
+        s.live = .Some(live)
+        let again: Result<(), bloodmoon.mac.capture.NoCapture> = try bloodmoon.mac.capture.Capture.open(live.shown.display, live.stream.size, live.stream.codec, in_picture)
+        if again is .Err(why) {
+            s.fall(now)
+            s.note(why)
+            return
+        }
+        if live.told && in_picture { s.hide_pointer(live) }
+    }
+    if bloodmoon.mac.capture.Capture.is_blank() { s.tell(.Starting) } else if live.told { s.tell(.Showing) }
+}
+
+priv fn Source.note(mut s: Source, why: bloodmoon.mac.capture.NoCapture) { if why.why == .Forbidden || why.why == .StoppedHere { s.barred = true } }
+
+/// The pointer is in the picture, so the viewer draws none.
+priv fn Source.hide_pointer(mut s: Source, live: Live) { s.say.push(.Pointer(bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0, on: live.shown.number })) }
+
+priv fn Source.look_at_screens(mut s: Source, now: u64) needs { Screenwork } {
+    let changes = bloodmoon.mac.capture.Screens.changes()
+    if s.list.is_some() && changes == s.changes { return }
+    s.changes = changes
+    let list = bloodmoon.mac.capture.Screens.list()
+    // In the middle of a change there may be none, and that is no news. Capture notices by itself when its screen goes.
+    if !list.is_right() { return }
+    s.retry_us = 0
+    if s.wanted is .Some(w) {
+        // A wish for a screen that is gone is forgotten, also when it comes back.
+        let now_wanted = w.among(list)
+        s.wanted = .Some(now_wanted)
+        if s.live is .Some(live) {
+            let same = match bloodmoon.mac.capture.Screens.find(now_wanted.screen) {
+                .Some(there) => there.number == live.shown.number && there.display == live.shown.display && there.size == live.shown.size
+                .None => false
+            }
+            if !same { s.shut() }
+        }
+    }
+    let is_news = match s.list { .Some(told) => told != list, .None => true }
+    if is_news {
+        s.say.push(.Screens(list.clone()))
+        s.list = .Some(move list)
+    }
+}
+
+/// Opens the encoder and capture for the wished screen. Fails only when no encoder makes what the viewer knows.
+priv fn Source.open(mut s: Source, now: u64) needs { Screenwork } fails { bloodmoon.seams.SourceError } {
+    let .Some(wanted) = s.wanted else { return }
+    s.retry_us = now + RETRY_US
+    let .Some(shown) = bloodmoon.mac.capture.Screens.find(wanted.screen) else { s.tell(.Starting); return }
+    let rate = if wanted.rate == 0 { MOST_RATE } else { std.num.min(wanted.rate, MOST_RATE) }
+    let size = capture_size(shown.size, wanted.lines, wanted.largest, rate)
+    let made: Option<bloodmoon.wire.Codec> = .None
+    for codec in s.choices(wanted) {
+        let opened: Result<Opened, NoCoder> = try Encoder.open(size, codec, rate, wanted.bits_per_second)
+        match opened {
+            .Ok(_) => { made = .Some(codec); break }
+            .Err(.NotThis) => ()
+            .Err(.System { .. }) => { s.tell(.Starting); return }
+        }
+    }
+    let .Some(codec) = made else {
+        s.shut()
+        s.wanted = .None
+        fail .NoCodec
+    }
+    let in_picture = !bloodmoon.mac.capture.PointerDesk.has_images()
+    let opened: Result<(), bloodmoon.mac.capture.NoCapture> = try bloodmoon.mac.capture.Capture.open(shown.display, size, codec, in_picture)
+    if opened is .Err(why) {
+        s.shut()
+        s.tell(.Starting)
+        s.note(why)
+        return
+    }
+    s.config = if s.config == std.u16.MAX { 1 } else { s.config + 1 }
+    let stream = bloodmoon.wire.StreamConfig { config: s.config, codec, size, screen: shown.size, rate, color: STREAM_COLOR, on: shown.number }
+    s.chain.begin(stream)
+    s.pace = bloodmoon.source.Pace.new(rate.to_u32(), std.u32.MAX)
+    s.live = .Some(Live { shown, stream, told: false, pointer_in_picture: in_picture, opened_us: now })
+}
+
+/// Gives pictures to the encoder, as many as are due and have a place.
+priv fn Source.feed(mut s: Source, now: u64) needs { Screenwork } {
+    while !s.held {
+        let .Some(live) = s.live else { return }
+        let gap = 1_000_000 / live.stream.rate.to_u64()
+        let mends = now >= s.mend_us
+        if s.inside.len() >= (if mends { MOST_INSIDE.to_u64() } else { ORDINARY_INSIDE }) { return }
+        if mends || now >= s.pace.open_us() {
+            if bloodmoon.mac.capture.Capture.take() is .Some(shot) {
+                if !live.told {
+                    live.told = true
+                    s.live = .Some(live)
+                    s.said = .Some(.Showing)
+                    s.say.push(.Stream(live.stream))
+                    if live.pointer_in_picture { s.hide_pointer(live) }
+                }
+                s.pace.took(now)
+                s.picture += 1
+                s.polish = MOST_POLISH
+                let old = std.mem.replace(mut s.kept, .Some(hold_shot(move shot)))
+                s.encode_kept()
+                if old is .Some(o) { let_go(o) }
+                // At first it waits longer, so that it never gets in the way while the screen keeps moving.
+                s.again_us = now + gap * 5 / 2
+                continue
+            }
+        }
+        if s.kept.is_none() { return }
+        if !mends {
+            if !s.inside.is_empty() || now < s.again_us { return }
+            // One that the encoder left out is still missing. It counts only when it came out.
+            if s.out >= s.picture {
+                if s.polish == 0 { return }
+                s.polish -= 1
+            }
+        }
+        s.encode_kept()
+        s.again_us = now + gap
+    }
+}
+
+priv fn Source.encode_kept(mut s: Source) needs { Encoder } {
+    let repair = s.chain.next()
+    s.mend_us = NEVER
+    s.inside.push(Mark { picture: s.picture, mends: match repair { .From(_) | .Complete => true, .None | .Arrived(_) => false } })
+    if s.kept is .Some(k) {
+        let shot = bloodmoon.mac.capture.Shot.new(k.buffer, k.shown_us, k.ready_us)
+        Encoder.encode(shot, repair)
+        // The reference stays with `kept`.
+        let _ = shot.into_buffer()
+    }
+}
+
+/// One came out, or was left out. Gives the frame to send.
+priv fn Source.came(mut s: Source, move coded: Coded, now: u64) -> Option<bloodmoon.wire.Frame> needs { Screenwork } {
+    let .Some(live) = s.live else { return .None }
+    let mark = s.inside.try_remove(0) ?? Mark { picture: 0, mends: false }
+    let gap = 1_000_000 / live.stream.rate.to_u64()
+    let Coded { shown_us, encoded_us, outcome, .. } = move coded
+    match move outcome {
+        .LeftOut { code } => {
+            s.chain.left_out()
+            if code != 0 { s.fall(now); return .None }
+            // The bitrate has no room for it now, so it isn't asked for again at once.
+            if mark.mends { s.mend_us = std.num.min(s.mend_us, now + gap) }
+            s.again_us = std.num.max(s.again_us, now + gap)
+            .None
+        }
+        .Frame { data, token } => {
+            let link: Result<bloodmoon.annexb.Link, bloodmoon.annexb.NotSent> = try s.chain.came(data, token)
+            match link {
+                .Ok(l) => {
+                    s.bad = 0
+                    s.newest = l.frame
+                    s.out = std.num.max(s.out, mark.picture)
+                    .Some(l.frame(live.stream.config, shown_us, encoded_us, move data))
+                }
+                .Err(.NotAsAnnounced) => {
+                    // The next choice is tried at once.
+                    s.wrong.push(live.stream.codec)
+                    s.shut()
+                    s.retry_us = 0
+                    .None
+                }
+                .Err(_) => {
+                    if mark.mends { s.bad += 1 }
+                    if s.bad >= MOST_BAD { s.fall(now); return .None }
+                    // What was lost on the way went in before the repair, and that is on its way.
+                    if !s.inside.any({ m => m.mends }) { s.mend_us = now }
+                    .None
+                }
+            }
+        }
+    }
+}
+
+priv fn Source.build_on(mut s: Source, last_good: u32) needs { Screenwork } {
+    // The next one builds on the newest anyway.
+    if s.live.is_none() || last_good == s.newest { return }
+    let now = bloodmoon.seams.PacketClock.now_us()
+    s.chain.build_on(last_good)
+    s.mend_us = now
+    s.feed(now)
+}
+
+priv fn Source.set_bitrate(mut s: Source, bits_per_second: u32) needs { Encoder } {
+    if s.wanted is .Some(w) { s.wanted = .Some(bloodmoon.seams.Wanted { bits_per_second, ..w }) }
+    // When it is refused, the old one counts until the next time that it opens.
+    if s.live.is_some() { let _ = Encoder.set_bitrate(bits_per_second) }
+}
+
+/// When something is due that rings no bell. Not before `now`.
+priv fn Source.due_us(s: Source, now: u64) -> u64 {
+    let at: u64 = now + RETRY_US
+    if s.live.is_none() { if s.retry_us != 0 { at = std.num.min(at, s.retry_us) } } else {
+        at = std.num.min(at, s.mend_us)
+        if s.pace.open_us() > now { at = std.num.min(at, s.pace.open_us()) }
+        if s.inside.is_empty() && (s.polish > 0 || s.out < s.picture) { at = std.num.min(at, s.again_us) }
+    }
+    std.num.max(at, now)
+}

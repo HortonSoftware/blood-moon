@@ -1,0 +1,213 @@
+/// A screen and an encoder for the tests of `MacSource`. They count who holds what and never ask the system.
+namespace bloodmoon.mac.encode
+
+priv const SMALL: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 640, height: 360 }
+
+/// The other side of `MadeUpScreen`.
+priv service Studio {
+    /// The screen shows something new: a buffer, or any number for `MadeUpEncoder`.
+    fn show(buffer: u64, shown_us: u64);
+    fn end_capture(why: bloodmoon.mac.capture.Why);
+    fn set_blank(on: bool);
+    fn set_screens(all: Vec<bloodmoon.mac.capture.Shown>);
+    fn set_images(on: bool);
+    fn move_pointer(x: i32);
+    /// What capture was opened with last, how often it was, and whether it is open now.
+    fn opened() -> Opening;
+    /// Pictures that were taken and not given back, and the most that were at the same time.
+    fn held() -> (u64, u64);
+    /// How often something was given back that nobody had.
+    fn wrong() -> u64;
+}
+@derive(Copy, Eq, Show)
+priv struct Opening { display: u32, size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, pointer: bool, times: u64, is_open: bool }
+
+priv struct Stage {
+    screens: Vec<bloodmoon.mac.capture.Shown>, changes: u64, opening: Opening, waits: Option<(u64, u64)>, over: Option<bloodmoon.mac.capture.NoCapture>, blank: bool,
+    out: Vec<u64>, most: u64, wrong: u64, images: bool, place: Option<bloodmoon.wire.PointerPlace>, shapes: u32,
+}
+
+priv fn screen(number: u16, size: bloodmoon.picture.Size) -> bloodmoon.mac.capture.Shown {
+    bloodmoon.mac.capture.Shown { number, display: 100 + number.to_u32(), left: (number - 1).to_f64() * 2000.0, top: 0.0, size, scale: 2.0, is_main: number == 1 }
+}
+priv fn new_stage() -> Stage {
+    Stage {
+        screens: [screen(1, SMALL)], changes: 1, opening: Opening { display: 0, size: SMALL, codec: .Hevc420, pointer: false, times: 0, is_open: false }, waits: .None, over: .None, blank: false,
+        out: [], most: 0, wrong: 0, images: true, place: .None, shapes: 0,
+    }
+}
+
+priv fn shared_stage() -> std.sync.Shared<std.sync.Mutex<Stage>> { std.sync.Shared.new_mutex<Stage>(new_stage()) }
+
+priv layer MadeUpScreen: bloodmoon.mac.capture.Screens, bloodmoon.mac.capture.Capture, bloodmoon.mac.capture.PointerDesk, Studio {
+    let stage: std.sync.Shared<std.sync.Mutex<Stage>> = shared_stage()
+    fn list() -> bloodmoon.wire.ScreenList {
+        std.sync.Shared.with_mutex<Stage, bloodmoon.wire.ScreenList>(stage, { mut s =>
+            bloodmoon.wire.ScreenList { screens: s.screens.map { (a: bloodmoon.mac.capture.Shown) -> bloodmoon.wire.ScreenInfo =>
+                bloodmoon.wire.ScreenInfo { number: a.number, label: a.number, left: a.left.to_i32(), top: 0, size: a.size, is_main: a.is_main } } }
+        })
+    }
+    fn find(number: u16) -> Option<bloodmoon.mac.capture.Shown> {
+        std.sync.Shared.with_mutex<Stage, Option<bloodmoon.mac.capture.Shown>>(stage, { mut s =>
+            for a in s.screens { if a.number == number || (number == 0 && a.is_main) { return .Some(a) } }
+            .None
+        })
+    }
+    fn changes() -> u64 { std.sync.Shared.with_mutex<Stage, u64>(stage, { mut s => s.changes }) }
+    fn open(display: u32, size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, pointer_in_picture: bool) fails { bloodmoon.mac.capture.NoCapture } {
+        std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s =>
+            s.opening = Opening { display, size, codec, pointer: pointer_in_picture, times: s.opening.times + 1, is_open: true }
+            s.waits = .None
+            s.over = .None
+        })
+    }
+    fn take() -> Option<bloodmoon.mac.capture.Shot> {
+        let got = std.sync.Shared.with_mutex<Stage, Option<(u64, u64)>>(stage, { mut s =>
+            let w = std.mem.replace(mut s.waits, .None)
+            if w is .Some(p) { s.out.push(p.0); s.most = std.num.max(s.most, s.out.len()) }
+            w
+        })
+        match got { .Some(p) => .Some(bloodmoon.mac.capture.Shot.new(p.0, p.1, p.1)), .None => .None }
+    }
+    fn give_back(move shot: bloodmoon.mac.capture.Shot) {
+        let buffer = shot.into_buffer()
+        std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s =>
+            if s.out.find_index({ b => b == buffer }) is .Some(i) { let _ = s.out.try_remove(i) } else { s.wrong += 1 }
+        })
+    }
+    fn is_over() -> Option<bloodmoon.mac.capture.NoCapture> { std.sync.Shared.with_mutex<Stage, Option<bloodmoon.mac.capture.NoCapture>>(stage, { mut s => s.over }) }
+    fn is_blank() -> bool { std.sync.Shared.with_mutex<Stage, bool>(stage, { mut s => s.blank }) }
+    fn close() { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.opening.is_open = false; s.waits = .None }) }
+    fn has_images() -> bool { std.sync.Shared.with_mutex<Stage, bool>(stage, { mut s => s.images }) }
+    fn place() -> Option<bloodmoon.wire.PointerPlace> { std.sync.Shared.with_mutex<Stage, Option<bloodmoon.wire.PointerPlace>>(stage, { mut s => std.mem.replace(mut s.place, .None) }) }
+    fn shape() -> Option<bloodmoon.wire.PointerImage> {
+        std.sync.Shared.with_mutex<Stage, Option<bloodmoon.wire.PointerImage>>(stage, { mut s =>
+            if s.place is .None || s.shapes > 0 { return .None }
+            s.shapes = 1
+            .Some(bloodmoon.wire.PointerImage { shape: 1, blend: .Alpha, width: 1, height: 1, hot_x: 0, hot_y: 0, data: [0, 0, 0, 255] })
+        })
+    }
+
+    fn show(buffer: u64, shown_us: u64) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => if s.opening.is_open && s.over is .None { s.waits = .Some((buffer, shown_us)) } }) }
+    fn end_capture(why: bloodmoon.mac.capture.Why) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.over = .Some(bloodmoon.mac.capture.NoCapture { why, code: 0 }) }) }
+    fn set_blank(on: bool) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.blank = on }) }
+    fn set_screens(all: Vec<bloodmoon.mac.capture.Shown>) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.screens = all.clone(); s.changes += 1 }) }
+    fn set_images(on: bool) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.images = on }) }
+    fn move_pointer(x: i32) { std.sync.Shared.with_mutex<Stage, ()>(stage, { mut s => s.place = .Some(bloodmoon.wire.PointerPlace { shape: 1, x, y: 5, on: 1 }) }) }
+    fn opened() -> Opening { std.sync.Shared.with_mutex<Stage, Opening>(stage, { mut s => s.opening }) }
+    fn held() -> (u64, u64) { std.sync.Shared.with_mutex<Stage, (u64, u64)>(stage, { mut s => (s.out.len(), s.most) }) }
+    fn wrong() -> u64 { std.sync.Shared.with_mutex<Stage, u64>(stage, { mut s => s.wrong }) }
+}
+
+/// The other side of `MadeUpEncoder`.
+priv service Backstage {
+    /// From now on nothing comes out before `finish` lets so many go.
+    fn set_slow(on: bool);
+    fn finish(n: u64);
+    /// The next ones end like this, and the ones after them as usual.
+    fn answer(all: Vec<Answer>);
+    /// This Mac makes none of these.
+    fn set_missing(all: Vec<bloodmoon.wire.Codec>);
+    /// What went in since the last call: the picture, and what was asked.
+    fn take_asked() -> Vec<(u64, bloodmoon.annexb.Repair)>;
+    /// How many are inside, and the most that ever were.
+    fn inside() -> (u64, u64);
+    fn bitrate() -> u32;
+}
+@derive(Copy, Eq, Show)
+priv enum Answer { LeftOut(i64), Broken }
+
+priv struct Works {
+    frames: Vec<Vec<u8>>, place: u64, open: bool, slow: bool, ready: u64, answers: Vec<Answer>, missing: Vec<bloodmoon.wire.Codec>, asked: Vec<(u64, bloodmoon.annexb.Repair)>,
+    queue: Vec<Coded>, most: u64, bits: u32, proof: bool,
+}
+priv fn shared_works(frames: Vec<Vec<u8>>, proof: bool) -> std.sync.Shared<std.sync.Mutex<Works>> {
+    std.sync.Shared.new_mutex<Works>(Works { frames: frames.clone(), place: 0, open: false, slow: false, ready: 0, answers: [], missing: [], asked: [], queue: [], most: 0, bits: 0, proof })
+}
+
+/// It gives the frames of a recorded clip, whatever the pictures are. A repair begins the clip again. `proof` is its answer about full colour.
+priv layer MadeUpEncoder(frames: Vec<Vec<u8>>, proof: bool): Encoder, Backstage needs { bloodmoon.seams.PacketClock } {
+    let works: std.sync.Shared<std.sync.Mutex<Works>> = shared_works(frames, proof)
+    fn has_full_color() -> bool { std.sync.Shared.with_mutex<Works, bool>(works, { mut w => w.proof }) }
+    fn open(size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, rate: u16, bits_per_second: u32) -> Opened fails { NoCoder } {
+        let can = std.sync.Shared.with_mutex<Works, bool>(works, { mut w =>
+            w.queue.clear()
+            w.ready = 0
+            w.place = 0
+            w.bits = bits_per_second
+            w.open = !w.missing.contains(codec) && size.is_usable() && rate > 0
+            w.open
+        })
+        if !can { fail .NotThis }
+        Opened { long_term: false }
+    }
+    fn encode(shot: bloodmoon.mac.capture.Shot, repair: bloodmoon.annexb.Repair) {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<Works, ()>(works, { mut w =>
+            w.asked.push((shot.buffer(), repair.clone()))
+            if repair is .Complete | .From(_) { w.place = 0 }
+            let outcome: Outcome = .LeftOut { code: -12903 }
+            if w.open {
+                match w.answers.try_remove(0) {
+                    .Some(.LeftOut(code)) => { outcome = .LeftOut { code } }
+                    .Some(.Broken) => { outcome = .Frame { data: [], token: .None } }
+                    .None => {
+                        outcome = .Frame { data: w.frames[w.place].clone(), token: .None }
+                        w.place = (w.place + 1) % w.frames.len()
+                    }
+                }
+            }
+            w.queue.push(Coded { shown_us: shot.shown_us(), submitted_us: now, encoded_us: now, outcome: move outcome })
+            w.most = std.num.max(w.most, w.queue.len())
+        })
+    }
+    fn take() -> Option<Coded> {
+        std.sync.Shared.with_mutex<Works, Option<Coded>>(works, { mut w =>
+            if w.slow { if w.ready == 0 { return .None }; w.ready -= 1 }
+            w.queue.try_remove(0)
+        })
+    }
+    fn set_bitrate(bits_per_second: u32) -> bool { std.sync.Shared.with_mutex<Works, bool>(works, { mut w => w.bits = bits_per_second; true }) }
+    fn close() { std.sync.Shared.with_mutex<Works, ()>(works, { mut w => w.open = false; w.queue.clear(); w.ready = 0 }) }
+
+    fn set_slow(on: bool) { std.sync.Shared.with_mutex<Works, ()>(works, { mut w => w.slow = on; w.ready = 0 }) }
+    fn finish(n: u64) { std.sync.Shared.with_mutex<Works, ()>(works, { mut w => w.ready = std.num.min(w.ready + n, w.queue.len()) }) }
+    fn answer(all: Vec<Answer>) { std.sync.Shared.with_mutex<Works, ()>(works, { mut w => w.answers = all.clone() }) }
+    fn set_missing(all: Vec<bloodmoon.wire.Codec>) { std.sync.Shared.with_mutex<Works, ()>(works, { mut w => w.missing = all.clone() }) }
+    fn take_asked() -> Vec<(u64, bloodmoon.annexb.Repair)> { std.sync.Shared.with_mutex<Works, Vec<(u64, bloodmoon.annexb.Repair)>>(works, { mut w => std.mem.take(mut w.asked) }) }
+    fn inside() -> (u64, u64) { std.sync.Shared.with_mutex<Works, (u64, u64)>(works, { mut w => (w.queue.len(), w.most) }) }
+    fn bitrate() -> u32 { std.sync.Shared.with_mutex<Works, u32>(works, { mut w => w.bits }) }
+}
+
+priv fn clip(name: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("mac/decode/clips/$name.clip")?
+    bloodmoon.stream.frames(data).map { s => data[s.from..s.to].to_vec() }
+}
+
+priv fn wish(codecs: Vec<bloodmoon.wire.Codec>, codec: Option<bloodmoon.wire.Codec>) -> bloodmoon.seams.Wanted {
+    let set = bloodmoon.wire.CodecSet.new()
+    for c in codecs { set = set.with(c) }
+    bloodmoon.seams.Wanted { codecs: set, largest: bloodmoon.picture.Size { width: 8192, height: 8192 }, bits_per_second: 10_000_000, codec }
+}
+
+/// Everything that the source has now. What it gave to the encoder in the last call comes out with the next one.
+priv fn drain() -> Vec<bloodmoon.seams.SourceEvent> needs { bloodmoon.seams.HostSource } fails { bloodmoon.seams.SourceError } {
+    let all: Vec<bloodmoon.seams.SourceEvent> = []
+    for _ in 0..2u64 { while bloodmoon.seams.HostSource.next(0)? is .Some(e) { all.push(move e) } }
+    all
+}
+/// The events in a few letters: `screens`, `stream1`, `7<6` for frame 7 made from 6, `LockedHere`.
+priv fn brief(all: Vec<bloodmoon.seams.SourceEvent>) -> str {
+    let words: Vec<str> = []
+    for e in all {
+        words.push(match e {
+            .Screens(l) => "screens${l.screens.len()}"
+            .Stream(c) => "stream${c.config}"
+            .Frame(f) => "${f.frame}<${f.base}"
+            .Status(s) => "$s"
+            .Pointer(p) => "pointer${p.shape}"
+            .Shape(i) => "shape${i.shape}"
+        })
+    }
+    std.text.join(words, " ")
+}

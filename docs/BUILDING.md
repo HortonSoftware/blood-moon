@@ -104,7 +104,8 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
 | `mac/hands`, `mac/sight` | `bloodmoon.mac.hands`, `bloodmoon.mac.sight` | Sharing a Mac, see [MACHOST.md](MACHOST.md): what the viewer's keys and mouse are there, and when nothing may be pressed or seen | done, without the calls to the system |
 | `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | the program is missing |
-| `mac/capture`, `mac/encode` | `bloodmoon.mac.capture`, `bloodmoon.mac.encode` | Sharing a Mac: screens, pictures, pointer and encoder | only what the parts agree on |
+| `mac/capture` | `bloodmoon.mac.capture` | Sharing a Mac: screens, pictures and pointer | only what the parts agree on |
+| `mac/encode` | `bloodmoon.mac.encode` | Sharing a Mac: VideoToolbox, and everything together as a `HostSource` | built, not tried with a real screen |
 | `apps/shots` | `bloodmoon.shots` | Draws every state into a picture | done |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard

@@ -1,0 +1,363 @@
+/// `Encoder` on VideoToolbox: in hardware, in the low-latency mode, or not at all. See "Making it small" in docs/MACHOST.md.
+namespace bloodmoon.mac.encode
+
+/// The caller's side. What the callback touches is in `room`.
+priv struct Desk {
+    room: u64,
+    /// 0 when nothing is open.
+    session: u64,
+    /// Turns `BGRA` into `444v`, or 0.
+    turner: u64,
+    /// The next picture's number. It rises for as long as the layer lives, so a late callback can't be taken for a newer picture's.
+    next: u64,
+    /// The last time that the system was given.
+    last_us: u64,
+    gap_us: u64,
+    /// One for each `encode` whose `Coded` nobody took yet, the oldest first.
+    waiting: Vec<Waiting>,
+    full_color: Option<bool>,
+}
+priv struct Waiting {
+    number: u64,
+    shown_us: u64,
+    submitted_us: u64,
+    /// It never went in, or came straight back: the reason, and when.
+    refused: Option<(i64, u64)>,
+}
+
+/// kVTInvalidSessionErr and kVTAllocationFailedErr
+priv const NOT_OPEN: i64 = -12903
+priv const NO_PLACE: i64 = -12904
+
+/// Apple's encoder. `bell` is a semaphore that is rung for each `Coded`, or 0. It must outlive the layer.
+///
+/// All its calls come from one thread. `open`, `close` and the first `has_full_color` wait for the system, and nothing else does.
+pub layer VideoToolbox(bell: u64): Encoder needs { std.Unsafe, Apple } {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = shared_desk(bell)
+    defer end_desk(desk)
+    fn has_full_color() -> bool {
+        std.sync.Shared.with_mutex<Desk, bool>(desk, { mut d =>
+            if d.full_color is .Some(known) { return known }
+            let can = try { prove_full_color()? } catch { _ => false }
+            d.full_color = .Some(can)
+            can
+        })
+    }
+    fn open(size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, rate: u16, bits_per_second: u32) -> Opened fails { NoCoder } {
+        let opened = std.sync.Shared.with_mutex<Desk, Result<Opened, NoCoder>>(desk, { mut d => try d.open(size, codec, rate, bits_per_second) })
+        opened?
+    }
+    fn encode(shot: bloodmoon.mac.capture.Shot, repair: bloodmoon.annexb.Repair) {
+        std.sync.Shared.with_mutex<Desk, ()>(desk, { mut d => d.encode(shot.buffer(), shot.shown_us(), repair) })
+    }
+    fn take() -> Option<Coded> { std.sync.Shared.with_mutex<Desk, Option<Coded>>(desk, { mut d => d.take() }) }
+    fn set_bitrate(bits_per_second: u32) -> bool {
+        std.sync.Shared.with_mutex<Desk, bool>(desk, { mut d => d.session != 0 && set_number(d.session, Apple.key_bitrate().read(), usable_rate(bits_per_second)) == 0 })
+    }
+    fn close() { std.sync.Shared.with_mutex<Desk, ()>(desk, { mut d => d.close() }) }
+}
+
+priv fn new_desk(bell: u64) -> Desk needs { std.Unsafe, Apple } {
+    Desk { room: new_room(bell), session: 0, turner: 0, next: 0, last_us: 0, gap_us: 0, waiting: [], full_color: .None }
+}
+priv fn shared_desk(bell: u64) -> std.sync.Shared<std.sync.Mutex<Desk>> needs { std.Unsafe, Apple } { std.sync.Shared.new_mutex<Desk>(new_desk(bell)) }
+priv fn end_desk(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { std.Unsafe, Apple } {
+    std.sync.Shared.with_mutex<Desk, ()>(desk, { mut d => d.end() })
+}
+priv fn Desk.end(mut d: Desk) needs { std.Unsafe, Apple } {
+    d.close()
+    Apple.free(d.room)
+    d.room = 0
+}
+
+/// As on Windows: no encoder takes a bitrate of nothing.
+priv fn usable_rate(bits_per_second: u32) -> i64 { std.num.clamp(bits_per_second, 500_000, 800_000_000).to_i64() }
+
+priv const LIMITED_420: u32 = 0x34323076 // '420v'
+priv const LIMITED_444: u32 = 0x34343476 // '444v'
+priv const BGRA: u32 = 0x42475241        // 'BGRA'
+priv const HVC1: u32 = 0x68766331        // 'hvc1'
+
+priv fn dictionary(keys: Vec<u64>, values: Vec<u64>) -> u64 needs { Apple } {
+    Apple.dictionary(0, keys, values, keys.len().to_i64(), Apple.dictionary_keys(), Apple.dictionary_values())
+}
+/// kCFNumberSInt64Type
+priv const WHOLE: i64 = 4
+priv fn number(value: i64) -> u64 needs { Apple } {
+    let v = value
+    Apple.number(0, WHOLE, mut v)
+}
+priv fn set_number(session: u64, key: u64, value: i64) -> i32 needs { Apple } {
+    let n = number(value)
+    let code = Apple.set_property(session, key, n)
+    Apple.release(n)
+    code
+}
+
+/// What a picture of this kind has to be for the system: in an IOSurface, so that no pixels are copied.
+priv fn picture_kind(format: u32) -> u64 needs { std.Unsafe, Apple } {
+    let code = number(format.to_i64())
+    let empty = dictionary([], [])
+    let kind = dictionary([Apple.key_format().read(), Apple.key_surface().read()], [code, empty])
+    Apple.release(code)
+    Apple.release(empty)
+    kind
+}
+
+priv fn why(code: i32) -> NoCoder {
+    // Not supported, a wrong parameter, no such conversion, and no such encoder.
+    if code == -12900 || code == -12902 || code == -12905 || code == -12908 { .NotThis } else { .System { code: code.to_i64() } }
+}
+priv fn must(code: i32) fails { NoCoder } { if code != 0 { fail why(code) } }
+
+priv fn Desk.open(mut d: Desk, size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, rate: u16, bits_per_second: u32) -> Opened needs { std.Unsafe, Apple } fails { NoCoder } {
+    d.close()
+    let full = match codec { .Hevc420 => false, .Hevc444 => true, .H264 => fail .NotThis }
+    if !size.is_usable() || size.width % 2 != 0 || size.height % 2 != 0 || rate == 0 { fail .NotThis }
+    let pool = Apple.pool_push()
+    defer Apple.pool_pop(pool)
+    let yes = Apple.yes().read()
+    let need = dictionary([Apple.key_need_hardware().read(), Apple.key_low_latency().read()], [yes, yes])
+    let kind = picture_kind(if full { LIMITED_444 } else { LIMITED_420 })
+    let session: u64 = 0
+    let code = Apple.session(0, size.width.to_i32(), size.height.to_i32(), HVC1, need, kind, 0, Apple.on_coded(), d.room, mut session)
+    Apple.release(need)
+    Apple.release(kind)
+    must(code)?
+    d.session = session
+    errdefer d.close()
+    d.gap_us = 1_000_000 / rate.to_u64()
+    must(Apple.set_property(session, Apple.key_real_time().read(), yes))?
+    must(set_profile(session, full))?
+    must(Apple.set_property(session, Apple.key_reorder().read(), Apple.no().read()))?
+    must(set_number(session, Apple.key_rate().read(), rate.to_i64()))?
+    must(set_number(session, Apple.key_bitrate().read(), usable_rate(bits_per_second)))?
+    must(Apple.set_property(session, Apple.key_primaries().read(), Apple.primaries_709().read()))?
+    must(Apple.set_property(session, Apple.key_curve().read(), Apple.curve_srgb().read()))?
+    must(Apple.set_property(session, Apple.key_matrix().read(), Apple.matrix_709().read()))?
+    let long_term = Apple.set_property(session, Apple.key_long_term().read(), yes) == 0
+    // A complete picture comes when somebody asks for it.
+    if set_number(session, Apple.key_most_between().read(), 1_000_000_000) != 0 { let _ = set_number(session, Apple.key_most_between().read(), 7200) }
+    must(Apple.prepare(session))?
+    if full {
+        let turner: u64 = 0
+        must(Apple.turner(0, mut turner))?
+        d.turner = turner
+        must(Apple.set_property(turner, Apple.key_to_primaries().read(), Apple.primaries_709().read()))?
+        must(Apple.set_property(turner, Apple.key_to_curve().read(), Apple.curve_srgb().read()))?
+        must(Apple.set_property(turner, Apple.key_to_matrix().read(), Apple.matrix_709().read()))?
+    }
+    Opened { long_term }
+}
+
+priv fn set_profile(session: u64, full: bool) -> i32 needs { std.Unsafe, Apple } {
+    if !full { return Apple.set_property(session, Apple.key_profile().read(), Apple.profile_main().read()) }
+    // Apple's headers have no constant for it. 0x08000100 is UTF-8.
+    let name = Apple.text(0, c"HEVC_Main444_AutoLevel", 0x0800_0100)
+    let code = Apple.set_property(session, Apple.key_profile().read(), name)
+    Apple.release(name)
+    code
+}
+
+/// Throws away everything that nobody took. Every reference is back when it returns.
+priv fn Desk.close(mut d: Desk) needs { std.Unsafe, Apple } {
+    if d.session != 0 {
+        let pool = Apple.pool_push()
+        let _ = Apple.complete(d.session, NO_TIME)
+        Apple.invalidate(d.session)
+        Apple.release(d.session)
+        d.session = 0
+        Apple.pool_pop(pool)
+    }
+    if d.turner != 0 {
+        Apple.end_turner(d.turner)
+        Apple.release(d.turner)
+        d.turner = 0
+    }
+    d.waiting.clear()
+    for i in 0..PLACES {
+        let old = d.empty(i)
+        if old.buffer != 0 { Apple.release(old.buffer) }
+        if old.sample != 0 { Apple.release(old.sample) }
+    }
+}
+
+/// Makes the place of `number` free, and gives what was in it.
+priv fn Desk.empty(d: Desk, number: u64) -> Place needs { std.Unsafe, Apple } {
+    let p = place_of(d.room, number)
+    Apple.lock(d.room)
+    let was = p.read()
+    p.write(Place { state: FREE, status: 0, number: 0, buffer: 0, sample: 0, out_us: 0 })
+    Apple.unlock(d.room)
+    was
+}
+
+priv fn Desk.encode(mut d: Desk, buffer: u64, shown_us: u64, repair: bloodmoon.annexb.Repair) needs { std.Unsafe, Apple } {
+    let pool = Apple.pool_push()
+    let submitted_us = clock_us()
+    d.next += 1
+    let number = d.next
+    let code = d.hand_over(number, buffer, repair, submitted_us)
+    d.waiting.push(Waiting { number, shown_us, submitted_us, refused: if code == 0 { Option<(i64, u64)>.None } else { .Some((code, clock_us())) } })
+    Apple.pool_pop(pool)
+    // No callback comes for this one.
+    let bell = std.ffi.MutPtr.from_raw<Room>(d.room).read().bell
+    if code != 0 && bell != 0 { let _ = Apple.ring(bell) }
+}
+
+/// Gives the picture to the system. 0 when its callback has come or will come.
+priv fn Desk.hand_over(mut d: Desk, number: u64, buffer: u64, repair: bloodmoon.annexb.Repair, now_us: u64) -> i64 needs { std.Unsafe, Apple } {
+    if d.session == 0 { return NOT_OPEN }
+    let p = place_of(d.room, number)
+    Apple.lock(d.room)
+    let busy = p.read().state != FREE
+    Apple.unlock(d.room)
+    if busy { return NO_PLACE }
+    let own: u64 = 0
+    if d.turner == 0 { own = Apple.retain(buffer) } else {
+        let code = d.in_full_color(buffer, mut own)
+        if code != 0 { return code.to_i64() }
+    }
+    Apple.lock(d.room)
+    p.write(Place { state: INSIDE, status: 0, number, buffer: own, sample: 0, out_us: 0 })
+    Apple.unlock(d.room)
+    d.last_us = std.num.max(d.last_us + 1, now_us)
+    let options = options_of(repair)
+    let info: u32 = 0
+    let code = Apple.encode(d.session, own, MediaTime { value: d.last_us.to_i64(), timescale: 1_000_000, flags: 1, epoch: 0 }, NO_TIME, options, number, mut info)
+    if options != 0 { Apple.release(options) }
+    // It was refused, or left out at once. If the callback came all the same, or still comes, only the first of us counts.
+    if code != 0 || info & 2 != 0 {
+        Apple.lock(d.room)
+        let was = p.read()
+        let waits = was.state == INSIDE
+        if waits { p.write(Place { state: DONE, status: code, number, buffer: 0, sample: 0, out_us: clock_us() }) }
+        Apple.unlock(d.room)
+        if waits {
+            Apple.release(was.buffer)
+            let bell = std.ffi.MutPtr.from_raw<Room>(d.room).read().bell
+            if bell != 0 { let _ = Apple.ring(bell) }
+        }
+    }
+    0
+}
+
+/// The picture as `444v`, in a buffer of ours.
+priv fn Desk.in_full_color(d: Desk, buffer: u64, mut own: u64) -> i32 needs { std.Unsafe, Apple } {
+    let pool = Apple.pool(d.session)
+    if pool == 0 { return NO_PLACE.to_i32() }
+    let made: u64 = 0
+    let code = Apple.pool_buffer(0, pool, mut made)
+    if code != 0 { return code }
+    let turned = Apple.turn(d.turner, buffer, made)
+    if turned != 0 { Apple.release(made) } else { own = made }
+    turned
+}
+
+priv fn options_of(repair: bloodmoon.annexb.Repair) -> u64 needs { std.Unsafe, Apple } {
+    let yes = Apple.yes().read()
+    match repair {
+        .None => 0
+        .Complete => dictionary([Apple.key_make_complete().read()], [yes])
+        .Arrived(tokens) => {
+            let list = numbers(tokens)
+            let out = dictionary([Apple.key_arrived().read()], [list])
+            Apple.release(list)
+            out
+        }
+        .From(tokens) => {
+            let list = numbers(tokens)
+            let out = dictionary([Apple.key_arrived().read(), Apple.key_refresh().read()], [list, yes])
+            Apple.release(list)
+            out
+        }
+    }
+}
+priv fn numbers(values: Vec<i64>) -> u64 needs { Apple } {
+    let all: Vec<u64> = []
+    for v in values { all.push(number(v)) }
+    let list = Apple.array(0, all, all.len().to_i64(), Apple.array_values())
+    for n in all { Apple.release(n) }
+    list
+}
+
+priv fn Desk.take(mut d: Desk) -> Option<Coded> needs { std.Unsafe, Apple } {
+    if d.waiting.is_empty() { return .None }
+    let number = d.waiting[0].number
+    let shown_us = d.waiting[0].shown_us
+    let submitted_us = d.waiting[0].submitted_us
+    if d.waiting[0].refused is .Some(r) {
+        d.waiting.drop_front(1)
+        return .Some(Coded { shown_us, submitted_us, encoded_us: r.1, outcome: .LeftOut { code: r.0 } })
+    }
+    Apple.lock(d.room)
+    let done = place_of(d.room, number).read().state == DONE
+    Apple.unlock(d.room)
+    if !done { return .None }
+    let out = d.empty(number)
+    d.waiting.drop_front(1)
+    if out.sample == 0 { return .Some(Coded { shown_us, submitted_us, encoded_us: out.out_us, outcome: .LeftOut { code: out.status.to_i64() } }) }
+    let outcome = read_sample(out.sample)
+    Apple.release(out.sample)
+    .Some(Coded { shown_us, submitted_us, encoded_us: out.out_us, outcome: move outcome })
+}
+
+/// What the system says about a compressed picture, and its bytes as the wire wants them.
+priv fn read_sample(sample: u64) -> Outcome needs { std.Unsafe, Apple } {
+    let all = Apple.attachments(sample, 0)
+    let about: u64 = if all != 0 && Apple.array_count(all) > 0 { Apple.array_value(all, 0) } else { 0u64 }
+    let builds: u64 = if about != 0 { Apple.value_of(about, Apple.key_not_complete().read()) } else { 0u64 }
+    let complete = builds == 0 || Apple.truth(builds) == 0
+    let named: u64 = if about != 0 { Apple.value_of(about, Apple.key_token().read()) } else { 0u64 }
+    if named == 0 { named = Apple.attachment(sample, Apple.key_token().read(), 0) }
+    let token: Option<i64> = .None
+    let value: i64 = 0
+    if named != 0 && Apple.number_value(named, WHOLE, mut value) != 0 { token = .Some(value) }
+
+    let data: Vec<u8> = []
+    let block = Apple.block_of(sample)
+    let len: u64 = if block == 0 { 0u64 } else { Apple.block_len(block) }
+    let raw: Vec<u8> = Vec.filled(len, 0u8)
+    if len > 0 && Apple.copy_block(block, 0, len, mut raw) != 0 { raw.clear() }
+    let sets = if complete { parameter_sets(Apple.format_of(sample)) } else { Vec<Vec<u8>>.new() }
+    try { bloodmoon.annexb.write(mut data, sets, raw, complete)? } catch { _ => data.clear() }
+    .Frame { data: move data, token }
+}
+
+priv fn parameter_sets(format: u64) -> Vec<Vec<u8>> needs { std.Unsafe, Apple } {
+    let sets: Vec<Vec<u8>> = []
+    let count: u64 = 1
+    let i: u64 = 0
+    while format != 0 && i < count {
+        let at: u64 = 0
+        let len: u64 = 0
+        let length_bytes: i32 = 0
+        if Apple.parameter_set(format, i, mut at, mut len, mut count, mut length_bytes) != 0 || at == 0 || len > 65_536 || length_bytes != 4 { break }
+        let one: Vec<u8> = Vec.filled(len, 0u8)
+        if len > 0 { let _ = Apple.copy_out(mut one, at, len) }
+        sets.push(move one)
+        i += 1
+    }
+    sets
+}
+
+/// Makes one picture in full colour, with an encoder of its own, and looks what the stream says. No page of Apple's promises it.
+priv fn prove_full_color() -> bool needs { std.Unsafe, Apple } fails { NoCoder } {
+    let size = bloodmoon.picture.Size { width: 1280, height: 720 }
+    let d = new_desk(0)
+    defer d.end()
+    let _ = d.open(size, .Hevc444, 60, 10_000_000)?
+    let kind = picture_kind(BGRA)
+    let buffer: u64 = 0
+    let code = Apple.buffer(0, size.width.to_u64(), size.height.to_u64(), BGRA, kind, mut buffer)
+    Apple.release(kind)
+    must(code)?
+    d.encode(buffer, 0, .Complete)
+    Apple.release(buffer)
+    let _ = Apple.complete(d.session, NO_TIME)
+    let .Some(coded) = d.take() else { return false }
+    let .Frame { data, .. } = coded.outcome else { return false }
+    let h = bloodmoon.stream.Hevc.new()
+    let .Ok(plan) = try h.plan(data) else { return false }
+    plan.instant && plan.sps.chroma == 3 && plan.sps.luma_bits == 8 && plan.sps.chroma_bits == 8 && plan.sps.shown == size
+}

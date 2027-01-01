@@ -1,0 +1,515 @@
+/// The real encoder in hardware, with made-up pictures. It needs no permission and shows nothing.
+namespace bloodmoon.mac.encode
+
+/// What a picture that went in became.
+@derive(Copy)
+priv struct Tell {
+    frame: u32,
+    base: u32,
+    bytes: u64,
+    /// How unlike the source a viewer's picture is, or 0 when nobody looked.
+    unlike: u64,
+}
+
+/// A buffer as a `Shot`, for the time of the call.
+priv fn put(buffer: u64, shown_us: u64, repair: bloodmoon.annexb.Repair) needs { Encoder } {
+    let shot = bloodmoon.mac.capture.Shot.new(buffer, shown_us, shown_us)
+    Encoder.encode(shot, repair)
+    let _ = shot.into_buffer()
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "made-up pictures come out as HEVC that our own decoder takes" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.MacClock, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        // The last one's height is no multiple of 16, so the stream says what to cut off.
+        for (w, h) in [(640u32, 360u32), (1280, 720), (1512, 982)] {
+            let size = bloodmoon.picture.Size { width: w, height: h }
+            let stream = stream_of(.Hevc420, size)
+            let buffer = new_buffer(size, LIMITED_420)
+            provide { VideoToolbox(bell) } {
+                assert Encoder.open(size, .Hevc420, 60, 20_000_000)?.long_term
+                let chain = bloodmoon.annexb.Chain.new()
+                chain.begin(stream)
+                let d = bloodmoon.mac.decode.Decoder.open(stream)?
+                for i in 0..20u64 {
+                    paint(buffer, size, i)
+                    let asked = chain.next()
+                    assert (asked == .Complete) == (i == 0)
+                    put(buffer, 1000 + i, asked)
+                    let .Some(coded) = wait_taken(bell) else { assert false; break }
+                    assert coded.shown_us == 1000 + i && coded.encoded_us >= coded.submitted_us
+                    let .Frame { data, token } = coded.outcome else { assert false; break }
+                    let .Ok(link) = try chain.came(data, token) else { assert false; break }
+                    assert link.frame == i.to_u32() + 1 && link.base == i.to_u32()
+                    let frame = link.frame(1, 1000 + i, coded.encoded_us, move data)
+                    // 100 is a mean difference of 1 in 255.
+                    assert (seen(mut d, frame, buffer, size) ?? 1_000_000) < 1500
+                }
+                d.close()
+                assert Encoder.take() is .None
+            }
+            Apple.release(buffer)
+        }
+        bloodmoon.mac.threads.Threads.drop_bell(bell)
+    }
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "after a lost frame the next one builds on what is left" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.MacClock, bloodmoon.mac.threads.Threads } {
+        let size = bloodmoon.picture.Size { width: 1280, height: 720 }
+        let stream = stream_of(.Hevc420, size)
+        let pictures: Vec<u64> = []
+        for i in 0..30u64 {
+            let b = new_buffer(size, LIMITED_420)
+            paint(b, size, i)
+            pictures.push(b)
+        }
+        // With one picture in the encoder at a time, and with as many as there ever are.
+        for inside in 1..MOST_INSIDE.to_u64() + 1 {
+            provide { VideoToolbox(0) } {
+                let _ = Encoder.open(size, .Hevc420, 60, 20_000_000)?
+                let chain = bloodmoon.annexb.Chain.new()
+                chain.begin(stream)
+                let d = bloodmoon.mac.decode.Decoder.open(stream)?
+                let out: u64 = 0
+                let not_sent: u64 = 0
+                let mended: Vec<(u32, u32)> = []
+                let lost: u32 = 0
+                let heard = false
+                for i in 0..30u64 {
+                    put(pictures[i], i, chain.next())
+                    while i + 1 - out >= inside || (i == 29 && out < 30) {
+                        let .Some(coded) = wait_taken(0) else { assert false; break }
+                        // In the order they went in.
+                        assert coded.shown_us == out
+                        out += 1
+                        let .Frame { data, token } = coded.outcome else { assert false; break }
+                        let came = try chain.came(data, token)
+                        let .Ok(link) = came else { not_sent += 1; continue }
+                        if link.base + 1 != link.frame { mended.push((link.frame, link.base)) }
+                        // Frame 9 is lost on the way, and the host hears of it with frame 11.
+                        if link.frame == 9 { lost = 9; continue }
+                        if lost != 0 && !heard && link.frame == 11 { heard = true; chain.build_on(8) }
+                        let frame = link.frame(1, out, coded.encoded_us, move data)
+                        let there = lost == 0 || link.frame < lost || (!mended.is_empty() && link.frame >= mended[0].0)
+                        // The viewer can't show 10 and 11, and shows everything from the repair on, as sharp as before.
+                        if there { assert (seen(mut d, frame, pictures[coded.shown_us], size) ?? 1_000_000) < 1500 }
+                    }
+                }
+                // One repair, from a frame that the viewer has, and never a complete picture. What was inside while the host heard of it isn't sent.
+                assert mended.len() == 1 && mended[0].1 >= 1 && mended[0].1 <= 8
+                assert not_sent == inside - 1
+                d.close()
+                Encoder.close()
+            }
+        }
+        for b in pictures { Apple.release(b) }
+    }
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "a broken refresh is not sent, and the one after it mends the stream" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.MacClock, VideoToolbox(0), bloodmoon.mac.threads.Threads } {
+        let size = bloodmoon.picture.Size { width: 640, height: 360 }
+        let stream = stream_of(.Hevc420, size)
+        let buffer = new_buffer(size, LIMITED_420)
+        let _ = Encoder.open(size, .Hevc420, 60, 10_000_000)?
+        let chain = bloodmoon.annexb.Chain.new()
+        chain.begin(stream)
+        let d = bloodmoon.mac.decode.Decoder.open(stream)?
+        let kinds: Vec<str> = []
+        for i in 0..24u64 {
+            if i == 10 { chain.build_on(8) }
+            paint(buffer, size, i)
+            let asked = chain.next()
+            kinds.push(match asked { .None => "plain", .Arrived(_) => "arrived", .From(_) => "from", .Complete => "complete" })
+            // The encoder isn't told about the loss, so it builds on frame 10, which the viewer may not have.
+            put(buffer, i, if i == 10 { .None } else { asked })
+            let .Some(coded) = wait_taken(0) else { assert false; break }
+            let .Frame { data, token } = coded.outcome else { assert false; break }
+            let came = try chain.came(data, token)
+            if i == 10 {
+                assert came == .Err(.BaseMissing)
+                continue
+            }
+            let .Ok(link) = came else { assert false; break }
+            let frame = link.frame(1, i, coded.encoded_us, move data)
+            // Frames 9 and 10 never came.
+            if i < 8 || i > 10 { assert (seen(mut d, frame, buffer, size) ?? 1_000_000) < 1500 }
+        }
+        assert kinds[10] == "from" && (kinds[11] == "from" || kinds[11] == "complete")
+        d.close()
+        Encoder.close()
+        Apple.release(buffer)
+    }
+}
+
+/// Encodes `n` moving pictures at 60 a second and gives every answer to a chain. Returns the bytes that came out, how many were left out, and the complete ones.
+priv fn run(pictures: Vec<u64>, size: bloodmoon.picture.Size, mut chain: bloodmoon.annexb.Chain, first: u64, n: u64, bell: u64) -> (u64, u64, u64)
+    needs { Real, Encoder, bloodmoon.mac.threads.Threads } {
+    let bytes: u64 = 0
+    let left: u64 = 0
+    let complete: u64 = 0
+    let begun = clock_us()
+    for i in first..first + n {
+        while clock_us() < begun + (i - first) * 16_667 { bloodmoon.mac.threads.wait_for(bell, 1000) }
+        put(pictures[i % pictures.len()], i, chain.next())
+        let .Some(coded) = wait_taken(bell) else { assert false; break }
+        assert coded.shown_us == i
+        match move coded.outcome {
+            .LeftOut { code } => { assert code == 0; left += 1; chain.left_out() }
+            .Frame { data, token } => {
+                bytes += data.len()
+                match try chain.came(data, token) { .Ok(l) => { if l.base == 0 { complete += 1 } }, .Err(e) => { assert false } }
+            }
+        }
+        assert Encoder.take() is .None
+    }
+    (bytes, left, complete)
+}
+
+/// Different fine noise in each picture, which costs as much as the encoder is allowed to spend.
+priv fn paint_noise(buffer: u64, size: bloodmoon.picture.Size, t: u64) needs { Brush } {
+    assert Brush.lock(buffer, 0) == 0
+    let w = size.width.to_u64()
+    let random = t * 77_777 + 1
+    let rows: Vec<u8> = []
+    for _ in 0..w * 4 {
+        random = (random * 1_103_515_245 + 12_345) % 2_147_483_648
+        rows.push((60 + random / 65_536 % 100).to_u8())
+    }
+    for y in 0..size.height.to_u64() {
+        let from = (y * 131 + t * 17) % (w * 3)
+        let _ = Brush.copy_in(Brush.plane(buffer, 0) + y * Brush.stride(buffer, 0), rows[from..from + w], w)
+    }
+    let grey: Vec<u8> = Vec.filled(w, 128u8)
+    for y in 0..size.height.to_u64() / 2 { let _ = Brush.copy_in(Brush.plane(buffer, 1) + y * Brush.stride(buffer, 1), grey, w) }
+    let _ = Brush.unlock(buffer, 0)
+}
+priv fn noise(size: bloodmoon.picture.Size, n: u64) -> Vec<u64> needs { Real } {
+    let all: Vec<u64> = []
+    for i in 0..n {
+        let b = new_buffer(size, LIMITED_420)
+        paint_noise(b, size, i)
+        all.push(b)
+    }
+    all
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "a new bitrate needs no complete picture" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        let size = bloodmoon.picture.Size { width: 1280, height: 720 }
+        let pictures = noise(size, 8)
+        provide { VideoToolbox(bell) } {
+            let _ = Encoder.open(size, .Hevc420, 60, 20_000_000)?
+            let chain = bloodmoon.annexb.Chain.new()
+            chain.begin(stream_of(.Hevc420, size))
+            let _ = run(pictures, size, mut chain, 0, 60, bell)
+            let fast = run(pictures, size, mut chain, 60, 60, bell)
+            assert Encoder.set_bitrate(5_000_000)
+            let _ = run(pictures, size, mut chain, 120, 60, bell)
+            let slow = run(pictures, size, mut chain, 180, 60, bell)
+            assert Encoder.set_bitrate(20_000_000)
+            let _ = run(pictures, size, mut chain, 240, 60, bell)
+            let again = run(pictures, size, mut chain, 300, 60, bell)
+            let _ = dbg("bytes, left out, complete in a second: $fast, then $slow, then $again")
+            assert fast.2 + slow.2 + again.2 == 0
+            assert slow.0 * 2 < fast.0 && slow.0 * 2 < again.0
+        }
+        for b in pictures { Apple.release(b) }
+        bloodmoon.mac.threads.Threads.drop_bell(bell)
+    }
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "at a tight bitrate pictures are left out, and each one that went in has one answer, in order" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.MacClock, VideoToolbox(0), bloodmoon.mac.threads.Threads } {
+        let size = bloodmoon.picture.Size { width: 1920, height: 1080 }
+        let stream = stream_of(.Hevc420, size)
+        let pictures = noise(size, 8)
+        let _ = Encoder.open(size, .Hevc420, 60, 500_000)?
+        let chain = bloodmoon.annexb.Chain.new()
+        chain.begin(stream)
+        let d = bloodmoon.mac.decode.Decoder.open(stream)?
+        let out: u64 = 0
+        let left: u64 = 0
+        let sent: u64 = 0
+        let last: u32 = 0
+        for i in 0..240u64 {
+            // A loss in the middle, so that pictures are left out around a repair as well.
+            if i == 120 { chain.build_on(last - 1) }
+            put(pictures[i % 8], i, chain.next())
+            nap(0, 8000)
+            while i + 1 - out >= MOST_INSIDE.to_u64() || (i == 239 && out < 240) {
+                let .Some(coded) = wait_taken(0) else { assert false; break }
+                assert coded.shown_us == out
+                out += 1
+                match move coded.outcome {
+                    .LeftOut { code } => { assert code == 0; left += 1; chain.left_out() }
+                    .Frame { data, token } => if (try chain.came(data, token)) is .Ok(link) {
+                        last += 1
+                        assert link.frame == last
+                        sent += 1
+                        // What the chain lets through is what a viewer can decode.
+                        if last != 1 || link.base == 0 {
+                            let picture = try d.decode(link.frame(1, i, i, move data))
+                            let .Ok(p) = move picture else { assert false; break }
+                            bloodmoon.mac.decode.release(move p)
+                        }
+                    }
+                }
+            }
+        }
+        let _ = dbg("of 240 pictures $sent were sent and $left left out")
+        assert out == 240 && left > 20 && sent > 20 && Encoder.take() is .None
+        d.close()
+        Encoder.close()
+        // Nobody holds them any more.
+        for b in pictures { assert Brush.references(b) == 1; Apple.release(b) }
+    }
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "the encoder gives every picture back, also when it refuses it or is closed in the middle" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.threads.Threads } {
+        let size = bloodmoon.picture.Size { width: 1280, height: 720 }
+        let buffer = new_buffer(size, LIMITED_420)
+        let sharp = new_buffer(size, BGRA)
+        paint(buffer, size, 1)
+        paint_stripes(sharp, size)
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        provide { VideoToolbox(bell) } {
+            // Nothing is open: one answer all the same, and the bell.
+            put(buffer, 5, .Complete)
+            assert Brush.references(buffer) == 1
+            assert bloodmoon.mac.threads.Threads.wait(bell, 0) == 0
+            assert Encoder.take() is .Some(c) && c.shown_us == 5 && c.outcome == .LeftOut { code: NOT_OPEN }
+            assert Encoder.take() is .None
+
+            // Closed with pictures inside.
+            for _ in 0..5u64 {
+                let _ = Encoder.open(size, .Hevc420, 60, 10_000_000)?
+                for i in 0..3u64 { put(buffer, i, if i == 0 { .Complete } else { .None }) }
+                Encoder.close()
+                assert Brush.references(buffer) == 1 && Encoder.take() is .None
+            }
+            // More than there are places. The ones that find none come back at once, and every answer keeps its turn.
+            let _ = Encoder.open(size, .Hevc420, 60, 10_000_000)?
+            for i in 0..12u64 { put(buffer, i, if i == 0 { .Complete } else { .None }) }
+            let refused: u64 = 0
+            for i in 0..12u64 {
+                let .Some(c) = wait_taken(bell) else { assert false; break }
+                assert c.shown_us == i
+                if c.outcome == (.LeftOut { code: NO_PLACE }) { refused += 1 }
+            }
+            assert refused == 12 - PLACES && Encoder.take() is .None && Brush.references(buffer) == 1
+            // In full colour the reference ends before `encode` returns.
+            let _ = Encoder.open(size, .Hevc444, 60, 10_000_000)?
+            put(sharp, 1, .Complete)
+            assert Brush.references(sharp) == 1
+            put(sharp, 2, .None)
+        }
+        // The layer is over, with a picture inside and one that nobody took.
+        assert Brush.references(buffer) == 1 && Brush.references(sharp) == 1
+        Apple.release(buffer)
+        Apple.release(sharp)
+        bloodmoon.mac.threads.Threads.drop_bell(bell)
+    }
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "the encoder proves full colour, and keeps columns of red and blue apart" {
+    provide { std.Unsafe, Apple, Brush, bloodmoon.mac.threads.Threads, VideoToolbox(0) } {
+        let begun = clock_us()
+        let can = Encoder.has_full_color()
+        let took = clock_us() - begun
+        let _ = Encoder.has_full_color()
+        let _ = dbg("full colour: $can, asked in $took us, and then in ${clock_us() - begun - took} us")
+        if !can { return }
+        for (w, h) in [(1280u32, 720u32), (3840, 2160)] {
+            let size = bloodmoon.picture.Size { width: w, height: h }
+            let sharp = new_buffer(size, BGRA)
+            paint_stripes(sharp, size)
+            let stream = stream_of(.Hevc444, size)
+            let _ = Encoder.open(size, .Hevc444, 60, 40_000_000)?
+            let chain = bloodmoon.annexb.Chain.new()
+            chain.begin(stream)
+            let blocked: Vec<u64> = []
+            let whole: Vec<u64> = []
+            let last: Vec<u8> = []
+            for i in 0..30u64 {
+                let at = clock_us()
+                put(sharp, i, chain.next())
+                blocked.push(clock_us() - at)
+                let .Some(coded) = wait_taken(0) else { assert false; break }
+                whole.push(coded.encoded_us - coded.submitted_us)
+                let .Frame { data, token } = coded.outcome else { chain.left_out(); continue }
+                let _ = chain.came(data, token)?
+                if i == 0 { last = move data }
+            }
+            let _ = dbg("$size in 4:4:4: encode() holds the caller $blocked us, and the picture is out after $whole")
+            let h = bloodmoon.stream.Hevc.new()
+            let .Ok(plan) = try h.plan(last) else { assert false; break }
+            assert plan.sps.chroma == 3 && plan.sps.shown == size
+            Encoder.close()
+            Apple.release(sharp)
+        }
+    }
+}
+
+priv extern service Scales {
+    fn about(task: u32, kind: u32, @ptr mut out: [u32], mut words: u32) -> i32 = "task_info"
+    @c_symbol("mach_task_self_") fn me() -> std.ffi.Ptr<u32>
+}
+/// What this process holds in memory: `phys_footprint` of `TASK_VM_INFO`, which is kind 22.
+priv fn footprint() -> u64 needs { std.Unsafe, Scales } {
+    let words: Vec<u32> = Vec.filled(128, 0u32)
+    let count: u32 = 128
+    assert Scales.about(Scales.me().read(), 22, mut words, mut count) == 0
+    words[36].to_u64() + (words[37].to_u64() << 32)
+}
+
+@target(os: "macos") @timeout(ms: 280_000)
+test "over thousands of pictures nothing grows, and only the first is complete" {
+    provide { std.Unsafe, Apple, Brush, Scales, bloodmoon.mac.threads.Threads, VideoToolbox(0) } {
+        let size = bloodmoon.picture.Size { width: 640, height: 360 }
+        let pictures: Vec<u64> = []
+        for i in 0..12u64 { let b = new_buffer(size, LIMITED_420); paint(b, size, i); pictures.push(b) }
+        let _ = Encoder.open(size, .Hevc420, 60, 20_000_000)?
+        let chain = bloodmoon.annexb.Chain.new()
+        chain.begin(stream_of(.Hevc420, size))
+        let at: Vec<u64> = []
+        let complete: u64 = 0
+        for i in 0..9000u64 {
+            put(pictures[i % 12], i, chain.next())
+            let .Some(coded) = wait_taken(0) else { assert false; break }
+            match move coded.outcome {
+                .LeftOut { .. } => chain.left_out()
+                .Frame { data, token } => if chain.came(data, token)?.base == 0 { complete += 1 }
+            }
+            if i % 1000 == 999 { at.push(footprint() / 1024) }
+        }
+        let _ = dbg("KiB in use after each 1000 pictures: $at")
+        // It settles in the first thousands. After that a lost reference of 64 bytes a picture would show.
+        assert complete == 1 && at[8] < at[2] + 400
+        Encoder.close()
+        for b in pictures { assert Brush.references(b) == 1; Apple.release(b) }
+
+        // The same for opening and closing, with pictures in full colour.
+        let sharp = new_buffer(size, BGRA)
+        paint_stripes(sharp, size)
+        let opened: Vec<u64> = []
+        for i in 0..60u64 {
+            let _ = Encoder.open(size, .Hevc444, 60, 20_000_000)?
+            for j in 0..20u64 { put(sharp, j, if j == 0 { .Complete } else { .None }); let _ = wait_taken(0) }
+            Encoder.close()
+            if i % 10 == 9 { opened.push(footprint() / 1024) }
+        }
+        let _ = dbg("KiB in use after each 10 times of opening: $opened")
+        assert opened[5] < opened[1] + 4000
+        Apple.release(sharp)
+    }
+}
+
+@target(os: "macos") @timeout(ms: 120_000)
+test "a still picture gets sharper and then rests" {
+    provide { std.sys.Host, std.Unsafe, Apple, Brush, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.MacClock, bloodmoon.mac.threads.Threads } {
+        let size = bloodmoon.picture.Size { width: 1920, height: 1080 }
+        let buffer = new_buffer(size, LIMITED_420)
+        paint(buffer, size, 1)
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        provide { bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, VideoToolbox(bell), MacSource(bell) } {
+            Studio.set_screens([screen(1, size)])
+            let w = wish([.Hevc420], .None)
+            w.bits_per_second = 3_000_000
+            bloodmoon.seams.HostSource.start(w)?
+            let d = bloodmoon.mac.decode.Decoder.open(stream_of(.Hevc420, size))?
+            let found: Vec<u64> = []
+            let sizes: Vec<u64> = []
+            let times: Vec<u64> = []
+            let begun = clock_us()
+            let shown = false
+            while clock_us() < begun + 2_500_000 {
+                let .Ok(event) = move (try bloodmoon.seams.HostSource.next(100_000)) else { assert false; break }
+                if !shown && Studio.opened().is_open { shown = true; Studio.show(buffer, 77) }
+                match move event {
+                    .Some(.Stream(c)) => { assert c == (bloodmoon.wire.StreamConfig { on: 1, ..stream_of(.Hevc420, size) }) }
+                    .Some(.Frame(f)) => {
+                        assert f.shown_us == 77
+                        sizes.push(f.data.len())
+                        found.push(seen(mut d, f, buffer, size) ?? 1_000_000)
+                        times.push((clock_us() - begun) / 1000)
+                    }
+                    .Some(_) | .None => ()
+                }
+            }
+            d.close()
+            let _ = dbg("how unlike, times 100: $found, bytes $sizes, at $times ms")
+            assert found.len() > 3 && found.len() <= 1 + MOST_POLISH.to_u64()
+            assert found[found.len() - 1] * 2 < found[0]
+            // Nothing for the last second.
+            assert times[times.len() - 1] < 1500
+        }
+        assert Brush.references(buffer) == 1
+        Apple.release(buffer)
+        bloodmoon.mac.threads.Threads.drop_bell(bell)
+    }
+}
+
+@target(os: "macos") @timeout(ms: 280_000)
+test "the whole source with the real encoder goes on for thousands of pictures and losses, and doesn't grow" {
+    provide { std.sys.Host, std.Unsafe, Apple, Brush, Scales, bloodmoon.mac.decode.Media, bloodmoon.mac.threads.Threads } {
+        let size = bloodmoon.picture.Size { width: 640, height: 360 }
+        let pictures: Vec<u64> = []
+        for i in 0..12u64 { let b = new_buffer(size, LIMITED_420); paint(b, size, i); pictures.push(b) }
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, VideoToolbox(0), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            let d = bloodmoon.mac.decode.Decoder.open(stream_of(.Hevc420, size))?
+            let at: Vec<u64> = []
+            let shown: u64 = 0
+            let refused: u64 = 0
+            let complete: u64 = 0
+            let last: u32 = 0
+            // The newest frame that the viewer could decode, and since when it waits for a repair.
+            let good: u32 = 0
+            let told = false
+            for i in 0..6000u64 {
+                bloodmoon.sim.ClockControl.advance(17_000)
+                Studio.show(pictures[i % 12], i)
+                // Time for the encoder, in steps.
+                for _ in 0..8u64 {
+                    nap(0, 300)
+                    while true {
+                        let .Ok(event) = move (try bloodmoon.seams.HostSource.next(0)) else { assert false; break }
+                        let .Some(e) = move event else { break }
+                        if move e is .Frame(f) {
+                            assert f.frame == last + 1
+                            last = f.frame
+                            if f.base == 0 { complete += 1 }
+                            // Each 50th is lost.
+                            if f.frame % 50 == 0 { continue }
+                            let can = f.base == 0 || f.base <= good
+                            if can { good = f.frame; told = false } else {
+                                if !told { told = true; bloodmoon.seams.HostSource.build_on(good) }
+                                continue
+                            }
+                            let picture = try d.decode(f)
+                            match move picture { .Ok(p) => { shown += 1; bloodmoon.mac.decode.release(move p) }, .Err(_) => { refused += 1 } }
+                        }
+                    }
+                }
+                if i % 1000 == 999 { at.push(footprint() / 1024) }
+            }
+            d.close()
+            let _ = dbg("$last frames, $shown decoded, $complete complete ones, KiB in use after each 1000 pictures: $at")
+            assert refused == 0 && shown > 3000
+            assert at[5] < at[1] + 400
+        }
+        for b in pictures { assert Brush.references(b) == 1; Apple.release(b) }
+    }
+}

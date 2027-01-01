@@ -101,7 +101,7 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | `mac/door` | `DoorThread` as in `win/door/door.blood`, on a pthread and a semaphore of `mac/threads` | system | H |
 | `mac/capture` | Screens, pictures, pointer | system | declared, J and M |
 | `pkg/annexb` | What Apple's encoder gives, turned into what goes over the wire, and which frames may be built on | pure | built |
-| `mac/encode` | VideoToolbox and the layer `MacSource` | system | declared, K |
+| `mac/encode` | VideoToolbox and the layer `MacSource` | system | built. Not tried with a real screen |
 | `pkg/keys` | `to_mac`, `MacTyping` | pure | built |
 | `mac/hands` | `MacHands` and a noted injector | pure | built |
 | `mac/sight` | Whether the screen may be seen and keys pressed now. Reading the signs is pure | pure, and asking is system | the pure part built, asking L |
@@ -220,7 +220,7 @@ pub service PointerDesk {
 - `take` hands it to `MacSource`, which ends it with `give_back` and nothing else, also after `close` or another `open`. It keeps the one that went into the encoder last, until the next one has gone in.
 - `Encoder.encode` only borrows it. The layer takes a reference of its own before the system gets the buffer, and gives it back in the callback, or at once when the call was refused. `close` returns only when all are back.
 - So at most 5 are out: one waits in `Capture`, one in `MacSource`, three are in the encoder, and the kept one is the last of those.
-- The compiler refuses code that forgets a `Shot` in a variable, **but not one that is left in a shared box when its layer ends** (tried). So `MacSource` needs a `defer` that gives back what it keeps.
+- The compiler refuses code that forgets a `Shot` in a variable, **but not one that is left in a shared box when its layer ends** (tried), and a shared box with a `linear` value in it can't be provided at all. So `MacSource` keeps the parts of its `Shot`, and a `defer` gives it back.
 
 ### The encoder
 
@@ -265,7 +265,7 @@ pub service Encoder {
     fn close();
 }
 /// The screen of this Mac. It asks `Sight` whether the screen may be seen, before each picture that it gives away.
-pub layer MacSource(bell: u64): bloodmoon.seams.HostSource needs { bloodmoon.mac.capture.Screens, bloodmoon.mac.capture.Capture, bloodmoon.mac.capture.PointerDesk, Encoder, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock }
+pub layer MacSource(bell: u64): bloodmoon.seams.HostSource needs { bloodmoon.mac.capture.Screens, bloodmoon.mac.capture.Capture, bloodmoon.mac.capture.PointerDesk, Encoder, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads }
 
 namespace bloodmoon.mac.sight
 
@@ -287,6 +287,7 @@ pub service Sight { fn may_be_seen() -> bool; }
 - `start` returns at once. No screen, a screen that goes, capture that ends by itself and a lock are no errors: the source says what is so, and goes on trying by itself. It fails only for a codec or an encoder that isn't there.
 - It opens capture only while `Sight` says yes, and closes it as soon as it says no. While it says no, it gives no `Stream` and no frame, and says `LockedHere` once. Then comes a new `Stream`, which says `Showing`, and a complete picture.
 - It offers `Hevc444` only when `Encoder.has_full_color` says yes (section 5), also when `Wanted.codec` asks for it: the session hands on the viewer's own codecs and doesn't look (`pkg/session/host.blood:469-474`).
+- It rings no bell for what is due at a time of its own: a still picture once more, a picture that came too early, a new try. So `serve_with` needs a `nap_us` of a few milliseconds with it.
 - After `.Forbidden` and `.StoppedHere` it doesn't open capture again. The program (`mac/host`) sees the same `Capture.is_over()` on the same thread, in `Keeper.should_stop`, and ends as in section 2.
 
 ### Keys and mouse
@@ -451,7 +452,7 @@ it, as a viewer does. VideoToolbox wants a time for each picture that is greater
 
 ### After a loss
 
-The rules are in `pkg/annexb/chain.blood`, tested with recorded clips and not yet with a live encoder that has several pictures inside. Measured on an M5 Max with macOS 27.2.1 (`docs/proofs/macencode.md`), and the reason for the first two rules:
+The rules are in `pkg/annexb/chain.blood`, tested with recorded clips, and in `mac/encode` with the live encoder and one to three pictures inside. Measured on an M5 Max with macOS 27.2.1 (`docs/proofs/macencode.md`), and the reason for the first two rules:
 
 1. `build_on(good)`. To be trusted are `good` and everything that it was made from, if it is at most 15 frames older than `good`: viewers on a Mac remember 16 (`mac/decode/decode.blood:22`).
 2. `ForceLTRRefresh` only when one of these is a long-term frame whose token we have **and** which the encoder still keeps, by `refs` in `Hevc.plan` of the newest frame that came out. Only such tokens are named, at most 15, because HEVC keeps no more, and the encoder reads 16. A small frame.
@@ -472,9 +473,11 @@ The rules are in `pkg/annexb/chain.blood`, tested with recorded clips and not ye
 
 No page of Apple's promises 4:4:4 from the hardware encoder in the low-latency mode. [A question on Apple's forum](https://developer.apple.com/forums/thread/837412) and [Chromium's change](https://github.com/chromium/chromium/commit/3eaf2f4e5259ef902a25920f85794d2ab4805c4e) say it works on some *(study)*.
 So the host tries it once at the start, without a viewer (`Encoder.has_full_color`): convert one made-up picture from BGRA to `444v`, encode it with the profile `HEVC_Main444_AutoLevel` and hardware required, and look whether the SPS says 4:4:4. Only then it offers `Hevc444`. (Whether it was hardware can't be asked in low latency: -12900.)
-On an M5 Max it works, as fast as 4:2:0 and with long-term frames. Other chips are open.
+On an M5 Max it works, with long-term frames. Other chips are open.
+The first answer takes 0.4 to 0.5 s and is remembered. `MacSource` asks when the first viewer comes that can decode 4:4:4, so the program had better ask before it serves. Turning a picture into `444v` and handing it over holds the loop for 0.6 ms at 720p and 1.5 ms at 4K. Alternating red and blue columns at 4K
+came out after 19 ms, which is more than 60 a second allow: to be looked at in step T.
 
-**Above 4K low latency is too slow for 60 pictures a second.** On an M5 Max a picture takes 5.5 ms at 1080p, 15.1 ms at 4K, 25.9 ms at 5K (38 a second) and 38.1 ms at 6K (26 a second); several at once don't help. The normal mode takes 11.7 ms at 5K and 15.8 at 6K, but has no long-term frames. First build: a screen above 4K is captured at a size that low latency manages at the wished rate, and the normal mode is compared at step P.
+**Above 4K low latency is too slow for 60 pictures a second.** On an M5 Max a picture takes 5.5 ms at 1080p, 15.1 ms at 4K, 25.9 ms at 5K (38 a second) and 38.1 ms at 6K (26 a second); several at once don't help. The normal mode takes 11.7 ms at 5K and 15.8 at 6K, but has no long-term frames. First build: a screen above 4K is captured at a size that low latency manages at the wished rate (`capture_size`: as many pixels as 4K at 60 a second, twice as many at 30), and the normal mode is compared at step P.
 
 High quality wishes for `Hevc444`. Without it `MacSource` takes 4:2:0 and `PictureUse` says so. No viewer needs a change.
 
