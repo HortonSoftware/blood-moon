@@ -346,7 +346,7 @@ priv fn adding(s: State, mut v: ui.View<Msg>) {
                 button(mut v, "copy", if s.copied { "Copied" } else { "Copy" }, wide_of("Copied"), KEY, 14.0, false, .CopySite)
             }
             number_line(mut v, "3", "It appears in the list by itself.")
-            number_line(mut v, "", "To be shared, it needs an NVIDIA card, and \"Share this PC\" turned on.")
+            number_line(mut v, "", "It needs an NVIDIA card, and \"Share this PC\" on.")
             let gone = s.hidden()
             if !gone.is_empty() {
                 let quiet = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }, ..words(14.0, PLAIN, QUIET) })

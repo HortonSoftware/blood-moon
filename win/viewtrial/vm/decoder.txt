@@ -9,6 +9,8 @@ pub struct Decoder { priv stream: bloodmoon.wire.StreamConfig, priv texture: u64
 priv const SLOTS: u32 = 8
 
 pub fn Decoder.new(card: Card, stream: bloodmoon.wire.StreamConfig) -> Decoder needs { std.Unsafe, Win, Com } fails { DecodeError } {
+    // As a card without 4:4:4.
+    if stream.codec != .Hevc420 { fail .NoDecoder }
     try {
         let t = blank(card.desc, SIZE_TEX)
         put32(t + P_TEX_WIDTH, stream.size.width)

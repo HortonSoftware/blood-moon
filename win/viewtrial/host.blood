@@ -2,16 +2,17 @@
 /// host.txt and nowhere else: the keys there are made up.
 namespace bloodmoon.win.viewtrial
 
-priv struct Bars { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, looked_us: u64 = 0, size: bloodmoon.picture.Size, status: Vec<bloodmoon.wire.HostStatus>, quiet: bool = false, screens: u64 = 1, listed: bool = true, wanted: u16 = 0 }
+priv struct Bars { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, looked_us: u64 = 0, size: bloodmoon.picture.Size, status: Vec<bloodmoon.wire.HostStatus>, quiet: bool = false, screens: u64 = 1, listed: bool = true, wanted: u16 = 0, sharp: bool = false }
 priv fn new_bars() -> std.sync.Shared<std.sync.Mutex<Bars>> { std.sync.Shared.new_mutex<Bars>(Bars { size: bloodmoon.picture.Size { width: 1280, height: 720 }, status: [] }) }
 
-/// 20 pictures a second. host-do.txt: `locked`, `showing`, `quiet` for no more pictures, `size W H`, `screens N` for up to 4 screens of
+/// 20 pictures a second, as 4:4:4 if the viewer takes that. The stand-in decoder doesn't, so each connection shows that the viewer goes on without it. host-do.txt: `locked`, `showing`, `quiet` for no more pictures, `size W H`, `screens N` for up to 4 screens of
 /// other shapes, the second at the left of the main one and the third above it. A screen that is shown and no longer among them makes room for the main one.
-layer BarSource(folder: str, sharp: bool): bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketClock, std.sys.Fs } {
+layer BarSource(folder: str): bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketClock, std.sys.Fs } {
     let state: std.sync.Shared<std.sync.Mutex<Bars>> = new_bars()
     fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
         std.sync.Shared.with_mutex<Bars, ()>(state, { mut s =>
             s.wanted = wanted.screen
+            s.sharp = wanted.codecs.contains(.Hevc444)
             s.running = true
             s.told = false
             s.config += 1
@@ -21,7 +22,7 @@ layer BarSource(folder: str, sharp: bool): bloodmoon.seams.HostSource needs { bl
     fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
         let now = bloodmoon.seams.PacketClock.now_us()
         obey(state, folder, now)
-        std.sync.Shared.with_mutex<Bars, Option<bloodmoon.seams.SourceEvent>>(state, { mut s => s.next(now, sharp) })
+        std.sync.Shared.with_mutex<Bars, Option<bloodmoon.seams.SourceEvent>>(state, { mut s => s.next(now) })
     }
     fn build_on(last_good: u32) { std.sync.Shared.with_mutex<Bars, ()>(state, { mut s => s.base = last_good }) }
     fn set_bitrate(_bits_per_second: u32) { () }
@@ -29,7 +30,7 @@ layer BarSource(folder: str, sharp: bool): bloodmoon.seams.HostSource needs { bl
     fn stop() { std.sync.Shared.with_mutex<Bars, ()>(state, { mut s => s.running = false }) }
 }
 
-priv fn Bars.next(mut s: Bars, now: u64, sharp: bool) -> Option<bloodmoon.seams.SourceEvent> {
+priv fn Bars.next(mut s: Bars, now: u64) -> Option<bloodmoon.seams.SourceEvent> {
     if !s.running { return .None }
     if !s.status.is_empty() { return if s.status.try_remove(0) is .Some(x) { .Some(.Status(x)) } else { .None } }
     if !s.listed {
@@ -42,7 +43,7 @@ priv fn Bars.next(mut s: Bars, now: u64, sharp: bool) -> Option<bloodmoon.seams.
         let on: u16 = if s.screens < 2 { 0 } else if list.has(s.wanted) { s.wanted } else { 1 }
         if list.find(on) is .Some(x) { s.size = x.size }
         return .Some(.Stream(bloodmoon.wire.StreamConfig {
-            config: s.config, codec: if sharp { .Hevc444 } else { .Hevc420 }, size: s.size, screen: s.size, rate: 20,
+            config: s.config, codec: if s.sharp { .Hevc444 } else { .Hevc420 }, size: s.size, screen: s.size, rate: 20,
             color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }, on,
         }))
     }
@@ -138,7 +139,7 @@ priv fn host(bell: u64, real: bool, address: str, folder: str, seconds: u64) -> 
                 if real {
                     provide { bloodmoon.win.net.WinNet(to, bell), Steered(folder) } { let _ = bloodmoon.host.serve(settings, bloodmoon.desk.random(), 100_000)? }
                 } else {
-                    provide { bloodmoon.win.net.WinNet(to, 0), BarSource(folder, false) } { let _ = bloodmoon.host.serve(settings, bloodmoon.desk.random(), 1000)? }
+                    provide { bloodmoon.win.net.WinNet(to, 0), BarSource(folder) } { let _ = bloodmoon.host.serve(settings, bloodmoon.desk.random(), 1000)? }
                 }
             }
         }
