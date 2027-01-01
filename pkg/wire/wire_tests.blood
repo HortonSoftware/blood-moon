@@ -68,7 +68,7 @@ priv fn samples() -> Vec<(Side, Vec<u8>)> fails { WireError } {
     all.push((.Viewer, bytes(.Viewer, S, .Resend(Resend { item: .Shape(4), ranges: [Parts { first: 0, count: 65535 }] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Refresh(Refresh { lost: 9, last_good: 7 }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Report(Report { first: 40, at_us: 9000, ages: [12, MISSING, 0] }))?))
-    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Screens(screens()), .Stream(config()), .Stream(StreamConfig { on: 9, ..small() }), .Use(used()), .Status(.Locked), .Bye(.TakenOver)] }))?))
+    all.push((.Host, bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Computer(.Mac), .Screens(screens()), .Stream(config()), .Stream(StreamConfig { on: 9, ..small() }), .Use(used()), .Status(.Locked), .Status(.LockedHere), .Bye(.TakenOver)] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Control(ControlBatch { first: 2, items: [.ViewOnly(true), .Wish(wish()), .Show(9), .Bye(.Closed)] }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Input(InputBatch { first: 1, items: [
         .Key { usage: 0xE4, down: true },
@@ -78,6 +78,7 @@ priv fn samples() -> Vec<(Side, Vec<u8>)> fails { WireError } {
         .Button { button: .Forward, down: true, at: Spot { x: 65535, y: 1 }, on: 9 },
         .CapsLock(true),
         .ReleaseAll,
+        .Keys(.Mac),
     ] }))?))
     all.push((.Host, bytes(.Host, S, .Confirm(Confirm { stream: .Input, next: 8 }))?))
     all.push((.Viewer, bytes(.Viewer, S, .Motion(Motion { at: Spot { x: 1, y: 2 }, scroll_x: -120, scroll_y: 240, on: 9 }))?))
@@ -138,7 +139,7 @@ test "every kind comes back the same and has only one way to be written" {
 test "the bytes of a packet are fixed" {
     let got = bytes(.Viewer, S, .Input(InputBatch { first: 258, items: [.Key { usage: 0x59, down: true }] }))?
     let want: Vec<u8> = [
-        0x52, 0x4D, 4, 33,
+        0x52, 0x4D, 5, 33,
         0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
         3, 0, 0, 0, 0, 0, 0, 0,
         8, 0,
@@ -150,7 +151,7 @@ test "the bytes of a packet are fixed" {
 test "the bytes of wishes and answers are fixed" {
     let w = bytes(.Viewer, S, .Control(ControlBatch { first: 1, items: [.Wish(wish())] }))?
     let want: Vec<u8> = [1, 0, 0, 0, 1, 5, 3, 0, 0, 0, 2, 0, 0x12, 0x7A, 0, 60, 0, 56, 4]
-    assert w[2] == 4 && w[HEADER_LEN..].to_vec() == want
+    assert w[2] == 5 && w[HEADER_LEN..].to_vec() == want
     let u = bytes(.Host, S, .Control(ControlBatch { first: 1, items: [.Use(used())] }))?
     want = [1, 0, 0, 0, 1, 6, 3, 0, 0, 0, 2, 128, 7, 0, 0, 56, 4, 0, 0, 60, 0, 0, 0x12, 0x7A, 0]
     assert u[HEADER_LEN..].to_vec() == want

@@ -73,10 +73,27 @@ pub enum HostStatus {
     /// The picture shows the lock or the sign-in screen, and keys work there. From version 3 on: an older viewer covers the picture for
     /// everything but `Showing`, so it is told `Showing`. See `HostStatus.said_to`.
     LockScreen,
+    /// There is no picture, because the computer is locked and its lock screen can't be shown. From version 5 on. See `HostStatus.said_to`.
+    LockedHere,
 }
 
 /// What a viewer of `version` hears instead of `s`.
-pub fn HostStatus.said_to(s: HostStatus, version: u8) -> HostStatus { if s == .LockScreen && version < 3 { .Showing } else { s } }
+pub fn HostStatus.said_to(s: HostStatus, version: u8) -> HostStatus {
+    match s {
+        .LockScreen if version < 3 => .Showing
+        // Versions 1 and 2 meant just this by `Locked`. Since version 3 it means that somebody else uses the computer.
+        .LockedHere if version < 3 => .Locked
+        .LockedHere if version < 5 => .Starting
+        _ => s
+    }
+}
+
+/// What kind of computer the host is. One that doesn't say is a Windows PC.
+@derive(Copy, Eq, Show)
+pub enum System {
+    Windows,
+    Mac,
+}
 
 /// Why a session ends.
 @derive(Copy, Eq, Show)
@@ -110,6 +127,8 @@ pub enum Control {
     Screens(ScreenList),
     /// Viewer only, from version 4 on: show the screen with this number. The newest counts, and one that isn't in the list is ignored.
     Show(u16),
+    /// Host only, from version 5 on, before the first `Stream`.
+    Computer(System),
 }
 
 /// Items `first`, `first + 1` and so on.
@@ -133,6 +152,7 @@ priv fn Control.check(c: Control, from: Side, version: u8) fails { WireError } {
         .Status(s) => {
             need(from == .Host, .Tag)?
             need(s != .LockScreen || version >= 3, .Reason)?
+            need(s != .LockedHere || version >= 5, .Reason)?
         }
         .ViewOnly(_) => need(from == .Viewer, .Tag)?
         .Bye(why) => need(from == .Host || why is .Closed | .Stopping, .Reason)?
@@ -140,6 +160,7 @@ priv fn Control.check(c: Control, from: Side, version: u8) fails { WireError } {
         .Use(u) => { need(from == .Host && version >= 2, .Tag)?; check_use(u)? }
         .Screens(l) => { need(from == .Host && version >= 4, .Tag)?; check_screens(l)? }
         .Show(number) => { need(from == .Viewer && version >= 4, .Tag)?; need(number != 0, .Screen)? }
+        .Computer(_) => need(from == .Host && version >= 5, .Tag)?
     }
 }
 priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { WireError } {
@@ -158,6 +179,7 @@ priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { Wi
             3 => .Starting
             4 => .NoEncoder
             5 if version >= 3 => .LockScreen
+            6 if version >= 5 => .LockedHere
             _ => fail .Value { field: .Reason }
         })
         3 => .ViewOnly(take_flag(mut r)?)
@@ -173,6 +195,11 @@ priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { Wi
         6 if version >= 2 => .Use(take_use(mut r)?)
         7 if version >= 4 => .Screens(take_screens(mut r)?)
         8 if version >= 4 => .Show(take_u16(mut r)?)
+        9 if version >= 5 => .Computer(match take_u8(mut r)? {
+            1 => .Windows
+            2 => .Mac
+            _ => fail .Value { field: .System }
+        })
         _ => fail .Value { field: .Tag }
     }
 }
@@ -190,7 +217,7 @@ priv fn put_control(c: Control, mut out: Vec<u8>, version: u8) {
         }
         .Status(s) => {
             out.push(2)
-            out.push(match s { .Showing => 1u8, .Locked => 2u8, .Starting => 3u8, .NoEncoder => 4u8, .LockScreen => 5u8 })
+            out.push(match s { .Showing => 1u8, .Locked => 2u8, .Starting => 3u8, .NoEncoder => 4u8, .LockScreen => 5u8, .LockedHere => 6u8 })
         }
         .ViewOnly(on) => { out.push(3); put_flag(mut out, on) }
         .Bye(why) => {
@@ -201,6 +228,7 @@ priv fn put_control(c: Control, mut out: Vec<u8>, version: u8) {
         .Use(u) => { out.push(6); put_use(u, mut out) }
         .Screens(l) => { out.push(7); put_screens(l, mut out) }
         .Show(number) => { out.push(8); out.push_u16_le(number) }
+        .Computer(s) => { out.push(9); out.push(match s { .Windows => 1u8, .Mac => 2u8 }) }
     }
 }
 

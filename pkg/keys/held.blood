@@ -28,7 +28,7 @@ pub fn Held.note(mut h: Held, event: bloodmoon.wire.InputEvent) -> bool {
         .Key { down, .. } => down
         .Pad { down, .. } => down
         .Button { down, .. } => down
-        .Text(_) | .CapsLock(_) | .ReleaseAll => return true
+        .Text(_) | .CapsLock(_) | .ReleaseAll | .Keys(_) => return true
     }
     let at = h.down.find_index({ e => same_key(e, event) })
     match at {
@@ -51,7 +51,7 @@ pub fn Held.release(mut h: Held) -> Vec<bloodmoon.wire.InputEvent> {
             .Key { usage, .. } => ups.push(.Key { usage, down: false })
             .Pad { key, .. } => ups.push(.Pad { key, down: false })
             .Button { button, at, .. } => ups.push(.Button { button, down: false, at })
-            .Text(_) | .CapsLock(_) | .ReleaseAll => ()
+            .Text(_) | .CapsLock(_) | .ReleaseAll | .Keys(_) => ()
         }
     }
     ups

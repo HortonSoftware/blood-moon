@@ -13,8 +13,9 @@
 namespace bloodmoon.wire
 
 /// The newest version this code speaks. Version 2 added `Control.Wish`, `Control.Use` and `StreamConfig.screen`, version 3
-/// `HostStatus.LockScreen`, version 4 `Control.Screens`, `Control.Show` and the screen that a picture, a place and a button belong to.
-pub const VERSION: u8 = 4
+/// `HostStatus.LockScreen`, version 4 `Control.Screens`, `Control.Show` and the screen that a picture, a place and a button belong to, and version 5
+/// `Control.Computer`, `HostStatus.LockedHere` and `InputEvent.Keys`.
+pub const VERSION: u8 = 5
 /// The oldest version this code still speaks.
 pub const OLDEST_VERSION: u8 = 1
 /// The largest packet. Tailscale carries 1,280 bytes with its own headers inside.
@@ -85,6 +86,8 @@ pub enum Field {
     Scroll,
     Shape,
     Screen,
+    System,
+    Style,
 }
 
 /// Every message. The number is the kind in the header.

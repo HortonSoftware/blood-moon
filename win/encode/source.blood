@@ -67,13 +67,13 @@ pub layer WinSource(content: Content, guard: u64): bloodmoon.seams.HostSource, S
     fn build_on(last_good: u32) {
         let r = read_room(room)
         // The newest frame itself is what the next one builds on anyway.
-        r.with<()>() { mut d => if last_good != d.next_frame { d.wish(last_good) } }
+        r.with<()>() { mut d => if last_good != d.next_frame { d.turn.wish(last_good) } }
         let _ = bloodmoon.win.capture.Win.set_event(r.work)
     }
     fn set_bitrate(bits_per_second: u32) { read_room(room).with<()>() { mut d => d.bits_per_second = usable_rate(bits_per_second) } }
     fn hold(on: bool) {
         let r = read_room(room)
-        r.with<()>() { mut d => d.held = if on { 1 } else { 0 } }
+        r.with<()>() { mut d => d.turn.held = if on { 1 } else { 0 } }
         if !on { let _ = bloodmoon.win.capture.Win.set_event(r.work) }
     }
     fn stop() {
@@ -132,7 +132,7 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
         d.content = kind
         d.test_rate = rate
         d.stop = 0
-        d.held = 0
+        d.turn.held = 0
         d.state = 0
         d.step = .None
         d.code = 0
@@ -234,7 +234,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
     .None
 }
 
-priv fn status_from(code: u32) -> bloodmoon.wire.HostStatus { match code { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, _ => .NoEncoder } }
+priv fn status_from(code: u32) -> bloodmoon.wire.HostStatus { match code { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, 6 => .LockedHere, _ => .NoEncoder } }
 
 /// Copies a block into Blood's memory and frees it.
 priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { bloodmoon.win.capture.Win } {

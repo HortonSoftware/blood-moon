@@ -2,7 +2,7 @@
 Package {
     name: "bloodmoon.win.encode"
     deps: [
-        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.source" },
         Dep { name: "bloodmoon.win.capture", allow_ffi: true },
     ]
     ffi: Ffi { symbols: ["@indirect", "bloodmoon_win_capture_thread", "bloodmoon_win_encode_thread"] }

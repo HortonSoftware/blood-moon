@@ -274,7 +274,8 @@ pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_fr
 pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64) -> bool {
     watch(mut v, now_us)
     if v.stage != .Connected || v.settings.view_only { return false }
-    if !can_send(.Viewer, bloodmoon.wire.VERSION, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
+    // What this host's version doesn't know would block everything after it.
+    if !can_send(.Viewer, v.version, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
     if v.input.items.len() >= MAX_WAITING { lose(mut v, now_us); return false }
     if event is .Button { button, down, at, on: named } {
         let on = if named != 0 { named } else { v.screens.shown }
@@ -517,7 +518,7 @@ priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
             // An answer to an older wish is out of date.
             .Use(u) => if u.wish == v.wishes { v.events.push_back(.Picture(u)) }
             .Screens(list) => new_list(mut v, list)
-            .ViewOnly(_) | .Wish(_) | .Show(_) => ()
+            .ViewOnly(_) | .Wish(_) | .Show(_) | .Computer(_) => ()
         }
     }
 }

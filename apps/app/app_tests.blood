@@ -103,6 +103,15 @@ test "a locked computer of 0.2.0 is called locked" {
     assert s.stage == .Connecting
 }
 
+test "a computer whose lock screen can't be shown is called locked" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false, version: 5 } })
+    let _ = hear(mut s, .Picture { session: 1 })
+    let _ = hear(mut s, .News { session: 1, news: .Status(.LockedHere) })
+    assert status_word(s) == "Locked" && s.is_dim() && !s.has_flow()
+}
+
 test "a computer that says nothing gives up after a while, and a second try is a new session" {
     let s = some()
     let _ = step(mut s, .Open { at: 0 })

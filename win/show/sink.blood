@@ -370,7 +370,7 @@ priv fn tell(mut s: Stage, now: bloodmoon.wire.HostStatus) needs { std.Unsafe, D
     s.age.flows = flows
     let words = match now {
         .Showing | .LockScreen => ""
-        .Locked => ": Locked"
+        .Locked | .LockedHere => ": Locked"
         .Starting => ": Starting"
         .NoEncoder => ": No encoder"
     }

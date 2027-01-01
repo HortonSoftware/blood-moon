@@ -16,7 +16,7 @@ pub struct Board {
     /// The picture's: its size, or 0 before the first one.
     pub picture_wide: u32,
     pub picture_high: u32,
-    /// The picture's: 0 while the host shows its screen, else the number of the `HostStatus`.
+    /// The picture's: 0 while the host shows its screen, 1 while it is locked, 2 while it starts and 3 without an encoder.
     pub status: u32,
     /// The picture's: 1 while the picture that is there is from before a break, a restart of the host's screen or a time without one.
     pub old: u32,

@@ -1,0 +1,71 @@
+/// The rules that every host's source follows, without a screen or an encoder.
+namespace bloodmoon.source
+
+test "a picture that still waits comes back when a newer one is there, and only so many frames are out" {
+    let t = Turn {}
+    assert t.offer(5, 10, 11) is .None
+    assert t.offer(0, 20, 21) == .Some(5)
+    for _ in 0..MOST_FRAMES { t.out += 1 }
+    assert t.next(true, true, true) == .Rest
+    t.out -= 1
+    assert t.next(true, false, true) == .New { picture: 0, shown_us: 20, captured_us: 21, complete: false }
+    // The encoder has it now, so it isn't given back.
+    assert t.offer(5, 30, 31) is .None
+    // The end comes before everything, also while it is held.
+    t.held = 1
+    assert t.next(true, true, true) == .Rest
+    t.over = 1
+    assert t.next(true, true, true) == .End
+}
+
+test "of two wishes for a frame to build on, the older one counts" {
+    let t = Turn {}
+    t.wish(40)
+    t.wish(38)
+    t.wish(39)
+    assert t.renew == 1 && t.good == 38
+    t.wish(0)
+    t.wish(41)
+    assert t.good == 0
+}
+
+test "an older frame serves as base only while the encoder has it" {
+    let h = History.new()
+    h.restart(1)
+    assert h.can_use(95, 100, 15)
+    assert !h.can_use(85, 100, 15)
+    assert !h.can_use(100, 100, 15) && !h.can_use(0, 100, 15) && !h.can_use(95, 100, 0)
+    h.forget(95, 100)
+    // 96 to 100 are gone for good.
+    assert !h.can_use(98, 103, 15) && h.can_use(95, 103, 15) && h.can_use(101, 103, 15)
+    h.restart(104)
+    assert !h.can_use(103, 106, 15) && h.can_use(104, 106, 15)
+}
+
+test "fewer pictures than the screen shows come evenly, and a lost one is mended at once" {
+    // What the screen shows, what is wanted, and how many of 10 seconds' pictures get through.
+    for (shown, most, want) in [(60u32, 30u32, 300u64), (144, 60, 600), (60, 50, 500), (60, 10, 100), (60, 60, 600), (60, 0, 600), (30, 60, 300)] {
+        let p = Pace.new(most, shown)
+        let made: u64 = 0
+        let last: u64 = 0
+        let longest: u64 = 0
+        for i in 1..=(shown * 10).to_u64() {
+            // Up to 2 ms early or late, as Windows is.
+            let now = 5_000_000 + i * 1_000_000 / shown.to_u64() + i * 7919 % 4001 - 2000
+            if now < p.open_us() { continue }
+            p.took(now)
+            if made > 0 { longest = std.num.max(longest, now - last) }
+            last = now
+            made += 1
+        }
+        assert made + 3 >= want && made <= want + 3
+        // Never more than one of the screen's pictures later than the even step.
+        let step = 1_000_000 / std.num.max(want / 10, 1)
+        assert longest <= step + 1_000_000 / shown.to_u64() + 4000
+    }
+    let t = Turn {}
+    assert t.offer(7, 1, 1) is .None
+    assert t.next(true, true, false) == .Rest && t.waits != 0
+    t.wish(0)
+    assert t.next(true, true, false) == .New { picture: 7, shown_us: 1, captured_us: 1, complete: true }
+}

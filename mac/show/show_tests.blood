@@ -229,8 +229,13 @@ test "a layer that nobody sees never makes the caller wait, and every frame is s
         }
         told.sort()
         assert told.len() == 29 && told[0] == 2 && told[28] == 30
-        screen.tell(.Locked)
-        assert Board.look(board).status == 1
+        // The window has one word for both locks.
+        for lock in [bloodmoon.wire.HostStatus.Locked, .LockedHere] {
+            screen.tell(.Showing)
+            assert Board.look(board).status == 0
+            screen.tell(lock)
+            assert Board.look(board).status == 1
+        }
         Board.change(board) { mut b => b.closed = 1 }
         assert screen.poll() == .Some(.Closed)
         assert screen.poll() is .None

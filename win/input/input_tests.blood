@@ -216,6 +216,19 @@ test "Caps Lock is pressed only when it differs" {
     }
 }
 
+test "the style of the keys presses nothing on Windows and changes no key" {
+    provide { NotedInjector, WinHands } {
+        bloodmoon.seams.HostInput.apply(.Keys(.Mac))
+        assert told() == ""
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0xE3, down: true })
+        bloodmoon.seams.HostInput.apply(.Keys(.Pc))
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0xE3, down: false })
+        assert told() == "+scan91e -scan91e"
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == ""
+    }
+}
+
 test "finished characters go as UTF-16" {
     provide { NotedInjector, WinHands } {
         bloodmoon.seams.HostInput.apply(.Text("é\u{1F600}"))

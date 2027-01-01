@@ -147,10 +147,10 @@ priv fn round(r: Room, at: u64, mut images: Images, mut eyes: bloodmoon.win.capt
         screen_width: desktop.size.width, screen_height: desktop.size.height, on: number_of(shown).to_u32(), rate: desktop.rate.to_u32(), screen_rate: 0, slots: [bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT, bloodmoon.win.capture.NO_SLOT],
     }
     r.with<()>() { mut d =>
-        d.over = 0
-        d.waiting = 0
+        d.turn.over = 0
+        d.turn.waits = 0
         d.used = [0, 0, 0, 0]
-        d.wish(0)
+        d.turn.wish(0)
         d.counts.opened += 1
     }
     let is_other = r.with<bool>() { mut d => d.show_on(number_of(shown)) }
@@ -188,7 +188,7 @@ priv fn release_all(plan: u64) needs { bloodmoon.win.capture.Call, std.Unsafe } 
 }
 priv fn close_painter(p: Option<bloodmoon.win.capture.Painter>) needs { Native, std.Unsafe } { if p is .Some(q) { q.close() } }
 priv fn end_encoder(r: Room, thread: u64) needs { bloodmoon.win.capture.Win, std.Unsafe } {
-    r.with<()>() { mut d => d.over = 1 }
+    r.with<()>() { mut d => d.turn.over = 1 }
     let _ = bloodmoon.win.capture.Win.set_event(r.work)
     join_thread(thread)
 }
@@ -201,7 +201,7 @@ priv fn watch(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<b
     let brush = painter
     let held: Option<u64> = .None
     loop {
-        let ends = r.with<bool>() { mut d => d.over != 0 || d.stop != 0 }
+        let ends = r.with<bool>() { mut d => d.turn.over != 0 || d.stop != 0 }
         if ends { break }
         if held is .None { held = r.with<Option<u64>>() { mut d => d.claim() } }
         // Never happens with four textures, but a pause is better than a trap.
@@ -246,8 +246,8 @@ priv fn paint(r: Room, desktop: bloodmoon.win.capture.Desktop, painter: Option<b
             let _ = bloodmoon.win.capture.Win.wait(timer, 100)
         }
         let next = r.with<(bool, Option<u64>)>() { mut d =>
-            let full = period == 0 && d.waiting != 0
-            (d.over != 0 || d.stop != 0, if full { Option<u64>.None } else { d.claim() })
+            let full = period == 0 && d.turn.waits != 0
+            (d.turn.over != 0 || d.stop != 0, if full { Option<u64>.None } else { d.claim() })
         }
         if next.0 { break }
         let .Some(texture) = next.1 else { let _ = bloodmoon.win.capture.Win.wait(r.free, 100); continue }
@@ -346,7 +346,7 @@ priv fn encode_thread(round: Round) needs { Native, std.Unsafe } {
         }
     } }
     // The capture thread sees it within its next wait, and opens everything again unless it was told to stop.
-    r.with<()>() { mut d => d.over = 1 }
+    r.with<()>() { mut d => d.turn.over = 1 }
 }
 
 priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails { bloodmoon.win.capture.Fault } {
@@ -379,7 +379,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
     let rate_now = bits
     let kept: Option<u64> = .None
     let kept_shown_us: u64 = 0
-    let history = History { first: 0, gone: [] }
+    let history = bloodmoon.source.History.new()
     let timer = bloodmoon.win.capture.new_timer()
     defer close_handle(timer)
     // How often the last picture may still be encoded again to make it sharper, and when. Then, until when the card must
@@ -389,13 +389,13 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
     let rest_us: u64 = 0
     let gap_us = 1_000_000 / round.rate.to_u64()
     let base: u32 = 0
-    let pace = new_pace(round.rate, round.screen_rate)
+    let pace = bloodmoon.source.Pace.new(round.rate, round.screen_rate)
     loop {
         let now = bloodmoon.win.capture.now_us()
         let has = kept.is_some()
-        let (job, wanted, good, early) = r.with<(Job, u32, u32, bool)>() { mut d =>
+        let (job, wanted, good, early) = r.with<(bloodmoon.source.Job, u32, u32, bool)>() { mut d =>
             let next = next_job(mut d, has, polish > 0 && now >= again_us, now >= pace.open_us())
-            (next, d.bits_per_second, d.good, d.waiting != 0 && now < pace.open_us())
+            (next, d.bits_per_second, d.turn.good, d.turn.waits != 0 && now < pace.open_us())
         }
         if job == .End { break }
         if job == .Rest {
@@ -412,7 +412,7 @@ priv fn encode_round(r: Room, round: Round) needs { Native, std.Unsafe } fails {
         }
         let taken_us = bloodmoon.win.capture.now_us()
         let (texture, shown_us, captured_us, complete, repeated) = match job {
-            .New { texture, shown_us, captured_us, complete } => (texture, shown_us, captured_us, complete, false)
+            .New { picture, shown_us, captured_us, complete } => (picture, shown_us, captured_us, complete, false)
             .Again { complete } => (kept ?? 0, taken_us, taken_us, complete, true)
             .End | .Rest => break
         }
