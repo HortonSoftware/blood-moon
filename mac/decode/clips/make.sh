@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes the small synthetic clips of the decoder tests again: mac/decode/clips/make.sh [OUTDIR]. They show ffmpeg's
-# moving test pattern and nothing else, except the three of Apple's encoder: those show what docs/design-time/apple_clip.m
-# paints. Next to each clip but apple_broken lies `NAME.sums`: the Adler-32 (starting at 0) of every picture as ffmpeg's own
+# moving test pattern and nothing else, except the four of Apple's encoder: those show what docs/design-time/apple_clip.m
+# paints. Next to each clip but apple_broken and apple_far lies `NAME.sums`: the Adler-32 (starting at 0) of every picture as ffmpeg's own
 # software decoder gives it, planes Y, U and V one after the other.
 # `big` as the second argument makes the 1080p and 4K clips for measuring instead; those are never committed.
 set -euo pipefail
@@ -61,4 +61,6 @@ still lines444 "color=black:size=640x360,format=gbrp,geq=r='255*mod(X,2)':g=0:b=
 # Frame 20 is made for a viewer that has nothing after frame 17, and builds on frame 15. Frame 24 is a complete picture on request.
 # apple_broken.clip, from the same encoder, is a refresh that broke the stream: apple_clip apple_broken.clip 640 360 24 1000000 repair=18:14 key=22
 # Frame 18 comes out complete, frames 19 to 21 name pictures from before it, and frame 22 is complete on request. It has no sums.
+# apple_far.clip, from the same encoder, is a refresh that builds on a frame that a viewer on a Mac has forgotten: frame 50, for a viewer that has frame 38, builds on
+# frame 1: apple_clip apple_far.clip 640 360 51 1000000 ack=12 repair=50:38. Frame 1 and each second one from 13 on had a token. It has no sums.
 for n in nvenc nvenc444 apple apple444; do if [ -f "$out/$n.clip" ]; then sums $n hevc; fi; done
