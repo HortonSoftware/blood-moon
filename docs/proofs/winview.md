@@ -86,6 +86,32 @@ The whole app (`win/app`), installed by its setup in the test machine, against a
 
 One packet in each run was counted as lost: the host's repeated greeting, which comes once the session has begun and is dropped. No picture was missing because of it.
 
+### After the review, January 1, 2027
+
+The repaired build, in the same test machine and against the same made-up host:
+
+| What | Result |
+|---|---|
+| A host that sends 4:4:4, and a decoder that lacks it | Goes on in 4:2:0 by itself, clicks and keys exact |
+| A mouse button held while the host dies and comes back | The mouse is given back, and the next click is right |
+| Ctrl held since another window was in front, repeating during a drag in ours | The drag stays whole |
+| Connecting while the window is minimised | Still connected after 17 s, live when it comes back |
+| Once more: 90 keys down and up, Num Lock, Caps Lock, seven combinations, three screens, typing through a switch, full screen, Ctrl+Alt+Del, Windows+L, a lock from elsewhere, the program killed, an update over the running picture | As in the table before |
+| The shipped program, where Windows has nothing for video at all | "Can't decode the picture here". **Before, it stayed at "Connecting" without end;** found in this round and repaired |
+
+And once more with the repaired code on the AI PC's card, as in the table above, the long checks of others running beside it at low priority:
+
+| | 4:4:4 | 4:2:0 |
+|---|---|---|
+| Length | 66 s | 66 s |
+| New pictures a second | 60.00 | 60.03 |
+| Whole, drawn | 3961, 3951 | 3970, 3962 |
+| Undecodable, given up | 0, 0 | 0, 0 |
+| Shown there to drawn here, median / 95 % / 99 % | 11.46 / 12.48 / 13.83 ms | 11.59 / 12.66 / 13.40 ms |
+| Worst, at the start | 189 ms | 231 ms |
+
+A lost card was tried in a test only: on the AI PC's real card, hidden, the window is told that its card is gone, opens it anew and asks for a complete picture.
+
 ## What it rests on
 
 - **No tearing:** the swap chain is a flip model without `DXGI_PRESENT_ALLOW_TEARING`, so Windows shows whole pictures only.
