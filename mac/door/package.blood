@@ -1,0 +1,8 @@
+/// Mac: the thread that asks who is calling, where to listen, and whether this Mac still belongs to the person who shared it.
+Package {
+    name: "bloodmoon.mac.door"
+    deps: [
+        Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["usleep", "bloodmoon_mac_door_thread", "bloodmoon_mac_door_test"] }
+}
