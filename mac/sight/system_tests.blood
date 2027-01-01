@@ -59,6 +59,6 @@ test "the system's own dictionary is read" {
         // It may be missing, for a program outside of a person's session. What is there is whole.
         let s = Session.look()
         assert !s.told_locked
-        if s.there { assert s.user is .Some(_) && s.on_console is .Some(_) } else { assert s.user is .None && !may_be_seen(s, System.me()) }
+        if s.there { assert s.user is .Some(_) && s.on_console is .Some(_) && s.login_done is .Some(_) } else { assert s.user is .None && !may_be_seen(s, System.me()) }
     }
 }
