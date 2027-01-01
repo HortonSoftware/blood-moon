@@ -1,0 +1,204 @@
+/// The other way round: what a Mac is told for the keys of another keyboard. No system calls, and nothing here presses anything.
+///
+/// A `MacTyping` knows two things apart: where the viewer's fingers are, and which keys are down on the Mac for them. Ctrl and Alt may stand for
+/// Command, so after every change the modifiers that should be down are worked out anew from the fingers, and the difference is told. So no exchange can
+/// leave one behind, and a key always ends as the key that it began as.
+namespace bloodmoon.keys
+
+/// One event. `flags` is everything that is down with it, with left and right, and what Apple says of the key itself: see `mac_kind`. Caps Lock
+/// isn't in it.
+@derive(Copy, Eq, Show)
+pub struct MacKey { pub code: u16, pub down: bool, pub again: bool, pub flags: u64 }
+
+/// The virtual key code at a place, as an American Mac keyboard has it. The reverse of `mac_place`. Whoever sends it to a Mac with a European keyboard puts
+/// it through `plain_code` first. `.None` for Caps Lock and Num Lock, which are never pressed, and for a key that a Mac doesn't have.
+pub fn to_mac(usage: u8) -> Option<u16> {
+    for code in 0..128u32 { if mac_place(code.to_u16()) == .Key(usage) { return .Some(code.to_u16()) } }
+    // What no key of a Mac leads to.
+    match usage {
+        // The second backslash, which is the first one on Windows too.
+        0x32 => .Some(0x2A)
+        // F13 to F15, which a Mac sends as Print Screen, Scroll Lock and Pause.
+        0x68 => .Some(0x69)
+        0x69 => .Some(0x6B)
+        0x6A => .Some(0x71)
+        // The pad without Num Lock: End, Down, Page Down, Left, (5 is nothing), Right, Home, Up, Page Up, Help, Forward Delete.
+        0x59 => .Some(0x77)
+        0x5A => .Some(0x7D)
+        0x5B => .Some(0x79)
+        0x5C => .Some(0x7B)
+        0x5E => .Some(0x7C)
+        0x5F => .Some(0x73)
+        0x60 => .Some(0x7E)
+        0x61 => .Some(0x74)
+        0x62 => .Some(0x72)
+        0x63 => .Some(0x75)
+        _ => .None
+    }
+}
+
+/// The key of the number pad that types this, whatever else is down.
+pub fn pad_to_mac(key: bloodmoon.wire.PadKey) -> u16 {
+    match key {
+        .Decimal => 0x41
+        // The codes jump over 0x5A, which is F20.
+        .Digit(d) => if d % 10 < 8 { 0x52 + (d % 10).to_u16() } else { 0x53 + (d % 10).to_u16() }
+    }
+}
+
+/// The flags that Apple sets for the key itself: `NSEventModifierFlagFunction` for F keys, arrows, Help, Forward Delete, Home, End and the Page keys, and
+/// `NSEventModifierFlagNumericPad` for the pad and the arrows.
+pub fn mac_kind(code: u16) -> u64 {
+    match mac_place(code) {
+        .Pad(_) => 0x200000
+        .Key(u) if u >= 0x4F && u <= 0x52 => 0xA00000
+        .Key(u) if (u >= 0x3A && u <= 0x4E) || (u >= 0x6B && u <= 0x6F) => 0x800000
+        .Key(u) if (u >= 0x54 && u <= 0x58) || u == 0x67 => 0x200000
+        _ => 0
+    }
+}
+
+/// Whether Ctrl and this key are a shortcut that has Command on a Mac: A C F N O P S T V X Z. Not W: in a terminal inside an editor it would close the tab
+/// instead of deleting a word.
+priv fn is_command_shortcut(usage: u8) -> bool {
+    match usage { 0x04 | 0x06 | 0x09 | 0x11 | 0x12 | 0x13 | 0x16 | 0x17 | 0x19 | 0x1B | 0x1D => true, _ => false }
+}
+
+priv const TAB: u8 = 0x2B
+
+/// A key that isn't a modifier, with a finger on it, and the code that went down for it.
+@derive(Copy)
+priv struct Finger { place: Place, code: u16 }
+
+/// Turns the other keyboard's keys into a Mac's: see the table in section 6 of `docs/MACHOST.md`.
+pub struct MacTyping {
+    priv style: bloodmoon.wire.KeyStyle,
+    priv fingers: Vec<Finger>,
+    /// The modifiers that fingers are on, by usage.
+    priv modifiers: Vec<u8>,
+    /// What is down on the Mac, in the order in which it went down.
+    priv down: Vec<u16>,
+    /// Ctrl stands for Command, until the next key that isn't listed.
+    priv control: bool,
+    /// Alt stands for Command since Tab, until Alt is up.
+    priv alt: bool,
+}
+
+pub fn MacTyping.new() -> MacTyping { MacTyping { style: .Pc, fingers: [], modifiers: [], down: [], control: false, alt: false } }
+
+/// How the keys from here on are meant. A change lets go of everything first, so that no key ends in another style than it began in.
+pub fn MacTyping.use_style(mut t: MacTyping, style: bloodmoon.wire.KeyStyle) -> Vec<MacKey> {
+    if style == t.style { return [] }
+    let ups = t.release()
+    t.style = style
+    ups
+}
+
+/// A key went down, went up, or repeats. `terminal`: a terminal is in front. Nothing for a key that a Mac doesn't have.
+pub fn MacTyping.key(mut t: MacTyping, usage: u8, down: bool, terminal: bool) -> Vec<MacKey> {
+    if is_modifier(usage) { return t.modifier(usage, down) }
+    let .Some(code) = to_mac(usage) else { return [] }
+    t.strike(.Key(usage), code, down, is_command_shortcut(usage) && !terminal)
+}
+
+/// The same for a key of the number pad that means a digit or the point.
+pub fn MacTyping.pad(mut t: MacTyping, key: bloodmoon.wire.PadKey, down: bool) -> Vec<MacKey> { t.strike(.Pad(key), pad_to_mac(key), down, false) }
+
+/// A mouse button is about to go down: Ctrl and a click is Command and a click, in a terminal too, because the click goes to what is under the pointer.
+pub fn MacTyping.click(mut t: MacTyping) -> Vec<MacKey> {
+    let out: Vec<MacKey> = []
+    if t.style == .Pc && t.is_control_alone() {
+        t.control = true
+        t.agree(mut out)
+    }
+    out
+}
+
+/// Lets go of everything, the last pressed first. The style stays.
+pub fn MacTyping.release(mut t: MacTyping) -> Vec<MacKey> {
+    let out: Vec<MacKey> = []
+    t.fingers.clear()
+    t.modifiers.clear()
+    t.control = false
+    t.alt = false
+    while t.down.try_pop() is .Some(code) { out.push(t.end_of(code)) }
+    out
+}
+
+/// The flags of all modifiers that are down on the Mac, with left and right.
+pub fn MacTyping.flags(t: MacTyping) -> u64 {
+    let all: u64 = 0
+    for code in t.down { if mac_place(code) is .Key(usage) && mac_flags(usage) is .Some((side, kind)) { all = all | side | kind } }
+    all
+}
+
+/// Lets go of this key, which may still be down on the Mac although nothing here holds it any more.
+pub fn MacTyping.end_of(t: MacTyping, code: u16) -> MacKey { MacKey { code, down: false, again: false, flags: t.flags() | mac_kind(code) } }
+
+priv fn MacTyping.has(t: MacTyping, left: u8, right: u8) -> bool { t.modifiers.contains(left) || t.modifiers.contains(right) }
+/// Ctrl is down, with or without Shift, and no other modifier.
+priv fn MacTyping.is_control_alone(t: MacTyping) -> bool { t.has(0xE0, 0xE4) && !t.has(0xE2, 0xE6) && !t.has(0xE3, 0xE7) }
+
+priv fn MacTyping.modifier(mut t: MacTyping, usage: u8, down: bool) -> Vec<MacKey> {
+    let out: Vec<MacKey> = []
+    if t.modifiers.contains(usage) == down { return out }
+    if down { t.modifiers.push(usage) } else { t.modifiers.retain({ u => u != usage }) }
+    if !t.has(0xE0, 0xE4) { t.control = false }
+    if !t.has(0xE2, 0xE6) { t.alt = false }
+    t.agree(mut out)
+    out
+}
+
+/// A key that isn't a modifier. `shortcut`: with Ctrl it wants Command.
+priv fn MacTyping.strike(mut t: MacTyping, place: Place, code: u16, down: bool, shortcut: bool) -> Vec<MacKey> {
+    let out: Vec<MacKey> = []
+    let known = t.fingers.find_index({ f => f.place == place })
+    if !down {
+        if known is .Some(i) {
+            let _ = t.fingers.try_remove(i)
+            // Two places can be one key on a Mac, such as End and the pad's End.
+            if !t.fingers.any({ f => f.code == code }) { t.lift(code, mut out) }
+        }
+        return out
+    }
+    if known is .None {
+        if t.style == .Pc {
+            t.control = shortcut && t.is_control_alone()
+            if place == .Key(TAB) && t.has(0xE2, 0xE6) { t.alt = true }
+            t.agree(mut out)
+        }
+        t.fingers.push(Finger { place, code })
+    }
+    t.press(code, mut out)
+    out
+}
+
+/// What goes down on the Mac for a modifier. The left Ctrl and the left Alt are the left Command.
+priv fn MacTyping.stands_for(t: MacTyping, usage: u8) -> Option<u16> {
+    match usage {
+        0xE0 if t.control => .Some(0x37)
+        0xE4 if t.control => .Some(0x36)
+        0xE2 if t.alt => .Some(0x37)
+        0xE6 if t.alt => .Some(0x36)
+        _ => to_mac(usage)
+    }
+}
+
+/// Makes the Mac's modifiers be what the fingers want now: first up what is too much, then down what is missing.
+priv fn MacTyping.agree(mut t: MacTyping, mut out: Vec<MacKey>) {
+    let wanted: Vec<u16> = []
+    for usage in t.modifiers { if t.stands_for(usage) is .Some(code) { wanted.push(code) } }
+    for code in t.down.clone() { if is_modifier_code(code) && !wanted.contains(code) { t.lift(code, mut out) } }
+    for code in wanted { if !t.down.contains(code) { t.press(code, mut out) } }
+}
+priv fn is_modifier_code(code: u16) -> bool { match mac_place(code) { .Key(usage) => is_modifier(usage), _ => false } }
+
+priv fn MacTyping.press(mut t: MacTyping, code: u16, mut out: Vec<MacKey>) {
+    let again = t.down.contains(code)
+    if !again { t.down.push(code) }
+    out.push(MacKey { code, down: true, again, flags: t.flags() | mac_kind(code) })
+}
+priv fn MacTyping.lift(mut t: MacTyping, code: u16, mut out: Vec<MacKey>) {
+    t.down.retain({ c => c != code })
+    out.push(t.end_of(code))
+}
