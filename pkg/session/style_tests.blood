@@ -142,16 +142,26 @@ test "a new session begins with the PC's keys" {
     assert order[style - 1] == .ReleaseAll && style < joined
     assert order.filter({ e => e is .Input(_) }).len() == 1
 
-    // The viewer forgets as well, when a program that says nothing answers at the same address.
+    // The viewer forgets as well, when a program of 0.4.0, which says nothing, answers at the same address.
     let v = mac_desk(GOOD, 0, .Mac, 8)
     run(mut v, 1_000_000)
     assert v.seats[0].viewer.keys() == .Mac
+    set_net(mut v, 0, DEAD)
+    run(mut v, 3_000_000)
     v.host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 900)
+    v.old = 4
     v.screen = Screen {}
     v.seats[0].decoded = []
+    set_net(mut v, 0, GOOD)
     run(mut v, 5_000_000)
     assert count_viewer(v.seats[0], .Connected { resumed: false }) == 2
     assert v.seats[0].viewer.computer() == .Windows && v.seats[0].viewer.keys() == .Pc && styles(v).len() == 1
+    // A style that it can't send would hold up every key behind it.
+    v.seats[0].viewer.set_keys(.Pc)
+    v.seats[0].viewer.set_keys(.Mac)
+    assert press(mut v, 0, A, true)
+    run(mut v, 500_000)
+    assert v.applied.contains(.Key { usage: A, down: true }) && no_bad(v)
 }
 
 test "the style is said again after a break" (seed: u64) {
@@ -181,8 +191,8 @@ test "the style is heard while only looking, and nothing is pressed" {
     w.seats[0].viewer.set_view_only(true)
     run(mut w, 1_000_000)
     assert w.host.guest.view_only && styles(w) == [.Keys(.Mac)]
-    w.seats[0].viewer.set_keys(.Pc)
-    assert !press(mut w, 0, A, true)
+    let looking = w.now
+    assert w.seats[0].viewer.input(.Keys(.Pc), looking) && !press(mut w, 0, A, true)
     run(mut w, 200_000)
     assert styles(w) == [.Keys(.Mac), .Keys(.Pc)]
     // The host drops what is pressed by itself: here the viewer thinks that looking is over, and the host hasn't heard so.
