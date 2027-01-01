@@ -16,7 +16,7 @@ n
 h move 1374 192;wait 200;click 1
 w 1500
 s maximised
-h move 1874 16;wait 200;click 1
+h move 1851 12;wait 200;click 1
 w 1200
 s restored
 # Win+L. Sign in again by hand, then the rest

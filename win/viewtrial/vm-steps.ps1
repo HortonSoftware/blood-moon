@@ -1,5 +1,5 @@
-# Runs a list of steps in the test machine with its tasks view-host and view-show, in one go. Written for win/viewtrial/vm-steps.txt and not run yet.
-# batch.ps1 STEPSFILE : lines "h keys", "s name", "v powershell in vm", "o order" (window), "O order" (host), "w ms", "n" (new host lines), "r" (new report lines), "# text"
+# Runs a list of steps in the test machine with its tasks view-host and view-show, in one go. Written for win/viewtrial/vm-steps.txt.
+# vm-steps.ps1 STEPSFILE : lines "h keys", "s name", "v powershell in vm", "o order" (window), "O order" (host), "w ms", "n" (new host lines), "r" (new report lines), "# text"
 param([string]$file)
 $ErrorActionPreference='Continue'; $ProgressPreference='SilentlyContinue'
 $vm=(Resolve-Path "$PSScriptRoot\..\..\..\..\BloodMoon-Test").Path; $b="$vm\bench.ps1"; $h="$PSScriptRoot\vm-hands.ps1"

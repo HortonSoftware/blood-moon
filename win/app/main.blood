@@ -17,6 +17,8 @@ priv struct App {
     window: u64,
     unseen: bool,
     wanted: u64,
+    /// The window showed something else than the list.
+    away: bool = false,
 }
 
 pub fn main() -> u8 {
@@ -155,5 +157,14 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
     let busy = a.s.stage != .List
     bloodmoon.desk.in_mail<()>(a.mail, { mut m => m.busy = busy })
     if a.viewer.round(mut a.s) { r.invalidate_all() }
+    if fills_for_nothing(mut a.away, a.s) { let _ = r.send(mut a, ui.app.MAIN, .FullScreen, update) }
     a.pictures.refresh(mut a.s, mut r)
+}
+
+/// Full screen was for the other computer's picture. Back at the list it ends, because there the window has no title bar and no button to leave it by.
+/// Who makes the list itself fill the screen, with F11, keeps it.
+priv fn fills_for_nothing(mut away: bool, s: bloodmoon.app.State) -> bool {
+    let back = away && s.stage == .List
+    away = s.stage != .List
+    back && s.full
 }

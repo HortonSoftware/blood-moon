@@ -34,3 +34,22 @@ test "what the window remembers comes back after a restart, and a missing folder
         }
     }
 }
+
+@target(os: "windows")
+test "full screen ends with the other computer's picture, and only then" {
+    let (s, away) = (bloodmoon.app.State { lights: false, full: true }, false)
+    // F11 at the list is the person's own wish.
+    assert !fills_for_nothing(mut away, s)
+    for over in [bloodmoon.app.Stage.Connecting, .Live { lost: false }, .Taken] {
+        s.stage = over
+        assert !fills_for_nothing(mut away, s)
+    }
+    s.stage = .List
+    assert fills_for_nothing(mut away, s) && !fills_for_nothing(mut away, s)
+    // In a window there is nothing to end.
+    s.stage = .Live { lost: false }
+    assert !fills_for_nothing(mut away, s)
+    s.stage = .List
+    s.full = false
+    assert !fills_for_nothing(mut away, s)
+}
