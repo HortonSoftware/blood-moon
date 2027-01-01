@@ -1,0 +1,436 @@
+/// A made-up Mac with a made-up Tailscale: whom we ask, and whose answer counts. All names, numbers, passwords and addresses are made up.
+namespace bloodmoon.who
+
+/// What listens somewhere, and whose it is.
+@derive(Copy, Eq)
+priv struct Service { user: Option<u32>, says: Says }
+
+@derive(Copy, Eq)
+priv enum Says { Truth, Fault(NoAnswer) }
+
+/// Tailscale's program, and how it ends.
+@derive(Copy, Eq)
+priv struct Program { signed: bool, exit: std.sys.Exit, timed_out: bool = false }
+
+@derive(Eq)
+priv struct Mac {
+    things: Vec<(str, Result<Thing, NoAnswer>)>,
+    socket: Option<Service>,
+    ports: Vec<(u16, str, Service)>,
+    program: Option<Program>,
+    status: str,
+    whois: str,
+    prefs: str,
+    /// Each of these happens once, when so many questions have been answered.
+    later: Vec<(u64, Change)>,
+}
+
+@derive(Eq)
+priv enum Change { Port(u16, str), Status(str), Prefs(str), NoSocket }
+
+@derive(Eq)
+priv struct Stage { mac: Mac, asked: Vec<str>, answered: u64 }
+
+priv fn stage_of(mac: Mac) -> std.sync.Shared<std.sync.Mutex<Stage>> {
+    std.sync.Shared.new_mutex<Stage>(Stage { mac: mac.clone(), asked: [], answered: 0 })
+}
+
+priv service Seen { fn asked() -> Vec<str>; }
+
+priv layer Pretended(move mac: Mac): MacFiles, MacEnds, Signed, std.sys.Process, Seen {
+    let stage: std.sync.Shared<std.sync.Mutex<Stage>> = stage_of(mac)
+    fn asked() -> Vec<str> { std.sync.Shared.with_mutex<Stage, Vec<str>>(stage, { mut s => s.asked.clone() }) }
+    fn read(path: str) -> Thing fails { NoAnswer } {
+        let found = std.sync.Shared.with_mutex<Stage, Result<Thing, NoAnswer>>(stage, { mut s =>
+            let out: Result<Thing, NoAnswer> = .Err(.Missing)
+            for t in s.mac.things { if t.0 == path { out = t.1.clone() } }
+            out
+        })
+        match move found {
+            .Ok(t) => t
+            .Err(why) => fail why
+        }
+    }
+    fn ask(at: End, request: [u8]) -> Reply fails { NoAnswer } {
+        let text = std.text.from_utf8_slice(request) catch { std.Malformed { .. } => fail .NotAsked }
+        let got = std.sync.Shared.with_mutex<Stage, Result<Reply, NoAnswer>>(stage, { mut s => listen(mut s, at, text) })
+        match move got {
+            .Ok(r) => r
+            .Err(why) => fail why
+        }
+    }
+    fn is_tailscale(path: str) -> bool {
+        std.sync.Shared.with_mutex<Stage, bool>(stage, { mut s => path == MAC_TOOL && s.mac.program is .Some(p) && p.signed })
+    }
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let got = std.sync.Shared.with_mutex<Stage, Option<std.sys.Output>>(stage, { mut s => run_program(mut s, cmd) })
+        let .Some(o) = move got else { fail std.sys.IoError { kind: .NotFound, path: cmd.program.clone() } }
+        o
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.IoError { kind: .NotFound, path: "" } }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn listen(mut s: Stage, at: End, text: str) -> Result<Reply, NoAnswer> {
+    let service: Option<Service> = match at {
+        .Path(p) => if p == MAC_SOCKET { s.mac.socket } else { .None }
+        .Port(n) => {
+            let out: Option<Service> = .None
+            for p in s.mac.ports { if p.0 == n { out = .Some(p.2) } }
+            out
+        }
+    }
+    let .Some(found) = move service else { return .Err(.Missing) }
+    if found.says is .Fault(why) { return .Err(why) }
+    let words = text.split(" ")
+    let place = match at { .Path(_) => "socket", .Port(n) => "${n}" }
+    s.asked.push("${place} ${words[1]}")
+    if at is .Port(n) {
+        // Only the right password gets an answer.
+        let right = false
+        for p in s.mac.ports { if p.0 == n && text.contains("\r\n${basic(p.1)}") { right = true } }
+        if !right { return .Ok(Reply { from: found.user, bytes: std.bytes.of_str("HTTP/1.0 403 Forbidden\r\n\r\n") }) }
+    }
+    let json = if words[1].starts_with("/localapi/v0/status") { s.mac.status.clone() }
+        else if words[1].starts_with("/localapi/v0/whois") { s.mac.whois.clone() } else { s.mac.prefs.clone() }
+    step(mut s)
+    .Ok(Reply { from: found.user, bytes: std.bytes.of_str(ok(json)) })
+}
+
+priv fn run_program(mut s: Stage, cmd: std.sys.Command) -> Option<std.sys.Output> {
+    let .Some(p) = s.mac.program.clone() else { return .None }
+    // The app's own program is a command line only with the first word, and whoever started us has no say in the rest.
+    let env: Option<Vec<str>> = .Some(["TAILSCALE_BE_CLI=1", "PATH=/usr/bin:/bin"])
+    if cmd.program != MAC_TOOL || cmd.env != env || cmd.timeout_ns != 1_000_000_000 { return .None }
+    s.asked.push("tool ${std.text.join(cmd.args, " ")}")
+    let out = if cmd.args[0] == "status" { s.mac.status.clone() } else if cmd.args[0] == "whois" { s.mac.whois.clone() } else { s.mac.prefs.clone() }
+    step(mut s)
+    .Some(std.sys.Output { status: p.exit, stdout: out, stderr: "", timed_out: p.timed_out })
+}
+
+/// One question is answered, and what was to happen after it happens.
+priv fn step(mut s: Stage) {
+    s.answered += 1
+    let now: Vec<Change> = []
+    for l in s.mac.later { if l.0 == s.answered { now.push(l.1.clone()) } }
+    for c in now {
+        match c {
+            .Port(n, password) => {
+                s.mac.things = port_files(n, password)
+                s.mac.ports = [(n, password.clone(), Service { user: .Some(0), says: .Truth })]
+            }
+            .Status(text) => s.mac.status = text.clone()
+            .Prefs(text) => s.mac.prefs = text.clone()
+            .NoSocket => s.mac.socket = .None
+        }
+    }
+}
+
+priv const MAC_SERVER: str = "https://control.example.com"
+priv const MAC_PREFS: str = r#"{"ControlURL":"https://control.example.com","WantRunning":true}"#
+priv const ANY_ID: str = "nLaptopCNTRL"
+
+priv fn thing(kind: ThingKind, text: str) -> Result<Thing, NoAnswer> {
+    .Ok(Thing { kind, owner: 0, others_write: false, bytes: std.bytes.of_str(text) })
+}
+
+priv fn port_files(port: u16, password: str) -> Vec<(str, Result<Thing, NoAnswer>)> {
+    [
+        ("/Library/Tailscale", thing(.Folder, "")),
+        ("/Library/Tailscale/ipnport", thing(.Link, "${port}")),
+        ("/Library/Tailscale/sameuserproof-${port}", thing(.File, "${password}\n")),
+    ]
+}
+
+/// A Mac with none of the three kinds.
+priv fn bare() -> Mac {
+    Mac { things: [], socket: .None, ports: [], program: .None, status: ME.clone(), whois: LAPTOP.clone(), prefs: MAC_PREFS.clone(), later: [] }
+}
+priv fn with_port() -> Mac {
+    let m = bare()
+    m.things = port_files(5001, "aa11")
+    m.ports = [(5001, "aa11", Service { user: .Some(0), says: .Truth })]
+    m
+}
+priv fn with_socket() -> Mac {
+    let m = bare()
+    m.socket = .Some(Service { user: .Some(0), says: .Truth })
+    m
+}
+priv fn with_tool() -> Mac {
+    let m = bare()
+    m.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
+    m
+}
+
+priv fn ours() -> Owner { Owner { user: 11, control: MAC_SERVER.clone() } }
+
+/// No programs at all. `knock` may put its own in their place only where some are there already.
+priv layer NoProgram: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.IoError { kind: .NotFound, path: cmd.program.clone() } }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.IoError { kind: .NotFound, path: "" } }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+/// What the laptop hears at this Mac, and what Tailscale was asked for it.
+priv fn knock(mac: Mac, owner: Owner) -> (bloodmoon.seams.Admission, Vec<str>) needs { std.sys.Process } fails { std.Malformed } {
+    let ip = at("100.64.0.2")?
+    provide { Pretended(mac.clone()), MacApi, FixedBlocks([]), OwnedDoor(Owner { user: owner.user, control: owner.control.clone() }) } {
+        let said = bloodmoon.seams.Door.admit(ip)
+        (said, Seen.asked())
+    }
+}
+priv fn verdict(mac: Mac) -> bloodmoon.seams.Admission needs { std.sys.Process } fails { std.Malformed } { knock(mac, ours())?.0 }
+priv fn yes() -> bloodmoon.seams.Admission { .Allowed { device: ANY_ID.clone() } }
+
+/// The port's Mac, with one thing in the file system changed.
+priv fn with_thing(path: str, t: Result<Thing, NoAnswer>) -> Mac {
+    let m = with_port()
+    m.things.push((path.clone(), t.clone()))
+    m
+}
+
+test "the port and the password count only when root owns them" {
+    provide { NoProgram } {
+        assert basic("aa11") == "Authorization: Basic OmFhMTE=\r\n"
+        assert verdict(with_port())? == yes()
+        for (path, kind, text) in [("/Library/Tailscale", ThingKind.Folder, ""), ("/Library/Tailscale/ipnport", ThingKind.Link, "5001"), ("/Library/Tailscale/sameuserproof-5001", ThingKind.File, "aa11\n")] {
+            assert verdict(with_thing(path, .Ok(Thing { kind, owner: 501, others_write: false, bytes: std.bytes.of_str(text) })))? == .Refused(.Unknown)
+            assert verdict(with_thing(path, thing(.Other, text)))? == .Refused(.Unknown)
+            // Root's, but others may write to it. A link can't be written to.
+            let open = with_thing(path, .Ok(Thing { kind, owner: 0, others_write: true, bytes: std.bytes.of_str(text) }))
+            assert verdict(open)? == if kind == .Link { yes() } else { .Refused(.Unknown) }
+            // Tailscale's program would answer well, but what looks tampered with isn't passed over.
+            let m = with_thing(path, .Ok(Thing { kind, owner: 501, others_write: false, bytes: std.bytes.of_str(text) }))
+            m.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
+            let (said, asked) = knock(m, ours())?
+            assert said == .Refused(.Unknown) && asked.is_empty()
+        }
+        for port in ["", "0", "05001", "+5001", "5001 ", "65536", "70537", "x", "../5001", "18446744073709551617"] {
+            assert verdict(with_thing("/Library/Tailscale/ipnport", thing(.Link, port)))? == .Refused(.Unknown)
+        }
+        for password in ["", "\n", "aa 11", "aa11\r\nX-Y: z", "a".repeat(65)] {
+            assert verdict(with_thing("/Library/Tailscale/sameuserproof-5001", thing(.File, password)))? == .Refused(.Unknown)
+        }
+        // Somebody else's program took the port.
+        let m = with_port()
+        m.ports = [(5001, "aa11", Service { user: .Some(501), says: .Truth })]
+        assert verdict(m)? == .Refused(.Unknown)
+        // The system doesn't say whose it is: the password and its owner are what is left.
+        let n = with_port()
+        n.ports = [(5001, "aa11", Service { user: .None, says: .Truth })]
+        assert verdict(n)? == yes()
+    }
+}
+
+test "the socket counts only when root is at its other end" {
+    provide { NoProgram } {
+        assert verdict(with_socket())? == yes()
+        for user in [Option<u32>.None, Option<u32>.Some(501)] {
+            let m = with_socket()
+            m.socket = .Some(Service { user, says: .Truth })
+            assert verdict(m)? == .Refused(.Unknown)
+        }
+    }
+}
+
+test "the password that can only read is taken first" {
+    provide { NoProgram } {
+        let m = with_port()
+        m.things.push(("/Library/Tailscale/sameuserproof-ro-5001", thing(.File, "bb22\n")))
+        // The service takes only this one, so the other one wasn't used.
+        m.ports = [(5001, "bb22", Service { user: .Some(0), says: .Truth })]
+        assert verdict(m)? == yes()
+        // One that isn't the system's isn't passed over for the other.
+        let n = with_thing("/Library/Tailscale/sameuserproof-ro-5001", .Ok(Thing { kind: .File, owner: 501, others_write: false, bytes: std.bytes.of_str("bb22\n") }))
+        assert verdict(n)? == .Refused(.Unknown)
+        // Neither can be read: Tailscale's own program is asked.
+        let p = with_thing("/Library/Tailscale/sameuserproof-5001", .Err(.Denied))
+        p.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
+        let (said, asked) = knock(p, ours())?
+        assert said == yes()
+        for a in asked { assert a.starts_with("tool ") }
+    }
+}
+
+test "another port between the two questions is a no" {
+    provide { NoProgram } {
+        for after in 1..4u64 {
+            for (port, password) in [(5002u16, "aa11"), (5001u16, "cc33"), (5002u16, "cc33")] {
+                let m = with_port()
+                m.later = [(after, Change.Port(port, password.clone()))]
+                assert verdict(m)? == .Refused(.Unknown)
+            }
+        }
+        // After the last question it is too late to matter, and the next round begins with the new one.
+        let m = with_port()
+        m.later = [(4, Change.Port(5002, "cc33"))]
+        let ip = at("100.64.0.2")?
+        provide { Pretended(m) } {
+            provide { MacApi, FixedBlocks([]), OwnedDoor(ours()) } {
+                assert bloodmoon.seams.Door.admit(ip) == yes()
+                assert bloodmoon.seams.Door.admit(ip) == yes()
+                assert Seen.asked()[4] == "5002 /localapi/v0/status?peers=false"
+            }
+        }
+        // From one kind to another is the same.
+        let n = with_socket()
+        n.things = port_files(5001, "aa11")
+        n.ports = [(5001, "aa11", Service { user: .Some(0), says: .Truth })]
+        n.later = [(1, Change.NoSocket)]
+        assert verdict(n)? == .Refused(.Unknown)
+        // Without a round that has begun nobody is asked who is calling.
+        provide { Pretended(with_port()) } {
+            provide { MacApi } {
+                assert (try LocalApi.get("/localapi/v0/whois?addr=100.64.0.2")) == .Err(.Untrusted)
+                assert Seen.asked().is_empty()
+            }
+        }
+    }
+}
+
+test "the tool's answer counts only when it ended well" {
+    provide { NoProgram } {
+        assert verdict(with_tool())? == yes()
+        for exit in [std.sys.Exit.Code { code: 1 }, std.sys.Exit.Code { code: 255 }, std.sys.Exit.Signal { number: 9 }, std.sys.Exit.Unknown] {
+            let m = bare()
+            m.program = .Some(Program { signed: true, exit })
+            assert verdict(m)? == .Refused(.Unknown)
+        }
+        let late = bare()
+        late.program = .Some(Program { signed: true, exit: .Code { code: 0 }, timed_out: true })
+        assert verdict(late)? == .Refused(.Unknown)
+        // One that isn't Tailscale's isn't even started.
+        let false_one = bare()
+        false_one.program = .Some(Program { signed: false, exit: .Code { code: 0 } })
+        let (said, asked) = knock(false_one, ours())?
+        assert said == .Refused(.Unknown) && asked.is_empty()
+        for text in ["", "no such thing", "null", "[]"] {
+            let m = with_tool()
+            m.whois = text.clone()
+            assert verdict(m)? == .Refused(.Unknown)
+        }
+        let long = with_tool()
+        long.whois = "${LAPTOP}${" ".repeat(REPLY_LEN)}"
+        assert verdict(long)? == .Refused(.Unknown)
+    }
+}
+
+test "a Mac's Tailscale that doesn't answer lets nobody in" {
+    provide { NoProgram } {
+        assert verdict(bare())? == .Refused(.Unknown)
+        for why in [NoAnswer.Denied, NoAnswer.TooSlow, NoAnswer.TooLong, NoAnswer.Broken { code: 54 }] {
+            // Also when a kind further down would answer: it is there, and what it would say isn't known.
+            let m = with_tool()
+            m.socket = .Some(Service { user: .Some(0), says: .Fault(why) })
+            let (a, asked) = knock(m, ours())?
+            assert a == .Refused(.Unknown) && asked.is_empty()
+            let n = with_port()
+            n.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
+            n.ports = [(5001, "aa11", Service { user: .Some(0), says: .Fault(why) })]
+            let (b, later) = knock(n, ours())?
+            assert b == .Refused(.Unknown) && later.is_empty()
+        }
+        // Files that an earlier Tailscale left behind: nobody listens there, so the next kind is asked.
+        let old = with_port()
+        old.ports = []
+        assert verdict(old)? == .Refused(.Unknown)
+        old.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
+        assert verdict(old)? == yes()
+        // A wrong password.
+        let wrong = with_port()
+        wrong.ports = [(5001, "dd44", Service { user: .Some(0), says: .Truth })]
+        assert verdict(wrong)? == .Refused(.Unknown)
+        let cut = with_port()
+        cut.prefs = ""
+        assert verdict(cut)? == .Refused(.Unknown)
+    }
+}
+
+test "another Tailscale person on this Mac ends the sharing" {
+    provide { NoProgram } {
+        let theirs = ME.replace("\"UserID\":11", "\"UserID\":12")
+        let m = with_port()
+        m.status = theirs.clone()
+        // The caller is the new person's own device, which the rule alone would let in.
+        m.whois = LAPTOP.replace("\"User\":11", "\"User\":12").replace("{\"ID\":11", "{\"ID\":12")
+        assert knock(m, Owner { user: 12, control: MAC_SERVER.clone() })?.0 == yes()
+        // Not `.Unknown`, which a session outlives for a while.
+        assert verdict(m)? == .Refused(.OtherUser)
+        provide { Pretended(m) } { provide { MacApi } { assert still_belongs(ours()) == .Some(false) } }
+        provide { Pretended(with_port()) } {
+            provide { MacApi } {
+                assert read_owner() == .Some(ours())
+                assert still_belongs(ours()) == .Some(true)
+            }
+        }
+        // It changes while the person turns sharing on.
+        let n = with_port()
+        n.later = [(1, Change.Status(theirs))]
+        provide { Pretended(n) } { provide { MacApi } { assert read_owner() is .None } }
+        // No answer isn't another person.
+        provide { Pretended(bare()) } { provide { MacApi } { assert still_belongs(ours()) is .None && read_owner() is .None } }
+    }
+}
+
+test "the same number from another server is another person" {
+    provide { NoProgram } {
+        let other = MAC_PREFS.replace("control.example.com", "control.example.net")
+        let m = with_port()
+        m.prefs = other.clone()
+        assert verdict(m)? == .Refused(.OtherUser)
+        provide { Pretended(m) } { provide { MacApi } { assert still_belongs(ours()) == .Some(false) } }
+        // It changes after the server was asked for, just before or just after the question about the caller.
+        for after in 2..4u64 {
+            let n = with_port()
+            n.later = [(after, Change.Prefs(other.clone()))]
+            assert verdict(n)? == .Refused(.OtherUser)
+        }
+        // Theirs when the round begins, and ours again when it ends.
+        let back = with_port()
+        back.prefs = other.clone()
+        back.later = [(3, Change.Prefs(MAC_PREFS.clone()))]
+        assert verdict(back)? == .Refused(.OtherUser)
+        for prefs in ["{}", "null", r#"{"ControlURL":""}"#, r#"{"ControlURL":null}"#, r#"{"ControlURL":7}"#, r#"{"ControlURL":"control.example.com"}"#, r#"{"ControlURL":"https://control.example.com\n"}"#] {
+            let n = with_port()
+            n.prefs = prefs.clone()
+            assert verdict(n)? == .Refused(.Unknown)
+            provide { Pretended(n) } { provide { MacApi } { assert read_owner() is .None && still_belongs(ours()) is .None } }
+        }
+        // An owner that was stored without a server lets nobody in.
+        let n = with_port()
+        n.prefs = r#"{"ControlURL":""}"#
+        assert knock(n, Owner { user: 11, control: "" })?.0 == .Refused(.Unknown)
+    }
+}
+
+test "only the four questions reach Tailscale" {
+    provide { NoProgram } {
+        let (_, port) = knock(with_port(), ours())?
+        assert port == ["5001 /localapi/v0/status?peers=false", "5001 /localapi/v0/prefs", "5001 /localapi/v0/whois?addr=100.64.0.2", "5001 /localapi/v0/prefs"]
+        let (_, tool) = knock(with_tool(), ours())?
+        assert tool == ["tool status --json --peers=false", "tool debug prefs", "tool whois --json 100.64.0.2", "tool debug prefs"]
+        for mac in [with_socket(), with_port(), with_tool()] {
+            provide { Pretended(mac.clone()) } {
+                provide { MacApi } {
+                    assert LocalApi.get("/localapi/v0/status?peers=false")?.len() > 0
+                    for path in [
+                        "", "/", "/localapi/v0/logout", "/localapi/v0/prefs?x=1", "/localapi/v0/status?peers=true", "/localapi/v0/status/../logout", "/localapi/v0/whois",
+                        "/localapi/v0/whois?addr=", "/localapi/v0/whois?addr=100.64.0.2&x=1", "/localapi/v0/whois?addr=100.64.0.2 HTTP/1.0\r\nX: y", "/localapi/v0/whois?addr=--help",
+                        "/localapi/v0/whois?addr=/localapi/v0/whois?addr=100.64.0.2",
+                    ] { assert (try LocalApi.get(path)) == .Err(.NotAsked) }
+                    assert Seen.asked().len() == 1
+                    assert LocalApi.get("/localapi/v0/status")?.len() > 0
+                    assert LocalApi.get("/localapi/v0/whois?addr=fd7a:115c:a1e0::2")?.len() > 0
+                    assert Seen.asked().len() == 3
+                }
+            }
+        }
+    }
+}

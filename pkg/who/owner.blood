@@ -1,0 +1,58 @@
+/// To whom this computer belonged when the person turned sharing on. A program of the person's can sign a Mac in to another Tailscale account, and that
+/// account's devices must not get in.
+namespace bloodmoon.who
+
+/// The person's number, and the server that hands out such numbers: another server can give anybody the same one.
+@derive(Eq, Show)
+pub struct Owner { pub user: u64, pub control: str }
+
+/// `TailscaleDoor`, which also refuses everybody while this computer belongs to somebody else than `owner`. That is a clear no, so it ends a session
+/// at once. Up to four questions: the server is asked for again at the end, so that no change in between goes unseen.
+pub layer OwnedDoor(move owner: Owner): bloodmoon.seams.Door needs { LocalApi, Blocks } {
+    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
+        if is_loopback(caller) { return .Refused(.ThisComputer) }
+        let .Some(blocked) = Blocks.blocked() else { return .Refused(.Unknown) }
+        let .Some(me) = ask_me() else { return .Refused(.Unknown) }
+        if me.user != owner.user { return .Refused(.OtherUser) }
+        if !is_control(owner.control) { return .Refused(.Unknown) }
+        let .Some(before) = ask_control() else { return .Refused(.Unknown) }
+        if before != owner.control { return .Refused(.OtherUser) }
+        let verdict = decide_for(caller, me, blocked)
+        if !(verdict is .Allowed { .. }) { return verdict }
+        let .Some(after) = ask_control() else { return .Refused(.Unknown) }
+        if after != owner.control { return .Refused(.OtherUser) }
+        verdict
+    }
+}
+
+/// To whom this computer belongs now, for the moment when the person turns sharing on. `.None` when Tailscale doesn't say all of it, or when it changes meanwhile.
+pub fn read_owner() -> Option<Owner> needs { LocalApi } {
+    let before = ask_me()?
+    let control = ask_control()?
+    let after = ask_me()?
+    if before.user != after.user || before.device != after.device { return .None }
+    .Some(Owner { user: after.user, control })
+}
+
+/// Whether this computer still belongs to `owner`. False only when it clearly belongs to another one: then the host stops sharing. `.None` while nobody can say.
+pub fn still_belongs(owner: Owner) -> Option<bool> needs { LocalApi } {
+    let me = ask_me()?
+    if me.user != owner.user { return .Some(false) }
+    .Some(ask_control()? == owner.control)
+}
+
+priv fn ask_control() -> Option<str> needs { LocalApi } {
+    let answer: Result<Vec<u8>, NoAnswer> = try LocalApi.get("/localapi/v0/prefs")
+    let .Ok(reply) = answer else { return .None }
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse_bytes(body(reply)?)
+    let .Ok(doc) = parsed else { return .None }
+    let control = doc.root().get("ControlURL")?.as_str()?
+    if is_control(control) { .Some(control) } else { .None }
+}
+
+/// Tailscale always has one once it has run. An empty one says nothing, so it counts as no answer.
+priv fn is_control(text: str) -> bool {
+    if text.len() > 256 || !(text.starts_with("https://") || text.starts_with("http://")) { return false }
+    for b in std.bytes.of_str(text) { if b <= 32 || b >= 127 { return false } }
+    true
+}
