@@ -86,7 +86,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/threads`, `pkg/queue` | `bloodmoon.mac.threads`, `bloodmoon.queue` | Real-time threads, and what waits for a decoder | done |
 | `mac/plain`, `win/plain` | `bloodmoon.mac.plain`, `bloodmoon.win.plain` | Plain UDP between the two computers, to compare with | done |
 | `win/host` | `bloodmoon.win.host` | The host as it is installed: service, network, screen and icon. `bench.ps1` makes the test machine | done |
-| `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, a newer version, quit | done, never clicked |
+| `win/tray` | `bloodmoon.win.tray` | The icon next to the clock: who is connected, on and off, a newer version, quit | done |
 | `win/door` | `bloodmoon.win.door` | The thread that asks who is calling, and what the icon and the service say to each other | done |
 | `win/setup` | `bloodmoon.win.setup` | The one file to download: installs, updates, removes, blocks a device | done |
 | `win/pack` | `bloodmoon.win.pack` | Not shipped: puts the icon and the files into the programs for Windows | done |
@@ -97,7 +97,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `apps/host`, `apps/view`, `apps/meter` | `bloodmoon.host`, `bloodmoon.view`, `bloodmoon.meter` | The loops that join the parts, and the meter | done |
 | `apps/app` | `bloodmoon.app` | The app that people open: its states and how they look | done |
 | `apps/desk`, `pkg/hands` | `bloodmoon.desk`, `bloodmoon.hands` | What the Mac's and Windows' app programs share: mail between threads, the list, files, sessions, the pointer | done |
-| `win/app`, `win/view` | `bloodmoon.win.app`, `bloodmoon.win.view` | The app's program on Windows, and other computers' screens in it | begun |
+| `win/app`, `win/view` | `bloodmoon.win.app`, `bloodmoon.win.view` | The app's program on Windows, and other computers' screens in it | done |
 | `win/apptrial` | `bloodmoon.win.apptrial` | Not shipped: how `ui` works on Windows | done |
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
 | `apps/shots` | `bloodmoon.shots` | Draws every state into a picture | done |

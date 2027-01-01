@@ -1,6 +1,6 @@
 # Blood Moon
 
-A remote desktop app: see your Windows PC on your Mac, and use it from there. Written in [Blood](https://blood-lang.org/).
+A remote desktop app: see your Windows PC on your Mac or on another Windows PC, and use it from there. Written in [Blood](https://blood-lang.org/).
 
 **[Download](https://github.com/HortonSoftware/blood-moon/releases/latest)** · [Website](https://hortonsoftware.github.io/blood-moon/)
 
@@ -11,8 +11,9 @@ know whose computer is calling. Read [SECURITY.md](SECURITY.md) before you use i
 
 | | |
 |---|---|
-| The Mac you sit at | Apple silicon, macOS 15 or newer. Tried on macOS 27 only |
 | The PC you want to use | Windows 11, an NVIDIA graphics card with its driver, an administrator to install it. Tried on one PC |
+| The Mac you sit at | Apple silicon, macOS 15 or newer. Tried on macOS 27 only |
+| Or the PC you sit at | Windows 11, and a graphics card that decodes HEVC. New in 0.4.0. Tried on one PC with an NVIDIA card; AMD and Intel were never tried |
 | Both | Tailscale, signed in to the same account |
 
 ## Get going
@@ -22,18 +23,27 @@ know whose computer is calling. Read [SECURITY.md](SECURITY.md) before you use i
    **Install**, and Yes when Windows asks for an administrator. Where Windows' Smart App Control is on, it blocks the setup without a choice.
 3. On the Mac, open `Blood-Moon-Mac.dmg`, drag Blood Moon to Applications, open it, and click your PC.
 
+**To sit at a Windows PC instead,** run the same setup on it, open Blood Moon from the Start menu, and click the other PC. Opening it again brings the same window to
+the front. If that PC has no NVIDIA card, or an old driver, setup offers **Install for viewing**: then it can look at others and can't be looked at.
+
 One more PC: the same two installs on it, and it appears in the list by itself. **Add a computer** in the list says so too. To take one out
 of the list: the three dots beside its name, or a right click. That changes nothing on that PC or in Tailscale.
+
+**Share this PC,** at the top of the window on Windows, decides whether your other devices can open that PC. It is on after the first installation, closing the window
+changes nothing about it, and off stays off after a restart. The icon next to the clock has the same switch.
 
 A computer is shared only if someone installs Blood Moon for Windows on it, and it is open only to devices of its own Tailscale user: other
 people in the same tailnet don't see it in their list and can't get in.
 
-The PC shares its screen from then on, also at the lock screen, before anybody has signed in, and when Windows asks for an administrator.
+While it is shared, a PC can be reached also at the lock screen, before anybody has signed in, and when Windows asks for an administrator.
 You see that screen and type your password there as if you sat at the PC. For the time after a restart, Tailscale on the PC needs **Run
 unattended** in the menu of its icon. To remove Blood Moon: Windows' Settings, Apps, Blood Moon.
 
-The lock screen, the sign-in screen and Windows' questions are new in 0.3.0. They were tried from end to end in a virtual machine only, with stand-ins for
+The lock screen, the sign-in screen and Windows' questions are there since 0.3.0. They were tried from end to end in a virtual machine only, with stand-ins for
 Tailscale and for NVIDIA's encoder, not yet on a real PC.
+
+**How far the window on Windows was tried:** the whole app, its keys and its mouse in a virtual machine, with stand-ins for Tailscale, for the other PC and for the video decoder; and real
+pictures, encoded and decoded by one NVIDIA card in one PC. Not yet between two real Windows PCs.
 
 **A PC with several screens:** one is shown at a time, the main one at first. The strip above the picture has a button for each, and where they don't all fit, one
 button with a list. A PC with one screen, or with an older Blood Moon, has none of this. This is new and was tried with made-up screens only, not yet on a PC that has two.
@@ -66,7 +76,7 @@ as well. Num Lock decides on your own keyboard what the number pad does. These s
 Sound, copy and paste, several screens at once, sharing a Mac, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
 companies set it, or answer BitLocker's question before Windows starts.
 
-It doesn't update itself: when there is a new version, the Mac's list shows a button that opens the download page. What was tried and what
+It doesn't update itself: when there is a new version, the list shows a button that opens the download page. What was tried and what
 wasn't: [PLAN.md](PLAN.md).
 
 ## Build it

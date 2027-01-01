@@ -1,4 +1,4 @@
-# The host on a Windows computer: install, block, run for long
+# Blood Moon on a Windows computer: install, block, run for long
 
 **State: tried in a virtual machine, not yet on a real PC with an NVIDIA card.** What was tried and what wasn't: [LOCKSCREEN.md](LOCKSCREEN.md),
 section 7. Measurements of 0.2.0 on one PC: [proofs/release.md](proofs/release.md) and [proofs/running.md](proofs/running.md).
@@ -10,9 +10,9 @@ section 7. Measurements of 0.2.0 on one PC: [proofs/release.md](proofs/release.m
 That one file has everything in it. Double-click, "Install", and Yes when Windows asks for an administrator. Doing it again, or
 with a newer version, updates in place and keeps what is blocked and whether sharing is off. To remove it: Installed apps, Blood Moon.
 
-It needs Windows 10 or 11, an NVIDIA card with a video encoder, and Tailscale, and says so when one is missing. The file isn't signed,
-so Windows warns about it when it was downloaded. **Without such a card it offers "Install for viewing":** the window with the other computers and nothing else, so
-no service, no open port, no icon and no switch. With a card that was added later, the same setup installs the rest.
+It needs Windows 11, an NVIDIA card with a video encoder, and Tailscale, and says so when one is missing. The file isn't signed,
+so Windows warns about it when it was downloaded. **Without such a card, or with a driver that is too old for it, it offers "Install for viewing":** the window with the other computers and nothing else, so
+no service, no open port, no icon and no switch. With a card or a driver that came later, the same setup installs the rest.
 
 **To connect before anybody has signed in, Tailscale must "Run unattended"** (its menu next to the clock, Preferences). Without it Tailscale has no
 address until then. Setup reads the setting and says so at the end when it is off. It doesn't change it.
@@ -52,8 +52,8 @@ anybody signs in: the undo task runs as SYSTEM at each start and every minute, d
 step 7 it finishes the update instead. A setup that finds such a note does the same first. If going back fails three times, the task gives up, the note
 and the `.old` files stay, and the next setup begins with them.
 
-**Back to 0.2.0 by hand:** `bloodmoon-setup remove --quiet`, then 0.2.0's setup with `install --quiet`. 0.2.0's setup doesn't know the service, so it must not go
-over 0.3.0. If anybody was blocked, copy `kept\blocked.txt`, which stays, to `%LOCALAPPDATA%\bloodmoon` in between; that folder has to
+**Back to 0.3.0 or 0.2.0 by hand:** `bloodmoon-setup remove --quiet`, then the older setup with `install --quiet`. From 0.4.0 to 0.3.0 the list of blocked devices comes along. "Off" doesn't: the older version shares again. 0.2.0's setup doesn't know the service, so it must not go
+over a newer one. If anybody was blocked, copy `kept\blocked.txt`, which stays, to `%LOCALAPPDATA%\bloodmoon` in between; that folder has to
 be made again first.
 
 What step 7 can't know: it sees one picture of the screen that is there at that moment, mostly the desktop. Whether the encoder also works at the lock screen
@@ -95,7 +95,7 @@ lets nobody in**, and `block` refuses to overwrite it. A missing file is an empt
   there. Lock and sign-in screens are seen, whoever is signed in, so the person can change to their own account.
 - A viewer's keys now reach windows that run as an administrator too.
 - The display is turned on when a viewer comes, and stays on while they watch.
-- The icon: off is the file `kept\off`, and stays off after a restart. Quit ends the sharing and the icon until the next sign-in or restart, or until
+- The icon: off is the file `kept\off`, and stays off after a restart. "Stop sharing until next sign-in" ("Quit until next sign-in" while it is off) ends the sharing and the icon until the next sign-in or restart, or until
   "Share this PC" is turned on in the window. A click on the icon opens the window. "Check for updates" asks GitHub once, with the person's rights, and can open the download page.
 - `bloodmoon-setup stop`, as an administrator, ends all in order: the viewer is told, and keys are let go. `sc start bloodmoon` starts it again.
 

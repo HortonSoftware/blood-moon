@@ -10,6 +10,7 @@ would be a disaster.
 - **Tailscale says whose computer is calling.** A device gets in only if it belongs to the same Tailscale user as the PC. Other users' devices,
   shared devices and tagged devices are refused. Other people in the same tailnet don't see the PC in their list either. There is no password and no PIN.
 - So whoever controls your Tailscale account, or one of your devices in it, controls the PC.
+- **From 0.4.0 on a Windows PC can be such a device too.** If you sit at one PC and use another from it, then whoever gets at the first one while it is unlocked gets at the second.
 
 ## The lock screen
 
@@ -26,6 +27,18 @@ changes what is at stake:
   who is calling, nobody gets in.
 - What you type there is a password. Blood Moon doesn't store it, write it to a log or fill it in for you.
 - While another person's desktop is open on the PC, you see nothing of it and can type nothing into it. The lock screen is everybody's.
+
+## The window on Windows
+
+- It runs with your ordinary rights, and only while it is open. It opens no port and installs nothing.
+- **It gives other programs no new way in.** It asks the service for the same few things as the icon next to the clock: how it is, sharing on, sharing off. The service answers only the person it was
+  installed for, and no such request changes the list of blocked devices, starts a picture or presses a key.
+- Any program that runs as you could ask for these too, so it could turn sharing on again after you turned it off. It can't let in anybody but your own devices. To keep sharing away for good, remove Blood Moon, or
+  install it for viewing only on a PC without a card for it.
+- While you use the other PC, and only while that picture is live and its window in front, it takes every key, so that the Windows key and Alt+Tab reach the other PC. Keys
+  that you type into other windows are handed on untouched. It writes no key and no picture to a file.
+- **Installed for viewing,** a PC has no service, no open port and no firewall rule, and can't be reached.
+- The pictures come from your own other PC, and Windows and your graphics card's driver decode them with your rights.
 
 ## What it does not do
 

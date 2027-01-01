@@ -9,6 +9,21 @@ State on December 31, 2026. Its owner used the app with picture, mouse and keybo
 fills at every size, a top that works like a title bar, one setup file for Windows and the release files. What was tried with those very
 files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and published by hand: [docs/RELEASING.md](docs/RELEASING.md).
 
+## Version 0.4.0
+
+Built, not published: the app's window on Windows, and a switch between the screens of a PC that has several. What was tried: [docs/proofs/winapp.md](docs/proofs/winapp.md),
+[docs/proofs/winview.md](docs/proofs/winview.md) and, for the Mac, [docs/proofs/app.md](docs/proofs/app.md). The texts are in [docs/release-notes/0.4.0.md](docs/release-notes/0.4.0.md).
+
+| Item | State | What is so |
+|---|---|---|
+| The window on Windows: list, sharing switch, settings, updates | **done** in the virtual machine | By real clicks and keys there. A found update was only drawn |
+| Seeing and using a PC from Windows | **done** in two halves | Keys, mouse, focus and full screen in the virtual machine, with a stand-in for the decoder. Real pictures on one NVIDIA card, off screen. **Unproven** between two real PCs, and for how it feels |
+| A card without 4:4:4 | **done** in the virtual machine | It goes on in 4:2:0 by itself. **Unproven** with a real card of that kind |
+| AMD and Intel cards | **unproven** | There is none here |
+| A graphics card that is lost while the picture stands still | **unproven** | A test replaces the card by hand; a real loss was never tried |
+| Several screens | **done** in simulation and with made-up screens | **Unproven** with a real PC that has two |
+| Setup: for viewing only, over 0.2.0 and 0.3.0, back after a failure | **done** in the virtual machine | |
+
 ## Version 0.3.0
 
 Built, not published: the lock screen, the sign-in screen and Windows' administrator questions. The design, and what a virtual machine showed of it:
