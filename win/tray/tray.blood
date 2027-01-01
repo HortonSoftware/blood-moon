@@ -25,6 +25,8 @@ pub shareable extern service Shell {
     fn new_menu() -> u64 = "CreatePopupMenu";
     fn add_line(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
     fn ask_menu(menu: u64, flags: u32, x: i32, y: i32, zero: i32, window: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn allow_front(process: u32) -> i32 = "AllowSetForegroundWindow";
+    fn usual_line(menu: u64, id: u32, by_place: u32) -> i32 = "SetMenuDefaultItem";
     fn drop_menu(menu: u64) -> i32 = "DestroyMenu";
     fn to_front(window: u64) -> i32 = "SetForegroundWindow";
     fn pointer(point: u64) -> i32 = "GetCursorPos";
@@ -77,6 +79,7 @@ pub const CHOSEN: u32 = 0x8002
 pub const TOGGLE: u64 = 1
 pub const QUIT: u64 = 2
 pub const CHECK: u64 = 3
+pub const OPEN: u64 = 4
 priv const TICK_MS: u32 = 300
 
 /// Memory for what the person chooses: an event, which is set for each choice, and then the newest choice or 0.
@@ -130,6 +133,35 @@ pub fn hide(at: u64) needs { bloodmoon.win.capture.Win, std.Unsafe } {
 pub fn tell(text: str) needs { Shell } {
     // The information sign, on top of other windows.
     let _ = Shell.say(0, std.sys.utf8_to_utf16_nul(text), std.sys.utf8_to_utf16_nul(bloodmoon.product.NAME), 0x4_0040)
+}
+
+/// Starts the program with the window, which lies beside this one. When it runs already, that one comes to the front. False when Windows doesn't start it.
+pub fn open_window() -> bool needs { Shell, std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? ""
+    let at: u64 = 0
+    for i in 0..own.len() { if own.byte(i) == 92 { at = i } }
+    at != 0 && open_window_in(own[0..at].clone())
+}
+/// The same in this folder.
+pub fn open_window_in(folder: str) -> bool needs { Shell } {
+    // The person just clicked something of ours, so the window may come to the front. Without this it stays behind when it takes a moment to open.
+    let _ = Shell.allow_front(std.u32.MAX)
+    // By its full path, and more than 32 means that it was started.
+    Shell.open(0, 0, std.sys.utf8_to_utf16_nul("${folder}\\${bloodmoon.win.door.window_file()}"), 0, 0, 1) > 32
+}
+pub const NO_WINDOW: str = "${bloodmoon.product.NAME} can't be opened. Open its setup again."
+
+/// Has Windows run the icon's task, so that the task knows about it and starts it again when it is gone. Nothing happens when it is there.
+pub fn start_icon() needs { std.sys.Env, std.sys.Process } {
+    let c = std.sys.command("${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\schtasks.exe")
+    for a in ["/run", "/tn", bloodmoon.win.door.icon_task()] { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, 10_000_000_000)
+    // Detached, or a console window would flash.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let _: Result<(), std.sys.IoError> = try {
+        let child = std.sys.spawn_io(c, options)?
+        let _ = std.sys.IoChild.close(move child)?
+    }
 }
 
 /// The connected device, its name, and what the icon says.
@@ -190,7 +222,7 @@ priv fn write_desk(at: u64, d: Desk) needs { std.Unsafe } {
 @target(os: "windows")
 @c_fn("bloodmoon_win_tray_window")
 priv fn window_entry(window: u64, message: u32, w: u64, l: i64) -> i64 {
-    provide { std.Unsafe, Shell, bloodmoon.win.capture.Win, bloodmoon.who.Win } {
+    provide { std.Unsafe, Shell, bloodmoon.win.capture.Win, bloodmoon.who.Win, std.sys.SystemProcess } {
         let at = Shell.note(window, NOTE).to_u64()
         if at == 0 { return Shell.usual(window, message, w, l) }
         match message {
@@ -201,8 +233,8 @@ priv fn window_entry(window: u64, message: u32, w: u64, l: i64) -> i64 {
             CHOSEN => choose(at, w)
             FROM_ICON => {
                 let what = l & 0xFFFF
-                // A click, the space bar or Enter, and the right button or the menu key.
-                if what == 0x400 || what == 0x401 || what == 0x7B { open_menu(window, at) }
+                // A click, the space bar or Enter open the window, the right button or the menu key the menu.
+                if what == 0x400 || what == 0x401 { choose(at, OPEN) } else if what == 0x7B { open_menu(window, at) }
             }
             _ => {
                 let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
@@ -295,16 +327,20 @@ priv fn tip(line: str) -> Vec<u16> {
 /// A menu's line, where a single & would only underline the next letter.
 priv fn menu_text(line: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(line.replace("&", "&&")) }
 
-priv fn open_menu(window: u64, at: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win } {
+priv fn open_menu(window: u64, at: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win, std.sys.Process } {
     let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
     let menu = Shell.new_menu()
     if menu == 0 { return }
     defer { let _ = Shell.drop_menu(menu) }
     let off = is_set(d.off)
+    let _ = Shell.add_line(menu, 0, OPEN, menu_text("Open ${bloodmoon.product.NAME}"))
+    // What a click on the icon does stands in bold letters.
+    let _ = Shell.usual_line(menu, OPEN.to_u32(), 0)
+    let _ = Shell.add_line(menu, 0x800, 0, [0u16])
     // Grey, a line between, a tick when it is on.
     let _ = Shell.add_line(menu, 0x3, 0, menu_text(status(off, d.board.doing(), words(d.words, { w => w.name.clone() }))))
     let _ = Shell.add_line(menu, 0x800, 0, [0u16])
-    let _ = Shell.add_line(menu, if off { 0 } else { 0x8 }, TOGGLE, menu_text("Share this computer"))
+    let _ = Shell.add_line(menu, if off { 0 } else { 0x8 }, TOGGLE, menu_text("Share this PC"))
     let _ = Shell.add_line(menu, if is_set(d.checking) { 0x3 } else { 0 }, CHECK, menu_text("Check for updates"))
     let _ = Shell.add_line(menu, 0, QUIT, menu_text("Quit"))
     let point = bloodmoon.win.capture.block(8)
@@ -318,11 +354,13 @@ priv fn open_menu(window: u64, at: u64) needs { std.Unsafe, Shell, bloodmoon.win
     if chosen > 0 { choose(at, chosen.to_u64()) }
 }
 
-priv fn choose(at: u64, what: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win } {
+priv fn choose(at: u64, what: u64) needs { std.Unsafe, Shell, bloodmoon.win.capture.Win, std.sys.Process } {
     let d = std.ffi.MutPtr.from_raw<Desk>(at).read()
     if (what == TOGGLE || what == QUIT) && d.asks != 0 {
         bloodmoon.win.capture.put64(d.asks + 8, what)
         let _ = bloodmoon.win.capture.Win.set_event(bloodmoon.win.capture.get64(d.asks))
+    } else if what == OPEN {
+        if !open_window() { tell(NO_WINDOW) }
     } else if what == CHECK && d.checking != 0 && !is_set(d.checking) {
         // On a thread of its own: the icon goes on, and quitting doesn't wait. It gets the event only, which stays as long as the program.
         let _ = bloodmoon.win.capture.Win.set_event(d.checking)

@@ -3,8 +3,9 @@ namespace bloodmoon.win.app
 
 priv fn folder() -> str needs { std.sys.Env } { bloodmoon.win.door.data_folder() ?? "" }
 
-/// The names of these files, which setup deletes when the person removes the app.
-pub fn file_of(line: bloodmoon.desk.Line) -> str { match line { .Picture => "picture.txt", .Removed => "removed.txt", .Update => "update.txt" } }
+priv fn file_of(line: bloodmoon.desk.Line) -> str {
+    match line { .Picture => bloodmoon.win.door.PICTURE_FILE.clone(), .Removed => bloodmoon.win.door.REMOVED_FILE.clone(), .Update => bloodmoon.win.door.UPDATE_FILE.clone() }
+}
 
 pub layer Files(move folder: str): bloodmoon.desk.Keep needs { std.sys.Fs } {
     fn read(line: bloodmoon.desk.Line) -> str { if folder.is_empty() { "" } else { std.text.trim(std.sys.Fs.read_text("${folder}\\${file_of(line)}") ?? "").clone() } }

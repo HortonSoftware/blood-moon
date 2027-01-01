@@ -1,0 +1,36 @@
+namespace bloodmoon.win.app
+
+priv fn facts(off: bool, quit: bool) -> bloodmoon.win.door.Facts {
+    bloodmoon.win.door.Facts { doing: .Ready, off, screen: true, picture: true, device: .None, quit }
+}
+
+@target(os: "windows")
+test "the switch says what the host says, and there is none where there is no host or it isn't this person's" {
+    let on = sharing_of(.Ok(facts(false, false)), true, .None)
+    assert on == .Some(bloodmoon.app.Sharing { on: true, line: "Nobody is connected" })
+    // Off by the switch, and off because the icon was quit.
+    for f in [facts(true, false), facts(false, true)] { assert sharing_of(.Ok(f.clone()), true, .None) == .Some(bloodmoon.app.Sharing { on: false, line: "Sharing is off" }) }
+    // The service was stopped, or is missing though setup made one.
+    assert sharing_of(.Err(.Missing), true, .None) is .Some(gone) && !gone.on && !gone.can && gone.line.contains("setup")
+    // Installed for viewing only, and somebody else's computer.
+    assert sharing_of(.Err(.Missing), false, .None) is .None
+    for installed in [true, false] { assert sharing_of(.Err(.Denied), installed, .None) is .None }
+}
+
+@target(os: "windows")
+test "what the window remembers comes back after a restart, and a missing folder is no harm" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f")?
+        let c = bloodmoon.choice.Choice { preset: .Low }.open_advanced()
+        provide { Files("/f/bloodmoon") } {
+            assert bloodmoon.desk.kept() == bloodmoon.choice.Choice {} && bloodmoon.desk.kept_removed() == []
+            bloodmoon.desk.keep(c)
+            bloodmoon.desk.keep_removed(["nOne", "nTwo"])
+        }
+        provide { Files("/f/bloodmoon") } { assert bloodmoon.desk.kept() == c && bloodmoon.desk.kept_removed() == ["nOne", "nTwo"] }
+        provide { Files("") } {
+            bloodmoon.desk.keep(c)
+            assert bloodmoon.desk.kept() == bloodmoon.choice.Choice {}
+        }
+    }
+}

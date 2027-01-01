@@ -5,14 +5,41 @@ namespace bloodmoon.win.app
 pub shareable extern service Own {
     @c_symbol("bloodmoon_win_app_find") fn find() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bloodmoon_win_app_updates") fn updates() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bloodmoon_win_app_share") fn share() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bloodmoon_win_app_hear") fn hear() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
     /// `ui`'s own: it ends the wait of the window's thread, also when it only begins to wait later.
     fn wake() = "blood_win_wake_ui"
     fn window(host: u64) -> u64 = "blood_win_hwnd_for_host"
     fn library_folders(which: u32) -> i32 = "SetDefaultDllDirectories"
+    fn mutex(security: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn last_error() -> u32 = "GetLastError"
+    fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW"
+    fn process_of(window: u64, mut id: u32) -> u32 = "GetWindowThreadProcessId"
+    fn allow_front(process: u32) -> i32 = "AllowSetForegroundWindow"
+    fn message_number(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn tell(window: u64, message: u32, w: u64, l: i64, how: u32, ms: u32, mut answer: u64) -> i64 = "SendMessageTimeoutW"
+    fn program(name: u64) -> u64 = "GetModuleHandleW"
+    fn register(class: u64) -> u16 = "RegisterClassExW"
+    fn create(style_ex: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn destroy(window: u64) -> i32 = "DestroyWindow"
+    fn usual(window: u64, message: u32, w: u64, l: i64) -> i64 = "DefWindowProcW"
+    fn note(window: u64, which: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_note(window: u64, which: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    fn is_small(window: u64) -> i32 = "IsIconic"
+    fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    fn to_front(window: u64) -> i32 = "SetForegroundWindow"
+    fn open(window: u64, verb: u64, @ptr what: [u16], arguments: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW"
 }
 
 /// There is one window, so there is only one bell.
 pub layer WindowBell: bloodmoon.desk.Bell needs { Own } { fn ring(_: u64) { Own.wake() } }
+
+/// What this thread reads as an `Errand`. 0 when there is no memory.
+priv fn new_errand(e: Errand) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
+    let at = bloodmoon.win.capture.block(std.mem.size_of<Errand>())
+    if at != 0 { std.ffi.MutPtr.from_raw<Errand>(at).write(e) }
+    at
+}
 
 /// Memory for a thread's `Job`, for as long as the program runs. 0 when there is none.
 priv fn new_job(j: bloodmoon.desk.Job) -> u64 needs { bloodmoon.win.capture.Win, std.Unsafe } {
@@ -28,12 +55,28 @@ priv fn start(entry: std.ffi.CFn<fn(u64) -> u32>, job: u64) -> u64 needs { blood
     bloodmoon.win.capture.Win.create_thread(0, 0, entry, job, 0, mut id)
 }
 
+/// Tailscale's own window and icon.
+priv fn tailscale_program() -> str needs { std.sys.Env } { "${std.sys.Env.var("ProgramFiles") ?? "C:\\Program Files"}\\Tailscale\\tailscale-ipn.exe" }
+
+/// Opens Tailscale, or a page in the browser.
+priv fn visit(to: bloodmoon.app.Where) needs { Own, std.sys.Env } {
+    let page = "https://tailscale.com/download/windows"
+    match to {
+        .Download => { let _ = open(bloodmoon.product.DOWNLOAD) }
+        .GetTailscale => { let _ = open(page) }
+        .Tailscale => if !open(tailscale_program()) { let _ = open(page) }
+    }
+}
+/// With what the person uses for it. More than 32 means that it was started.
+priv fn open(what: str) -> bool needs { Own } { Own.open(0, 0, std.sys.utf8_to_utf16_nul(what), 0, 0, 1) > 32 }
+
 /// Tailscale itself, through its pipe. It is asked nothing that `tailscale status` doesn't show.
-pub layer Pipe: bloodmoon.desk.Tailnet needs { bloodmoon.who.LocalApi } {
+pub layer Pipe: bloodmoon.desk.Tailnet needs { bloodmoon.who.LocalApi, std.sys.Fs, std.sys.Env } {
     fn computers() -> bloodmoon.app.Told {
         let asked: Result<Vec<u8>, bloodmoon.who.NoAnswer> = try bloodmoon.who.LocalApi.get("/localapi/v0/status")
         match asked {
-            .Err(.Missing) => .No(.Missing)
+            // Its service was stopped, or it isn't on this computer at all.
+            .Err(.Missing) => .No(if std.sys.Fs.exists(tailscale_program()) ?? false { .Off } else { .Missing })
             .Err(_) => .No(.Off)
             .Ok(reply) => if bloodmoon.who.body(reply) is .Some(json) { bloodmoon.app.read_status(json) } else { .No(.Off) }
         }
@@ -43,7 +86,7 @@ pub layer Pipe: bloodmoon.desk.Tailnet needs { bloodmoon.who.LocalApi } {
 @target(os: "windows")
 @c_fn("bloodmoon_win_app_find")
 pub fn find_entry(job: u64) -> u32 {
-    provide { std.Unsafe, Own, bloodmoon.who.Win, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.Unsafe, Own, bloodmoon.who.Win, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let mail = std.ffi.MutPtr.from_raw<bloodmoon.desk.Job>(job).read().mail
         provide { WindowBell, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()) } { provide { Pipe } { bloodmoon.desk.find(mail) } }
     }

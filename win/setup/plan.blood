@@ -32,6 +32,8 @@ pub enum Step {
     Run { program: str, args: Vec<str>, may_fail: bool },
     /// Tells a running icon, or a host up to 0.2.0, to stop, and waits until it has.
     StopHost,
+    /// Tells open windows to close, and waits a little. One that stays is no reason to stop.
+    StopWindow,
     /// Makes Windows' service or changes the one that is there.
     MakeService { program: str },
     StartService,
@@ -70,7 +72,11 @@ pub struct Before {
     pub person: bool,
     /// This computer has a Tailscale address.
     pub address: bool,
+    /// The program with the window is there. Versions up to 0.3.0 have none.
+    pub window: bool = false,
 }
+/// Installed for viewing only: this computer shares nothing.
+pub fn Before.only_views(b: Before) -> bool { b.files && b.window && !b.service }
 
 /// What is written down while an update is under way. Whoever finds it later knows from it how to end or undo that update.
 @derive(Eq, Show)
@@ -83,16 +89,17 @@ pub struct Note {
 }
 priv fn yes(b: bool) -> str { if b { "yes" } else { "no" } }
 pub fn note_text(n: Note) -> str {
-    "${if n.works { "finish" } else { "undo" }}\n${yes(n.before.files)} ${yes(n.before.service)} ${yes(n.before.person)} ${yes(n.before.address)}\n${n.person}\n${n.data}\nend\n"
+    "${if n.works { "finish" } else { "undo" }}\n${yes(n.before.files)} ${yes(n.before.service)} ${yes(n.before.person)} ${yes(n.before.address)} ${yes(n.before.window)}\n${n.person}\n${n.data}\nend\n"
 }
 /// `.None` for one that isn't whole.
 pub fn read_note(text: str) -> Option<Note> {
     let lines = text.split("\n")
     if lines.len() != 6 || lines[4] != "end" || (lines[0] != "undo" && lines[0] != "finish") { return .None }
     let known = lines[1].split(" ")
-    if known.len() != 4 || !known.all({ w => w == "yes" || w == "no" }) { return .None }
+    // The fifth is missing in those of versions up to 0.3.0.
+    if (known.len() != 4 && known.len() != 5) || !known.all({ w => w == "yes" || w == "no" }) { return .None }
     .Some(Note {
-        works: lines[0] == "finish", before: Before { files: known[0] == "yes", service: known[1] == "yes", person: known[2] == "yes", address: known[3] == "yes" },
+        works: lines[0] == "finish", before: Before { files: known[0] == "yes", service: known[1] == "yes", person: known[2] == "yes", address: known[3] == "yes", window: known.len() == 5 && known[4] == "yes" },
         person: lines[2].clone(), data: lines[3].clone(),
     })
 }
@@ -114,15 +121,25 @@ pub fn list_entry() -> str { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion
 /// Tailscale's IPv4 addresses. The host listens at one of them only; the rule says it once more.
 pub const TAILSCALE_RANGE: str = "100.64.0.0/10"
 
-priv fn programs() -> Vec<str> { [bloodmoon.win.door.host_file(), bloodmoon.win.door.setup_file(), LICENSE_FILE.clone(), NOTICES_FILE.clone()] }
+priv fn programs() -> Vec<str> {
+    let out: Vec<str> = [bloodmoon.win.door.host_file(), bloodmoon.win.door.setup_file(), LICENSE_FILE.clone(), NOTICES_FILE.clone()]
+    for f in bloodmoon.win.door.window_files() { out.push(f.clone()) }
+    out
+}
+/// Whether it is one of the window's files, or the old one of them. A window that didn't close still has it open.
+priv fn is_of_window(path: str) -> bool {
+    for f in bloodmoon.win.door.window_files() { if path.ends_with("\\${f}") || path.ends_with("\\${f}${OLD}") { return true } }
+    false
+}
 
 /// The task that looks, at each start of Windows and every minute, whether an update was interrupted.
 pub fn undo_task() -> str { "${bloodmoon.product.NAME} undo" }
 
 /// Up to the moment when the new version works. First comes what can undo it when this program or the computer is stopped at any later step. Then, in this order, so that a running host stands still only for a moment, nothing is stopped
 /// before all is there and the old list was read, and the port is never open for a program that isn't ours. When one of them fails,
-/// `go_back_steps` undoes them. Doing it again over an older or the same version is fine.
-pub fn install_steps(p: Places, b: Before) -> Vec<Step> {
+/// `go_back_steps` undoes them. Doing it again over an older or the same version is fine. With `views` it is for viewing only: no service, no
+/// open port and no icon.
+pub fn install_steps(p: Places, b: Before, views: bool) -> Vec<Step> {
     let host = "${p.to}\\${bloodmoon.win.door.host_file()}"
     let kept = bloodmoon.win.door.kept_folder(p.to)
     let steps: Vec<Step> = [
@@ -143,24 +160,30 @@ pub fn install_steps(p: Places, b: Before) -> Vec<Step> {
         .CopySelf { to: "${p.to}\\${bloodmoon.win.door.setup_file()}${NEW}" }
         .Unpack { what: .License, to: "${p.to}\\${LICENSE_FILE}${NEW}" }
         .Unpack { what: .Notices, to: "${p.to}\\${NOTICES_FILE}${NEW}" }
+        .Unpack { what: .Window, to: "${p.to}\\${bloodmoon.win.door.window_file()}${NEW}" }
+        .Unpack { what: .PlainFont, to: "${p.to}\\${bloodmoon.win.door.PLAIN_FONT}${NEW}" }
+        .Unpack { what: .BoldFont, to: "${p.to}\\${bloodmoon.win.door.BOLD_FONT}${NEW}" }
         .TakeOver { from: p.data.clone(), kept: kept.clone() }
         // Or they would start again after a minute.
         tasks(p, ["/change", "/tn", rule_name(), "/disable"], true)
         tasks(p, ["/change", "/tn", bloodmoon.win.door.icon_task(), "/disable"], true)
+        .StopWindow
         .StopHost
         .StopService
     ] { steps.push(s.clone()) }
     for f in programs() { steps.push(.MoveIfThere { from: "${p.to}\\${f}", to: "${p.to}\\${f}${OLD}" }) }
     for f in programs() { steps.push(.Move { from: "${p.to}\\${f}${NEW}", to: "${p.to}\\${f}" }) }
-    for r in new_rule(p) { steps.push(r.clone()) }
-    steps.push(.NotePerson { who: p.person.clone(), kept: kept.clone() })
-    steps.push(.MakeService { program: host.clone() })
-    steps.push(.StartService)
-    let task = "${p.to}\\task.xml"
-    steps.push(.WriteTask { path: task.clone(), text: task_text(p) })
-    steps.push(tasks(p, ["/create", "/tn", bloodmoon.win.door.icon_task(), "/xml", task.clone(), "/f"], false))
-    steps.push(.Remove(task.clone()))
-    steps.push(.WaitForHost { address: b.address })
+    if !views {
+        for r in new_rule(p) { steps.push(r.clone()) }
+        steps.push(.NotePerson { who: p.person.clone(), kept: kept.clone() })
+        steps.push(.MakeService { program: host.clone() })
+        steps.push(.StartService)
+        let task = "${p.to}\\task.xml"
+        steps.push(.WriteTask { path: task.clone(), text: task_text(p) })
+        steps.push(tasks(p, ["/create", "/tn", bloodmoon.win.door.icon_task(), "/xml", task.clone(), "/f"], false))
+        steps.push(.Remove(task.clone()))
+        steps.push(.WaitForHost { address: b.address })
+    }
     note.works = true
     steps.push(.WriteNote { path: bloodmoon.win.door.update_file(p.to), text: note_text(note) })
     steps
@@ -187,7 +210,7 @@ pub fn finish_steps(p: Places) -> Vec<Step> {
     ] { steps.push(note(p, name, "REG_SZ", value)) }
     steps.push(note(p, "EstimatedSize", "REG_DWORD", "${p.kilobytes}"))
     for name in ["NoModify", "NoRepair"] { steps.push(note(p, name, "REG_DWORD", "1")) }
-    steps.push(.Shortcut { path: shortcut(p), target: host.clone(), args: "open" })
+    steps.push(.Shortcut { path: shortcut(p), target: "${p.to}\\${bloodmoon.win.door.window_file()}", args: "" })
     for f in programs() { steps.push(.Remove("${p.to}\\${f}${OLD}")) }
     for s in clean_steps(p) { steps.push(s.clone()) }
     // Fails when the person isn't signed in now. Then it starts as soon as they are.
@@ -200,8 +223,17 @@ pub fn finish_steps(p: Places) -> Vec<Step> {
 pub fn go_back_steps(p: Places, b: Before) -> Vec<Step> {
     if !b.files { return remove_steps(p) }
     let kept = bloodmoon.win.door.kept_folder(p.to)
-    let steps: Vec<Step> = [.StopHost, .StopService]
+    let steps: Vec<Step> = [.StopWindow, .StopHost, .StopService]
     for f in programs() { steps.push(.MoveIfThere { from: "${p.to}\\${f}${OLD}", to: "${p.to}\\${f}" }) }
+    if b.only_views() {
+        for s in [Step.RemoveService, remove_rule(p), tasks(p, ["/delete", "/tn", bloodmoon.win.door.icon_task(), "/f"], true), .Remove("${kept}\\person")] { steps.push(s.clone()) }
+        return steps
+    }
+    if !b.window {
+        for f in bloodmoon.win.door.window_files() { steps.push(.Remove("${p.to}\\${f}")) }
+        // The end of an update to this version may have changed it already.
+        steps.push(.Shortcut { path: shortcut(p), target: "${p.to}\\${bloodmoon.win.door.host_file()}", args: "open" })
+    }
     let task = if b.service { bloodmoon.win.door.icon_task() } else { rule_name() }
     // It may have been stopped between taking the rule away and making it. All versions have the same one.
     for r in new_rule(p) { steps.push(r.clone()) }
@@ -236,6 +268,7 @@ pub fn remove_steps(p: Places) -> Vec<Step> {
         // First the tasks, or they would start the icon or the old host again.
         tasks(p, ["/delete", "/tn", bloodmoon.win.door.icon_task(), "/f"], true)
         tasks(p, ["/delete", "/tn", rule_name(), "/f"], true)
+        .StopWindow
         .StopHost
         .RemoveService
         remove_rule(p)
@@ -252,11 +285,13 @@ pub fn remove_steps(p: Places) -> Vec<Step> {
     steps
 }
 
-/// What the icon, and versions up to 0.2.0, left in the person's folder. The person's own part of setup does this, because an administrator's
+/// What the window, the icon, and versions up to 0.2.0, left in the person's folder. The person's own part of setup does this, because an administrator's
 /// program shouldn't delete where others can put things in its way.
 pub fn forget_steps(data: str) -> Vec<Step> {
     let steps: Vec<Step> = []
-    for f in ["blocked.txt", "off", "quit", "host.log", "host.log.old"] { steps.push(.Remove("${data}\\${f}")) }
+    for f in [
+        "blocked.txt", "off", "quit", "host.log", "host.log.old", bloodmoon.win.door.PICTURE_FILE.clone(), bloodmoon.win.door.REMOVED_FILE.clone(), bloodmoon.win.door.UPDATE_FILE.clone(),
+    ] { steps.push(.Remove("${data}\\${f}")) }
     steps.push(.RemoveFolder { path: data.clone(), may_stay: true })
     steps
 }
@@ -349,6 +384,7 @@ pub fn describe(s: Step) -> str {
         .RemoveEmptyList(p) => "delete ${p} if nobody is blocked"
         .RemoveFolder { path, .. } => "delete the folder ${path} if it is empty"
         .Run { program, args, .. } => "run ${program} ${std.text.join(args, " ")}"
+        .StopWindow => "tell an open window to close"
         .StopHost => "tell a running icon or an older host to stop"
         .MakeService { program } => "make the service for ${program}"
         .StartService => "start the service"

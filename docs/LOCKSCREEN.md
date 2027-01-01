@@ -282,7 +282,7 @@ network. Accounts `tester` (administrator) and `other`, with a random password t
 
 **Stand-ins.** The shipped programs contain none of them and have no switch for them. `win/standin/build.cmd` builds them, a setup whose host can't work, and the real setup into `out\vm`.
 - `win/standenc` is a DLL with the name and functions of NVIDIA's, in the machine's System32. It makes H.264 of uncompressed blocks, over 1 MB for a full picture.
-- `standin tailscale` answers on Tailscale's pipe. It runs as SYSTEM from a task at start. `netsh interface ipv4 add address "Loopback Pseudo-Interface 1" 100.64.0.1 255.255.255.255`,
+- `standin tailscale [FILE]` answers on Tailscale's pipe. FILE holds `Running`, `Stopped` or `NeedsLogin`. It runs as SYSTEM from a task at start. `netsh interface ipv4 add address "Loopback Pseudo-Interface 1" 100.64.0.1 255.255.255.255`,
   and the same with `100.64.0.2`, give the host and the viewer their addresses.
 - `standin view FOLDER` is the viewer, and does what is written into `FOLDER\do.txt`. Give its task priority 1: Windows starts tasks with a low one, and then the viewer
   itself falls silent while somebody signs in.

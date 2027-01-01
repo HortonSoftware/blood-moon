@@ -15,5 +15,5 @@ Remove-Item $copy -Recurse -Force
 $tools = cmd /c "call $root\scripts\env.cmd && set BLOODMOON_TOOLS" | Where-Object { $_ -like 'BLOODMOON_TOOLS=*' }
 $blood = "$($tools.Substring(16))\blood-0.0.28"
 Set-Location $root
-& out\pack.exe setup out\vm\stopping-setup.exe out\bloodmoon-host.exe LICENSE THIRD-PARTY-NOTICES.md "$blood\LICENSE" "$blood\THIRD-PARTY-NOTICES.md" "$blood\UNICODE-LICENSE.txt"
+& out\pack.exe setup out\vm\stopping-setup.exe out\bloodmoon-host.exe out\bloodmoon.exe out\openmono-kinky-400.ttf out\openmono-brand-700.ttf LICENSE THIRD-PARTY-NOTICES.md "$blood\LICENSE" "$blood\THIRD-PARTY-NOTICES.md" "$blood\UNICODE-LICENSE.txt" website\site\files\fonts\OpenMono-OFL.txt website\site\files\fonts\anton-OFL.txt
 exit $LASTEXITCODE

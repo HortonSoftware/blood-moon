@@ -421,6 +421,9 @@ test "the switch for this computer's own screen asks the host, and shows what th
     assert step(mut s, .Share { on: true }) == .Some(.Share { on: true }) && s.sharing is .Some(still) && !still.on
     let _ = hear(mut s, .Sharing(.Some(Sharing { on: true, line: "Nobody is connected" })))
     assert s.sharing is .Some(now) && now.on
+    // The host is gone: it says so, and there is nothing to press.
+    let _ = hear(mut s, .Sharing(.Some(Sharing { on: false, line: "Not running", can: false })))
+    assert step(mut s, .Share { on: true }) == .None
     let _ = hear(mut s, .Sharing(.None))
     assert s.sharing == .None
 }

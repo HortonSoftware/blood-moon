@@ -98,7 +98,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `apps/app` | `bloodmoon.app` | The app that people open: its states and how they look | done |
 | `apps/desk`, `pkg/hands` | `bloodmoon.desk`, `bloodmoon.hands` | What the Mac's and Windows' app programs share: mail between threads, the list, files, sessions, the pointer | done |
 | `win/app`, `win/view` | `bloodmoon.win.app`, `bloodmoon.win.view` | The app's program on Windows, and other computers' screens in it | begun |
-| `win/apptrial` | `bloodmoon.win.apptrial` | Not shipped: how `ui` works on Windows, and the fonts unpacked | done |
+| `win/apptrial` | `bloodmoon.win.apptrial` | Not shipped: how `ui` works on Windows | done |
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
 | `apps/shots` | `bloodmoon.shots` | Draws every state into a picture | done |
 

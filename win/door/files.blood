@@ -7,6 +7,12 @@ pub fn window_file() -> str { "${bloodmoon.product.SLUG}.exe" }
 /// The website's two fonts as Windows reads them, beside the programs.
 pub const PLAIN_FONT: str = "openmono-kinky-400.ttf"
 pub const BOLD_FONT: str = "openmono-brand-700.ttf"
+/// The program with the window, and what it needs beside it. Versions up to 0.3.0 have none of them.
+pub fn window_files() -> Vec<str> { [window_file(), PLAIN_FONT.clone(), BOLD_FONT.clone()] }
+/// What the window remembers in the person's own folder. Setup deletes these files when that person removes the app.
+pub const PICTURE_FILE: str = "picture.txt"
+pub const REMOVED_FILE: str = "removed.txt"
+pub const UPDATE_FILE: str = "update.txt"
 pub fn setup_file() -> str { "${bloodmoon.product.SLUG}-setup.exe" }
 
 /// Where the host keeps what it remembers: a folder beside the programs, so only administrators change what lies in it.
@@ -35,6 +41,6 @@ pub fn mark(path: str, text: Option<str>) -> bool needs { std.sys.Fs } {
 
 /// A file inside the setup program.
 @derive(Copy, Eq, Show)
-pub enum Piece { Host, License, Notices }
+pub enum Piece { Host, License, Notices, Window, PlainFont, BoldFont }
 /// Its number among the program's resources.
-pub fn piece_number(p: Piece) -> u32 { match p { .Host => 101, .License => 102, .Notices => 103 } }
+pub fn piece_number(p: Piece) -> u32 { match p { .Host => 101, .License => 102, .Notices => 103, .Window => 104, .PlainFont => 105, .BoldFont => 106 } }

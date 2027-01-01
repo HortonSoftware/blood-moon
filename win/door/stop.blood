@@ -6,6 +6,7 @@ namespace bloodmoon.win.door
 pub shareable extern service Names {
     fn create_event(security: u64, manual: i32, set: i32, name: std.ffi.CStr) -> u64 = "CreateEventA";
     fn open_event(access: u32, inherit: i32, name: std.ffi.CStr) -> u64 = "OpenEventA";
+    fn reset_event(event: u64) -> i32 = "ResetEvent";
     fn last_error() -> u32 = "GetLastError";
     fn read_rules(text: std.ffi.CStr, revision: u32, mut out: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorA";
     fn free(at: u64) -> u64 = "LocalFree";
@@ -15,6 +16,10 @@ pub shareable extern service Names {
 /// administrators out. Then a setup that somebody else allowed with their password could neither update nor remove it.
 priv const WHO_MAY_STOP: std.ffi.CStr = c"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)"
 
+/// The same for the window. A person without an administrator's rights may start it as well as another one who is signed in too, and both have to hear it. So
+/// everybody may wait for this one, and still only those above may set it.
+priv const WHO_MAY_CLOSE: std.ffi.CStr = c"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x100000;;;IU)"
+
 /// The name of the firewall rule. Up to 0.2.0 also of the task that started the host.
 pub fn rule_name() -> str { "${bloodmoon.product.NAME} host" }
 /// The name of the task that starts the icon.
@@ -22,12 +27,46 @@ pub fn icon_task() -> str { "${bloodmoon.product.NAME} icon" }
 
 /// While this event exists, an icon or a host of 0.2.0 runs, and setting it tells that one to stop. Gives the event, and whether it is new.
 /// 0 when there is none, and then nobody can tell this one to stop.
-pub fn stop_event() -> (u64, bool) needs { Names, bloodmoon.win.capture.Win, std.Unsafe } { named_event("host") }
+pub fn stop_event() -> (u64, bool) needs { Names, bloodmoon.win.capture.Win, std.Unsafe } { named_event("host", WHO_MAY_STOP) }
 
 /// The same for `share`: `win/share/run.ps1 -Stop` sets it, so that the program lets go of all keys before it ends.
-pub fn share_stop_event() -> u64 needs { Names, bloodmoon.win.capture.Win, std.Unsafe } { named_event("share").0 }
+pub fn share_stop_event() -> u64 needs { Names, bloodmoon.win.capture.Win, std.Unsafe } { named_event("share", WHO_MAY_STOP).0 }
 
-priv fn named_event(whose: str) -> (u64, bool) needs { Names, bloodmoon.win.capture.Win, std.Unsafe } {
+/// Set when an update or a removal wants the window to close. 0 when there is none, and then the window stays.
+pub fn window_stop_event() -> u64 needs { Names, bloodmoon.win.capture.Win, std.Unsafe } {
+    let (event, _) = named_event("window", WHO_MAY_CLOSE)
+    // Another person's window made it.
+    if event != 0 { event } else { open_named("window", 0x10_0000).0 }
+}
+
+/// Tells all windows to close, and waits for up to 8 seconds until they have. False when one is still there, which must not stop an update.
+pub fn stop_windows() -> bool needs { Names, bloodmoon.win.capture.Win, std.sys.Clock } {
+    for _ in 0..80u64 {
+        // To set it, reset it and wait for it.
+        let (event, code) = open_named("window", 0x10_0002)
+        if event == 0 { return code == 2 }
+        let _ = bloodmoon.win.capture.Win.set_event(event)
+        close(event)
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+    }
+    let (event, _) = open_named("window", 0x10_0002)
+    if event == 0 { return true }
+    // Or the next window would close at once.
+    let _ = Names.reset_event(event)
+    close(event)
+    false
+}
+/// An event that is there, or 0, and Windows' number: 2 when there is none, 5 when it isn't for us.
+priv fn open_named(whose: str, access: u32) -> (u64, u32) needs { Names } {
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str("Global\\${bloodmoon.product.SLUG}-${whose}-stop")
+        let .Ok(name) = made else { return (0, 2) }
+        let event = Names.open_event(access, 0, name)
+        (event, if event == 0 { Names.last_error() } else { 0 })
+    }
+}
+
+priv fn named_event(whose: str, who_may: std.ffi.CStr) -> (u64, bool) needs { Names, bloodmoon.win.capture.Win, std.Unsafe } {
     provide { std.mem.Arena } {
         let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str("Global\\${bloodmoon.product.SLUG}-${whose}-stop")
         let .Ok(name) = made else { return (0, true) }
@@ -35,7 +74,7 @@ priv fn named_event(whose: str) -> (u64, bool) needs { Names, bloodmoon.win.capt
         let about = bloodmoon.win.capture.block(24)
         defer bloodmoon.win.capture.give_back(about)
         let rules: u64 = 0
-        if about != 0 && Names.read_rules(WHO_MAY_STOP, 1, mut rules, 0) != 0 {
+        if about != 0 && Names.read_rules(who_may, 1, mut rules, 0) != 0 {
             bloodmoon.win.capture.put32(about, 24)
             bloodmoon.win.capture.put64(about + 8, rules)
         }
@@ -48,14 +87,10 @@ priv fn named_event(whose: str) -> (u64, bool) needs { Names, bloodmoon.win.capt
 }
 /// Whether one runs on this computer, whoever started it. It only looks: one that starts now isn't disturbed.
 pub fn is_running() -> bool needs { Names, bloodmoon.win.capture.Win } {
-    provide { std.mem.Arena } {
-        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str("Global\\${bloodmoon.product.SLUG}-host-stop")
-        let .Ok(name) = made else { return false }
-        let event = Names.open_event(0x10_0000, 0, name)
-        close(event)
-        // 5: it is there, and belongs to another account.
-        event != 0 || Names.last_error() == 5
-    }
+    let (event, code) = open_named("host", 0x10_0000)
+    close(event)
+    // 5: it is there, and belongs to another account.
+    event != 0 || code == 5
 }
 pub fn close(event: u64) needs { bloodmoon.win.capture.Win } { if event != 0 { let _ = bloodmoon.win.capture.Win.close(event) } }
 

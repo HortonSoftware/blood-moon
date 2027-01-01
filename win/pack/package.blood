@@ -5,7 +5,7 @@ Package {
     entry: "bloodmoon.win.pack.main"
     deps: [
         Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.app" },
-        Dep { name: "bloodmoon.win.door", allow_ffi: true },
+        Dep { name: "bloodmoon.win.door", allow_ffi: true }, Dep { name: "bloodmoon.win.decode", allow_ffi: true },
     ]
     ffi: Ffi { symbols: ["BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW", "GetLastError"] }
 }

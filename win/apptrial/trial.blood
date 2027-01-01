@@ -1,4 +1,3 @@
-/// apptrial fonts FROM TO [FROM TO]...    Windows' own DirectWrite unpacks a WOFF2 font into a plain one
 /// apptrial window FONTS FOLDER           the real window with the real drawing, far outside of all screens. Its report and pictures go into FOLDER
 namespace bloodmoon.win.apptrial
 
@@ -274,45 +273,10 @@ priv fn finish(mut t: Trial, code: u8) -> u8 needs { std.sys.Fs } {
     code
 }
 
-/// `IDWriteFactory5`, by Microsoft's dwrite_3.h.
-priv const FACTORY5: bloodmoon.win.decode.Guid = bloodmoon.win.decode.Guid { low: 0x4F09_BE2A_958D_B99A, high: 0xD3D1_0398_1865_7DAF }
-
-priv fn unpack(from: str, to: str) needs { std.Unsafe, std.sys.Fs, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { std.sys.IoError, bloodmoon.win.decode.WinError } {
-    let packed = std.sys.Fs.read(from)?
-    let at = bloodmoon.win.decode.memory(packed.len() + 64)?
-    defer bloodmoon.win.decode.give_back(at)
-    bloodmoon.win.decode.put_bytes(at + 64, packed)
-    let make = bloodmoon.win.decode.function(c"dwrite.dll", c"DWriteCreateFactory", "DWriteCreateFactory")?
-    bloodmoon.win.decode.put_guid(at, FACTORY5)
-    bloodmoon.win.decode.put64(at + 16, 0)
-    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c3(make, 1, at, at + 16), "DWriteCreateFactory")?
-    let factory = bloodmoon.win.decode.get64(at + 16)
-    defer bloodmoon.win.decode.release(factory)
-    bloodmoon.win.decode.put64(at + 24, 0)
-    // UnpackFontFile, for a container of kind 2, WOFF2.
-    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c5(bloodmoon.win.decode.method(factory, 47), factory, 2, at + 64, packed.len(), at + 24), "UnpackFontFile")?
-    let stream = bloodmoon.win.decode.get64(at + 24)
-    defer bloodmoon.win.decode.release(stream)
-    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(stream, 5), stream, at + 32), "GetFileSize")?
-    let size = bloodmoon.win.decode.get64(at + 32)
-    bloodmoon.win.decode.good(bloodmoon.win.decode.Com.c5(bloodmoon.win.decode.method(stream, 3), stream, at + 40, 0, size, at + 48), "ReadFileFragment")?
-    let plain = Vec.filled<u8>(size, 0)
-    bloodmoon.win.decode.get_bytes(mut plain, bloodmoon.win.decode.get64(at + 40))
-    let _ = bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(stream, 4), stream, bloodmoon.win.decode.get64(at + 48))
-    std.sys.Fs.write(to, plain)?
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, std.Unsafe, Sys, ui.WindowHost, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.show.Desk } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "window" { return window(args[1], args[2]) }
-        if args.len() < 3 || args[0] != "fonts" { return 2 }
-        for i in 0..(args.len() - 1) / 2 {
-            try { unpack(args[1 + i * 2], args[2 + i * 2])? } catch {
-                std.sys.IoError { .. } => { return 3 }
-                bloodmoon.win.decode.WinError { what, code } => { let _: Result<(), std.sys.IoError> = try std.sys.write_text("${args[2 + i * 2]}.txt", "$what $code"); return 4 }
-            }
-        }
-        0
+        2
     }
 }

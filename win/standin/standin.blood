@@ -1,4 +1,4 @@
-/// standin tailscale
+/// standin tailscale [FILE]              FILE holds what Tailscale is in: Running, Stopped or NeedsLogin. It is read for each question
 /// standin view FOLDER
 ///
 /// For a virtual machine without a network, where both addresses belong to the loopback interface: 100.64.0.1 is "this computer" and 100.64.0.2
@@ -22,25 +22,31 @@ pub extern service Pipes {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.Unsafe, Pipes, bloodmoon.win.capture.Win, bloodmoon.win.net.Sock } {
         let args = std.os.args()
-        if args == ["tailscale"] { return pretend() }
+        if args == ["tailscale"] { return pretend("") }
+        if args.len() == 2 && args[0] == "tailscale" { return pretend(args[1]) }
         if args.len() == 2 && args[0] == "view" { return view(args[1]) }
         2
     }
 }
 
 /// The same answers as Tailscale 1.x gives, cut to what the host reads.
-fn reply_to(request: str) -> str {
+fn reply_to(request: str, state: str) -> str {
     let me = r#""Self":{"ID":"nHostCNTRL","UserID":7,"HostName":"VM","DNSName":"vm.example.ts.net.","TailscaleIPs":["100.64.0.1"]}"#
     let path = request.split(" ")
-    let text = if path.len() < 2 { "" } else if path[1] == "/localapi/v0/status?peers=false" { "{\"BackendState\":\"Running\",${me}}" } else if path[1] == "/localapi/v0/status" {
-        "{\"BackendState\":\"Running\",${me},\"Peer\":{\"a\":{\"ID\":\"nViewerCNTRL\",\"HostName\":\"Laptop\",\"DNSName\":\"laptop.example.ts.net.\"}}}"
+    let text = if path.len() < 2 { "" } else if path[1] == "/localapi/v0/status?peers=false" { "{\"BackendState\":\"${state}\",${me}}" } else if path[1] == "/localapi/v0/status" {
+        "{\"BackendState\":\"${state}\",${me},\"Peer\":{\"a\":${peer("nViewerCNTRL", "Laptop", "100.64.0.2", true)},\"b\":${peer("nStudioCNTRL", "Studio", "100.64.0.3", false)}}}"
     } else if path[1] == "/localapi/v0/prefs" { "{\"ForceDaemon\":true}" } else if path[1] == "/localapi/v0/whois?addr=100.64.0.2" {
         r#"{"Node":{"ID":1,"StableID":"nViewerCNTRL","Addresses":["100.64.0.2/32"],"User":7},"UserProfile":{"ID":7}}"#
     } else { "" }
     if text.is_empty() { "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n" } else { "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${text.len()}\r\n\r\n${text}" }
 }
 
-fn pretend() -> u8 needs { Pipes, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Stdio, std.sys.Clock } {
+/// One of the person's other devices, as `status` lists it.
+priv fn peer(id: str, name: str, address: str, on: bool) -> str {
+    "{\"ID\":\"${id}\",\"UserID\":7,\"HostName\":\"${name}\",\"DNSName\":\"${std.text.ascii_lower_str(name)}.example.ts.net.\",\"TailscaleIPs\":[\"${address}\"],\"Online\":${on}}"
+}
+
+fn pretend(file: str) -> u8 needs { std.sys.Fs, Pipes, bloodmoon.win.capture.Win, std.Unsafe, std.sys.Stdio, std.sys.Clock } {
     let about = bloodmoon.win.capture.block(24)
     let rules: u64 = 0
     // The person's icon asks for a name, so everybody may ask.
@@ -58,7 +64,7 @@ fn pretend() -> u8 needs { Pipes, bloodmoon.win.capture.Win, std.Unsafe, std.sys
             let _ = bloodmoon.win.capture.Win.copy_out(mut asked, room, n.to_u64())
             let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(asked)
             if text is .Ok(t) {
-                let out = std.bytes.of_str(reply_to(t)).clone()
+                let out = std.bytes.of_str(reply_to(t, if file == "" { "Running" } else { (std.sys.Fs.read_text(file) ?? "Running").trim() })).clone()
                 let sent: u32 = 0
                 let _ = Pipes.write(pipe, out, out.len().to_u32(), mut sent, 0)
                 let _ = Pipes.flush(pipe)

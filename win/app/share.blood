@@ -1,0 +1,93 @@
+/// The switch for this computer's own screen. The window asks what the icon next to the clock asks, over the same pipe, and can do no more than it.
+namespace bloodmoon.win.app
+
+/// What the window's thread wants of the one that asks the host. It lies in a shared box.
+@derive(Copy)
+priv struct Wanted { share: Option<bool>, end: bool }
+priv fn new_wanted() -> u64 { std.hot.box_new_shared<Wanted>(Wanted { share: .None, end: false }) }
+priv fn in_wanted<R>(at: u64, f: (mut Wanted) -> R) -> R { loop { if std.hot.try_with_box_mut<Wanted, R>(at, f) is .Some(r) { return r } } }
+
+/// What that thread gets: the mailbox, the box above, and the event that closes the window, or 0.
+@derive(Copy) @repr(C)
+priv struct Errand { mail: u64, wanted: u64, stop: u64 }
+
+/// How it is with this computer's screen, from the host's answer. `installed` says whether setup made a host here at all. Without one, and on another person's
+/// computer, there is nothing to say and no switch.
+priv fn sharing_of(said: Result<bloodmoon.win.door.Facts, bloodmoon.who.NoAnswer>, installed: bool, name: Option<str>) -> Option<bloodmoon.app.Sharing> {
+    match said {
+        .Ok(f) => .Some(bloodmoon.app.Sharing { on: f.shares(), line: bloodmoon.win.tray.status(!f.shares(), f.doing, name) })
+        .Err(.Denied) => .None
+        .Err(_) => if installed { .Some(bloodmoon.app.Sharing { on: false, line: bloodmoon.win.tray.status(false, .Stopped, .None), can: false }) } else { .None }
+    }
+}
+
+/// Setup notes whose computer it is only where it makes a host.
+priv fn has_host() -> bool needs { std.sys.Process, std.sys.Fs } {
+    let folder = own_folder()
+    folder != "" && (std.sys.Fs.exists(bloodmoon.win.door.person_file(bloodmoon.win.door.kept_folder(folder))) ?? false)
+}
+priv fn own_folder() -> str needs { std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? ""
+    let at: u64 = 0
+    for i in 0..own.len() { if own.byte(i) == 92 { at = i } }
+    own[0..at].clone()
+}
+
+priv const TURN_MS: u32 = 100
+/// How often the host is asked while the list is to be seen, and how many times in a row it may be too slow before that counts.
+priv const TURNS: u64 = 10
+priv const SLOW: u64 = 3
+
+priv fn tend(e: Errand)
+    needs { bloodmoon.desk.Bell, bloodmoon.win.capture.Win, bloodmoon.who.Win, bloodmoon.who.LocalApi, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let told: Option<Option<bloodmoon.app.Sharing>> = .None
+    let (device, name) = ("", Option<str>.None)
+    let (left, slow) = (0u64, 0u64)
+    loop {
+        let (busy, closing) = bloodmoon.desk.in_mail<(bool, bool)>(e.mail, { mut m => (m.busy, m.closing) })
+        if closing { return }
+        let wish = in_wanted<Option<bool>>(e.wanted, { mut w => std.mem.replace(mut w.share, .None) })
+        if wish is .Some(on) { turn(on) }
+        // Behind another computer's screen nobody sees it. Back on the list it is asked at once.
+        if busy && wish is .None { left = 0 } else if left > 0 && wish is .None { left -= 1 } else {
+            left = TURNS
+            let said: Result<bloodmoon.win.door.Facts, bloodmoon.who.NoAnswer> = try bloodmoon.win.door.tell_host(.State)
+            slow = if said is .Ok(_) | .Err(.Missing) | .Err(.Denied) { 0 } else { slow + 1 }
+            let now = if said is .Ok(f) && f.shares() { f.device.clone() ?? "" } else { "" }
+            if now != device {
+                name = if now == "" { .None } else { bloodmoon.who.device_name(now) }
+                device = now
+            }
+            let sharing = sharing_of(said, has_host(), name)
+            if (slow == 0 || slow >= SLOW) && told != .Some(sharing.clone()) {
+                bloodmoon.desk.post(e.mail, .Sharing(sharing.clone()))
+                told = .Some(sharing)
+            }
+        }
+        if e.stop == 0 { std.sys.Clock.sleep(std.time.millis(TURN_MS.to_i64())) } else if bloodmoon.win.capture.Win.wait(e.stop, TURN_MS) == 0 {
+            // An update. The window's thread closes everything in order.
+            in_wanted<()>(e.wanted, { mut w => w.end = true })
+            bloodmoon.desk.Bell.ring(0)
+            return
+        }
+    }
+}
+
+/// What the host made of it, the next question shows.
+priv fn turn(on: bool) needs { bloodmoon.who.Win, std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if !on { let _ = bloodmoon.win.door.ask_host(.Off); return }
+    // It may be off because the icon was quit. Then that is over too, and the icon comes back.
+    if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) }
+    let _ = bloodmoon.win.door.ask_host(.Open)
+    if bloodmoon.win.door.ask_host(.On) is .Some(_) { bloodmoon.win.tray.start_icon() }
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_app_share")
+pub fn share_entry(errand: u64) -> u32 {
+    provide { std.Unsafe, Own, bloodmoon.who.Win, bloodmoon.win.capture.Win, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let e = std.ffi.MutPtr.from_raw<Errand>(errand).read()
+        provide { WindowBell, bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone()) } { tend(e) }
+    }
+    0
+}

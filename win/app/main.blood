@@ -1,6 +1,6 @@
 /// The app's window, on the program's first thread.
 ///
-///   bloodmoon                     opens the window
+///   bloodmoon                     opens the window, or brings the one that is open to the front
 ///   bloodmoon look                the same, but other computers are only looked at: no key and no pointer goes to them
 ///   bloodmoon check REPORT SECONDS [NAME [hevc420 | CHOICES]]   the same without ever showing the window or taking the focus. What happens goes into the
 ///                                 file REPORT, because a program without a console has nowhere to print. With NAME it opens that computer, and
@@ -16,10 +16,11 @@ priv struct App {
     /// `ui`'s window, or 0 before it is there.
     window: u64,
     unseen: bool,
+    wanted: u64,
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe, Own, ui.WindowHost, bloodmoon.win.capture.Win } {
+    provide { std.sys.Host, std.Unsafe, Own, ui.WindowHost, bloodmoon.win.capture.Win, bloodmoon.win.door.Names } {
         // Windows' own folder only, never beside this program.
         let _ = Own.library_folders(0x800)
         let args = std.os.args()
@@ -33,17 +34,26 @@ pub fn main() -> u8 {
         let look = args.len() == 1 && args[0] == "look"
         if !args.is_empty() && !look && check is .None { return 2 }
         let how = if check is .Some(c) { c.how() } else if look { bloodmoon.desk.LOOK } else { bloodmoon.desk.CONTROL }
+        // A check isn't the person's window, so it neither looks for one nor counts as one.
+        if check is .None {
+            match begin_one() {
+                .Shown => return 0
+                .Stuck => return 3
+                // It stays as long as this program.
+                .First { .. } => ()
+            }
+        }
         provide { WindowBell, Files(folder()) } { run_app(check, if args.len() > 1 { args[1] } else { "" }, how) }
     }
 }
 
 priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.Unsafe, Own, ui.WindowHost, bloodmoon.win.capture.Win, bloodmoon.desk.Bell, bloodmoon.desk.Keep } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.Unsafe, Own, ui.WindowHost, bloodmoon.win.capture.Win, bloodmoon.win.door.Names, bloodmoon.desk.Bell, bloodmoon.desk.Keep } {
     let unseen = check is .Some(_)
     let mail = bloodmoon.desk.open_mail(0)
     let a = App {
         s: bloodmoon.app.State { looks: how == bloodmoon.desk.LOOK, lights: false }, acts: [], pictures: bloodmoon.desk.Pictures.new(), mail,
-        viewer: bloodmoon.win.view.Viewer.new(mail, how, unseen), window: 0, unseen,
+        viewer: bloodmoon.win.view.Viewer.new(mail, how, unseen), window: 0, unseen, wanted: new_wanted(),
     }
     // A check neither reads nor changes what the person chose.
     if !unseen { bloodmoon.desk.remember(mut a.s) }
@@ -52,9 +62,11 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u
     if finder == 0 { return 1 }
     // Without this thread everything else still works.
     let updater = start(Own.updates(), job)
+    let sharer = start(Own.share(), new_errand(Errand { mail: a.mail, wanted: a.wanted, stop: if unseen { 0 } else { bloodmoon.win.door.window_stop_event() } }))
+    let ear = if unseen { Ear { window: 0, at: 0 } } else { new_ear() }
 
     let r = ui.app.Runner.open<ui.app.Main, bloodmoon.app.Msg>()
-    let fonts = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let fonts = own_folder()
     r.font(bloodmoon.app.PLAIN, "$fonts\\${bloodmoon.win.door.PLAIN_FONT}")
     r.font(bloodmoon.app.BOLD, "$fonts\\${bloodmoon.win.door.BOLD_FONT}")
     let began = std.sys.Clock.now()
@@ -64,8 +76,10 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u
         // `ui` can't wait for more than its own window and the bell here, so the mail is read after each turn.
         if in_mail_is_some(a) { let _ = r.send(mut a, ui.app.MAIN, .Mail, update) }
         round(mut a, mut r)
+        ear.set_window(a.window)
+        if in_wanted<bool>(a.wanted, { mut w => w.end }) { r.request_quit() }
         let Option.Some(c) = check else { continue }
-        let now = bloodmoon.desk.state_text(a.s)
+        let now = "${bloodmoon.desk.state_text(a.s)}; sharing ${a.s.sharing}"
         if now != told { lines.push("${(std.sys.Clock.now() - began) / 1_000_000} ms: $now"); told = now }
         if !asked && c.place(a.s) is .Some(i) {
             asked = true
@@ -80,6 +94,7 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u
         }
         if std.sys.Clock.now() - began > c.seconds * 1_000_000_000 { r.request_quit() }
     }
+    ear.close()
     // In order: the other computers hear that we go.
     bloodmoon.desk.in_mail<()>(a.mail, { mut m => m.closing = true })
     a.viewer.close()
@@ -89,7 +104,7 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u
         std.sys.write_text(report, "${std.text.join(lines, "\n")}\n") catch { std.sys.IoError { .. } => { return 1 } }
         let _ = bloodmoon.win.capture.Win.wait(finder, 5000)
     }
-    for t in [finder, updater] { if t != 0 { let _ = bloodmoon.win.capture.Win.close(t) } }
+    for t in [finder, updater, sharer] { if t != 0 { let _ = bloodmoon.win.capture.Win.close(t) } }
     0
 }
 
@@ -110,7 +125,7 @@ priv fn update(mut a: App, move msg: bloodmoon.app.Msg, mut cmds: ui.Cmds<bloodm
 }
 
 /// What has to be done after each round of the window.
-priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs { Own, ui.WindowHost, bloodmoon.desk.Bell, bloodmoon.desk.Keep } {
+priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs { Own, ui.WindowHost, std.sys.Env, bloodmoon.desk.Bell, bloodmoon.desk.Keep } {
     if a.window == 0 && r.is_open(ui.app.MAIN) {
         a.window = Own.window(r.window_handle(ui.app.MAIN))
         a.viewer.set_window(a.window)
@@ -130,8 +145,10 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
             }
             .Removed => if !a.unseen { bloodmoon.desk.keep_removed(a.s.removed) }
             .Check => bloodmoon.desk.in_mail<()>(a.mail, { mut m => m.check = true })
-            // STILL TO BE FILLED IN: the clipboard, a page in the browser, and the switch for this computer's own screen.
-            .CopySite | .Visit(_) | .Share { .. } | .FullScreen => ()
+            .CopySite => if !a.unseen { let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.clipboard_write(bloodmoon.product.SITE) } }) }
+            .Visit(to) => if !a.unseen { visit(to) }
+            .Share { on } => if !a.unseen { in_wanted<()>(a.wanted, { mut w => w.share = .Some(on) }) }
+            .FullScreen => ()
         }
     }
     let busy = a.s.stage != .List

@@ -1,5 +1,5 @@
 /// setup                                 by double-click: installs, or updates. The installed copy removes.
-/// setup install [--quiet] [--for COMPUTER\NAME --data FOLDER] [--scratch FOLDER]
+/// setup install [--quiet] [--view-only] [--for COMPUTER\NAME --data FOLDER] [--scratch FOLDER]
 /// setup remove [--quiet] [--scratch FOLDER]
 /// setup block DEVICE                    DEVICE is a Tailscale address or a stable ID from the log
 /// setup unblock ID
@@ -8,9 +8,9 @@
 /// setup undo [--scratch FOLDER]         ends or undoes an update that was interrupted. A task says it, see `undo_text`
 /// setup stop                            the service and the icon, until the computer starts again
 ///
-/// One file: the host and the notices are inside, see `win/pack`. Without `--quiet` it asks one question of its own, and then
+/// One file: the host, the window and the notices are inside, see `win/pack`. Without `--quiet` it asks one question of its own, and then
 /// Windows asks for an administrator. With `--quiet` it asks nothing and needs to be an administrator already. `block` and `unblock` need
-/// one too, and have Windows ask. FOLDER of `--data` is where that person's versions up to 0.2.0 kept the list.
+/// one too, and have Windows ask. With `--view-only` this computer shares nothing, which a person is offered when it has no NVIDIA card. FOLDER of `--data` is where that person's versions up to 0.2.0 kept the list.
 /// With `--scratch`, FOLDER stands for Program Files and the Start menu: files are really written and deleted there, and
 /// everything that would change Windows itself is only printed.
 namespace bloodmoon.win.setup
@@ -33,7 +33,7 @@ fn here(scratch: Option<str>, for_person: Option<str>, data: Option<str>) -> Opt
     let folder = if data is .Some(d) { d.clone() } else if scratch is .Some(s) { "${s}\\Data" } else { bloodmoon.win.door.data_folder()? }
     let own = try std.sys.Fs.stat(own_path())
     let bytes = if own is .Ok(s) { s.len } else { 0u64 }
-    if piece(.Host) is .Some(host) { bytes += host.len() }
+    for p in [bloodmoon.win.door.Piece.Host, .Window, .PlainFont, .BoldFont] { if piece(p) is .Some(b) { bytes += b.len() } }
     .Some(Places { to: "${programs}\\${bloodmoon.product.NAME}", system, person: who, data: folder, menu, kilobytes: bytes / 1024 })
 }
 
@@ -57,6 +57,8 @@ fn take(s: Step, scratch: bool) -> Option<str>
                 loop {
                     let moved: Result<(), std.sys.IoError> = try std.sys.Fs.rename(from, to)
                     if moved is .Ok(_) { break }
+                    // A window that didn't close has it open. It keeps that one, out of our way.
+                    if left == 20 && is_of_window(to) { let _: Result<(), std.sys.IoError> = try put_away(to, scratch) }
                     if left == 0 { return .Some("${to} is in use") }
                     left -= 1
                     std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
@@ -97,7 +99,7 @@ fn take(s: Step, scratch: bool) -> Option<str>
                 while std.sys.Fs.exists(p)? {
                     let gone: Result<(), std.sys.IoError> = try remove(p, scratch)
                     if gone is .Ok(_) { break }
-                    if left == 0 { gone? }
+                    if left == 0 { if is_of_window(p) { put_away(p, scratch)?; break }; gone? }
                     left -= 1
                     std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
                 }
@@ -110,6 +112,7 @@ fn take(s: Step, scratch: bool) -> Option<str>
                 }
                 if !gone && !may_stay { return .Some("something else is in ${p}, so it stays") }
             }
+            .StopWindow => if !scratch { let _ = bloodmoon.win.door.stop_windows() }
             .StopHost => if !scratch && !bloodmoon.win.door.stop_host() { return .Some("the running ${bloodmoon.product.NAME} doesn't stop") }
             .Run { program, args, may_fail } => {
                 if scratch { return .None }
@@ -156,10 +159,14 @@ priv fn run(program: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Proc
 /// Windows doesn't delete a program that is running, but it lets it be moved. So this one moves itself out of the way when it
 /// removes itself, and Windows deletes it at its next start.
 fn remove(path: str, scratch: bool) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
-    if !same(own_path(), path) { std.sys.Fs.remove(path)?; return }
+    if same(own_path(), path) { put_away(path, scratch)? } else { std.sys.Fs.remove(path)? }
+}
+
+/// Out of the way of a new one, also while it runs.
+fn put_away(path: str, scratch: bool) needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     // The same disk, or it can't be moved: Windows' own folder for temporary files lies there.
     let folder = if scratch { std.sys.temp_dir() } else { "${parent(system_folder() ?? "")}\\Temp" }
-    let away = "${folder}\\${bloodmoon.product.SLUG}-removed-${std.sys.Clock.wall().ns / 1_000_000}.exe"
+    let away = "${folder}\\${bloodmoon.product.SLUG}-removed-${std.sys.Clock.wall().ns / 1_000_000}-${path[parent(path).len() + 1..path.len()]}"
     std.sys.Fs.rename(path, away)?
     if !scratch { delete_later(away) }
 }
@@ -201,7 +208,7 @@ priv fn carry_out(steps: Vec<Step>, scratch: bool, go_on: bool, file: str) -> (s
 }
 
 /// What a trial leaves out, because it would change Windows itself.
-priv fn is_only_said(s: Step) -> bool { match s { .Run { .. } | .StopHost | .MakeService { .. } | .StartService | .StopService | .RemoveService | .WaitForHost { .. } => true, _ => false } }
+priv fn is_only_said(s: Step) -> bool { match s { .Run { .. } | .StopWindow | .StopHost | .MakeService { .. } | .StartService | .StopService | .RemoveService | .WaitForHost { .. } => true, _ => false } }
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
@@ -210,11 +217,13 @@ priv fn fact(p: Places, scratch: bool) -> Before
     Before {
         files: std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.host_file()}") ?? false, service: !scratch && has_service(),
         person: std.sys.Fs.exists(bloodmoon.win.door.person_file(bloodmoon.win.door.kept_folder(p.to))) ?? false, address: bloodmoon.who.own_addresses() is .Some(_),
+        window: std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.window_file()}") ?? false,
     }
 }
 
 /// The exit code when another setup is at work.
 priv const BUSY: u8 = 6
+priv const SHARES_TEXT: str = "This computer shares its screen already. Remove ${bloodmoon.product.NAME} first."
 priv const BUSY_TEXT: str = "Another setup is at work. Try again when it has ended."
 
 /// Installs or removes without a word to the person. The exit code is 0 when all went well.
@@ -233,6 +242,7 @@ priv fn quietly(t: Told, p: Places) -> u8
         say(log)
         return if bad is .None { 0 } else { 1 }
     }
+    if t.views && !scratch && has_service() { say(SHARES_TEXT); return 1 }
     let file = "${p.to}\\${LOG_FILE}"
     let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(p.to)
     let log = ""
@@ -246,7 +256,7 @@ priv fn quietly(t: Told, p: Places) -> u8
     write_down(file, begins)
     log.push(begins)
     let before = fact(p, scratch)
-    let (did, wrong) = carry_out(install_steps(p, before), scratch, false, file)
+    let (did, wrong) = carry_out(install_steps(p, before, t.views), scratch, false, file)
     log.push(did)
     let more: (str, Option<str>) = if wrong is .None { carry_out(finish_steps(p), scratch, true, file) } else {
         write_down(file, "back to how it was\n")
@@ -336,46 +346,53 @@ priv fn tailscale() -> Tail needs { bloodmoon.who.LocalApi } {
     if bloodmoon.who.own_addresses() is .Some(_) { .Ready } else { .NoAddress }
 }
 
-/// What would make installing useless. `.None` when all is there.
-priv fn obstacle() -> Option<Say>
+/// What would make installing useless. `.None` when all is there. For viewing only it needs no encoder.
+priv fn obstacle(views: bool) -> Option<Say>
     needs { bloodmoon.who.LocalApi, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
-    if bloodmoon.win.encode.try_encoder() is .Some(f) { return .Some(no_encoder(f)) }
+    if !views { if bloodmoon.win.encode.try_encoder() is .Some(f) { return .Some(no_encoder(f)) } }
     if tailscale() == .Missing { return .Some(no_tailscale()) }
     .None
 }
 
 /// With windows: the question, Windows' own question, and how it ended.
-priv fn by_hand(t: Told, p: Places) -> u8
+priv fn by_hand(t0: Told, p: Places) -> u8
     needs {
-        Windows, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
+        Windows, bloodmoon.win.tray.Shell, Services, bloodmoon.who.Win, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, bloodmoon.who.LocalApi,
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio
     } {
+    let t = t0.clone()
     let install = t.what == .Install
+    let before = fact(p, false)
+    if install && !before.service && (!before.files || before.window) {
+        // Nothing here shares yet. Without a card it still can show other computers.
+        if bloodmoon.win.encode.try_encoder() is .Some(f) { if !is_old_driver(f) { t.views = true } }
+    }
     if install {
-        if obstacle() is .Some(s) {
+        if obstacle(t.views) is .Some(s) {
             if show(s) == 0 && s.buttons.len() == 2 { let _ = execute(TAILSCALE_PAGE, "", false) }
             return 1
         }
     }
-    let is_there = std.sys.Fs.exists("${p.to}\\${bloodmoon.win.door.host_file()}") ?? false
-    if show(if install { ask_install(is_there) } else { ask_remove() }) != 0 { return 0 }
+    if show(if install { ask_install(before.files, t.views) } else { ask_remove() }) != 0 { return 0 }
     // This process belongs to the person, and the administrator's may not.
     if install { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
     let word = if install { "install" } else { "remove" }
-    let ran: Ran = if Windows.is_admin() != 0 { .Ended(quietly(t, p).to_u32()) } else { execute(own_path(), "${word} --quiet --for \"${p.person}\" --data \"${p.data}\"", true) }
+    let admin = Windows.is_admin() != 0
+    let ran: Ran = if admin { .Ended(quietly(t, p).to_u32()) } else { execute(own_path(), "${word} --quiet${if t.views { " --view-only" } else { "" }} --for \"${p.person}\" --data \"${p.data}\"", true) }
     let done = if install { "installed" } else { "removed" }
     let end: Say = match ran {
         // They know, because it was them.
         .Refused => return 0
         .NotStarted => failed(done, "Windows didn't start it.")
-        .Ended(0) => if install { installed(tailscale() == .Ready, bloodmoon.who.runs_unattended() ?? true) } else {
+        .Ended(0) => if install { installed(tailscale() == .Ready, bloodmoon.who.runs_unattended() ?? true, t.views, !admin) } else {
             forget(p)
             removed(bloodmoon.who.read_blocks(bloodmoon.win.door.blocks_file(bloodmoon.win.door.kept_folder(p.to))) != .Some([]))
         }
         .Ended(6) => failed(done, BUSY_TEXT)
         .Ended(_) => failed(done, if install { reason(std.sys.Fs.read_text("${p.to}\\${LOG_FILE}") ?? "") } else { "Something of it is still in ${p.to}." })
     }
-    let _ = show(end)
+    // The window has the person's ordinary rights, so an administrator's program doesn't start it.
+    if show(end) == 0 && end.buttons.len() == 2 { let _ = bloodmoon.win.tray.open_window_in(p.to) }
     if end.bad { 1 } else { 0 }
 }
 
@@ -434,7 +451,7 @@ priv fn command(args: Vec<str>) -> u8
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.Unsafe, Windows, Services, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
+        std.sys.Host, std.Unsafe, Windows, Services, bloodmoon.win.tray.Shell, bloodmoon.win.door.Names, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, bloodmoon.who.Win
         bloodmoon.who.PipeApi(bloodmoon.who.TAILSCALE_PIPE.clone())
     } {
         let _ = Windows.library_folders(0x800)
@@ -458,7 +475,7 @@ pub fn main() -> u8 {
         if !t.quiet && t.scratch is .None { return by_hand(t, p) }
         // Only when nobody has looked before.
         if t.what == .Install && t.person is .None {
-            if obstacle() is .Some(s) { say("${s.head}. ${s.text}"); return 1 }
+            if obstacle(t.views) is .Some(s) { say("${s.head}. ${s.text}"); return 1 }
             if t.scratch is .None { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
         }
         let code = quietly(t, p)
