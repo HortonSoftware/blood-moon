@@ -100,7 +100,8 @@ The design's checks:
 
 ## Later
 
-Milestone 1b and on: as in the design. Nothing is started, except that HEVC 4:4:4 also runs end to end, and the
+Milestone 1b and on: as in the design. Nothing is started, except that sharing a Mac is under way ([docs/MACHOST.md](docs/MACHOST.md): the first round is built, no Mac has been shared), and that HEVC 4:4:4 also runs end to end, and the
 Windows viewer's decoder and window are built (see `docs/proofs/windecode.md`).
 
-Two C files under `docs/design-time` and `win/decode/design-time` printed numbers from system headers once, and `docs/design-time/apple_clip.m` compresses a made-up picture on a Mac. None of them is part of the product.
+Two C files under `docs/design-time` and `win/decode/design-time` printed numbers from system headers once, and `docs/design-time/apple_clip.m` compresses a made-up picture on a Mac.
+`mac_trial.m`, `mac_trial.sh` and [MAC-TRIAL.md](docs/design-time/MAC-TRIAL.md) beside it are for one sitting of a Mac's owner, which answers the open questions of [docs/MACHOST.md](docs/MACHOST.md); it hasn't been held. None of them is part of the product.

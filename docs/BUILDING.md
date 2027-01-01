@@ -77,6 +77,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |
 | `pkg/who` | `bloodmoon.who` | Tailscale lookup and the rule for who may come in | done |
 | `pkg/stream` | `bloodmoon.stream` | HEVC and H.264 headers | done |
+| `pkg/annexb` | `bloodmoon.annexb` | What Apple's encoder gives, as frames of the wire, and which ones the next may build on | done, no live encoder yet |
 | `pkg/inner` | `bloodmoon.inner` | What the host's network part and its screen part say to each other | done |
 | `pkg/keys` | `bloodmoon.keys` | Key tables, number pad, Caps Lock | done |
 | `win/capture`, `win/encode` | `bloodmoon.win.*` | The host's side on Windows | done |
@@ -101,6 +102,9 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/app`, `win/view` | `bloodmoon.win.app`, `bloodmoon.win.view` | The app's program on Windows, and other computers' screens in it | done |
 | `win/apptrial` | `bloodmoon.win.apptrial` | Not shipped: how `ui` works on Windows | done |
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
+| `mac/hands`, `mac/sight` | `bloodmoon.mac.hands`, `bloodmoon.mac.sight` | Sharing a Mac, see [MACHOST.md](MACHOST.md): what the viewer's keys and mouse are there, and when nothing may be pressed or seen | done, without the calls to the system |
+| `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | the program is missing |
+| `mac/capture`, `mac/encode` | `bloodmoon.mac.capture`, `bloodmoon.mac.encode` | Sharing a Mac: screens, pictures, pointer and encoder | only what the parts agree on |
 | `apps/shots` | `bloodmoon.shots` | Draws every state into a picture | done |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard
