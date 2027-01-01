@@ -1,0 +1,75 @@
+/// Mac: Apple's encoder, as the source sees it. The layers are `VideoToolbox(bell)` for `Encoder`, and `MacSource(bell)` for `HostSource`.
+///
+/// **Whose picture it is.** `encode` only borrows the `Shot`: the caller holds it before and after, and gives it back to `Capture` when it likes, also while the
+/// encoder still works on it. For that the layer takes a reference of its own to the buffer, before it hands it to the system, and gives back each one that it took:
+///
+/// | What happens | When the encoder's reference ends |
+/// |---|---|
+/// | The picture comes out, or the system says that it left it out | In the system's callback, before the bell rings |
+/// | The system refuses the call, so no callback comes | Before `encode` returns |
+/// | The picture was turned into `444v` first. That buffer is the layer's own | The `Shot`'s as soon as it is turned, and its own one as above |
+/// | `close`, `open` while another one is open, and the end of the layer | Before they return: the system finishes what is inside, and then the session ends |
+///
+/// It doesn't lean on the reference that the system itself takes ("will retain the image buffer as long as necessary", VTCompressionSession.h).
+///
+/// **Each `encode` ends in exactly one `Coded`, in the same order**, whatever happened to the picture. Only `close` and `open` throw away what nobody took, and then
+/// `Chain.begin` comes before the next picture. So `Chain.next` is called once before each `encode`, and `Chain.came` or `Chain.left_out` once for each `Coded`.
+///
+/// All calls come from the thread that calls `Capture`.
+namespace bloodmoon.mac.encode
+
+/// The most pictures that may be inside: `encode` calls without their `Coded`. The caller counts.
+pub const MOST_INSIDE: u32 = 3
+
+/// Why there is no encoder.
+@derive(Copy, Eq, Show)
+pub enum NoCoder {
+    /// This Mac's hardware doesn't make it: another codec or size may do.
+    NotThis,
+    /// Something in the system failed, with its own number.
+    System { code: i64 },
+}
+
+/// What was opened.
+@derive(Copy, Eq, Show)
+pub struct Opened {
+    /// It took `EnableLTR`. Without it no frame has a token, and so every repair is a complete picture.
+    pub long_term: bool,
+}
+
+/// What became of one picture.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// For `Chain.came`. `data` is as `bloodmoon.annexb.write` made it, and empty when that refused it: the encoder has built on it all the same.
+    Frame { data: Vec<u8>, token: Option<i64> },
+    /// For `Chain.left_out`. 0 when the encoder left it out by itself, and else the system's number for what went wrong. After one that isn't 0 the encoder may be broken: open it again.
+    LeftOut { code: i64 },
+}
+
+@derive(Eq, Show)
+pub struct Coded {
+    /// The picture's own, also when it is encoded again.
+    pub shown_us: u64,
+    /// When it went in and when it came out, on `PacketClock`.
+    pub submitted_us: u64,
+    pub encoded_us: u64,
+    pub outcome: Outcome,
+}
+
+/// Its layer rings the bell that it was made with for each `Coded`.
+pub service Encoder {
+    /// Whether this Mac proved that it makes 4:4:4, with a made-up picture of its own. Tried at the first call, which can take a few tenths of a second, so the program asks before it
+    /// listens. Remembered after that.
+    fn has_full_color() -> bool;
+    /// `.Hevc420` or `.Hevc444`, in hardware or not at all. What was open before is closed.
+    fn open(size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, rate: u16, bits_per_second: u32) -> Opened fails { NoCoder };
+    /// Hands over a picture of the size and kind that `Capture.open` and `open` were told, and what `Chain.next` said for it. The same `Shot` may come again: the layer gives
+    /// the system a time of its own that always rises, because VideoToolbox wants that. No error: what goes wrong is its `Coded`.
+    fn encode(shot: bloodmoon.mac.capture.Shot, repair: bloodmoon.annexb.Repair);
+    /// The oldest one that nobody took yet.
+    fn take() -> Option<Coded>;
+    /// From the next picture on, without a complete one. False when the system refuses, and then the old one still counts.
+    fn set_bitrate(bits_per_second: u32) -> bool;
+    /// Also right when nothing is open. It can take as long as the pictures inside need.
+    fn close();
+}

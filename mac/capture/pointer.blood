@@ -1,0 +1,14 @@
+/// The pointer, which the viewer draws itself when this Mac gives its image.
+namespace bloodmoon.mac.capture
+
+pub service PointerDesk {
+    /// Whether the system gives images. While it doesn't, the pointer has to be in the picture: `MacSource` then opens the capture so and says shape 0.
+    /// It may change while the program runs.
+    fn has_images() -> bool;
+    /// Where it is, on the screen that it is on, in that screen's pixels, with the number of its image, or 0 while it is hidden. `.None` when nothing
+    /// changed since the last call.
+    fn place() -> Option<bloodmoon.wire.PointerPlace>;
+    /// An image that `place` names and that wasn't given yet. Ask before `place`. Numbers begin at 1 and rise for as long as the program runs, and the same image keeps its
+    /// number for at least 256 others. At most 10 new ones a second.
+    fn shape() -> Option<bloodmoon.wire.PointerImage>;
+}

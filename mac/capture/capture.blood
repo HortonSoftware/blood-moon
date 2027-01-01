@@ -1,0 +1,77 @@
+/// Pictures of one screen, and who holds them.
+///
+/// **A picture is a `CVPixelBuffer`, and a `Shot` is one reference to it.** There are only `BUFFERS` of them: while all are held, the system gives no
+/// new picture. So each reference has one holder at every moment. The compiler refuses code that forgets a `Shot` in a variable, but not one that
+/// lies in a shared box when its layer ends: a layer that keeps one needs a `defer` that gives it back.
+///
+/// | Moment | Holder | How its reference ends |
+/// |---|---|---|
+/// | The system hands over a picture, in its callback | `Capture`, which takes a reference of its own there and lets the system's sample go | It waits, or is given back at once when it isn't wanted |
+/// | It waits for `take`. At most one does | `Capture` | `take` moves it out. Or `Capture` gives it back: when a newer one comes, in `open` and `close`, and when its layer ends |
+/// | After `take` | Whoever called `take`: `MacSource` | `Capture.give_back`, and nothing else |
+/// | While it is encoded | `MacSource` still, **and** the encoder with a reference of its own, from inside `Encoder.encode` | The encoder gives back its own, always. See `bloodmoon.mac.encode` |
+/// | It is kept, to be encoded again | `MacSource`: it is the same `Shot` | `give_back`, when the next one went into the encoder, when the stream changes, when the Mac is locked, in `stop`, and when its layer ends |
+///
+/// A `Shot` outlives the capture that it came from: `give_back` is right also after `close` and after another `open`, in any order.
+namespace bloodmoon.mac.capture
+
+/// `queueDepth`. Out at once are at most 5: one waits in `Capture`, one in `MacSource`, and three are in the encoder, of which the last one is the kept one.
+pub const BUFFERS: u32 = 6
+
+/// One picture of the screen: one reference to its `CVPixelBuffer`.
+pub linear struct Shot {
+    priv buffer: u64,
+    priv shown_us: u64,
+    priv ready_us: u64,
+}
+
+/// For a layer of `Capture`. It takes over one reference to `buffer`. `shown_us` is never later than `ready_us`.
+pub fn Shot.new(buffer: u64, shown_us: u64, ready_us: u64) -> Shot { Shot { buffer, shown_us: std.num.min(shown_us, ready_us), ready_us } }
+
+/// The address of the `CVPixelBuffer`, only to use while `s` lives. Whoever needs it for longer takes a reference of its own before that.
+pub fn Shot.buffer(s: Shot) -> u64 { s.buffer }
+/// When the screen showed it, and when it came here. Both on `PacketClock`.
+pub fn Shot.shown_us(s: Shot) -> u64 { s.shown_us }
+pub fn Shot.ready_us(s: Shot) -> u64 { s.ready_us }
+
+/// For a layer of `Capture`, in `give_back`: ends `s` and hands over its reference, which the caller must release with `CVPixelBufferRelease`.
+pub fn Shot.into_buffer(move s: Shot) -> u64 {
+    let Shot { buffer, .. } = move s
+    buffer
+}
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// The permission to record the screen is missing or was taken away: -3801.
+    Forbidden,
+    /// The person stopped it in the menu bar: -3817.
+    StoppedHere,
+    /// There is no such display, or not any more.
+    NoScreen,
+    /// Anything else. Trying again may help.
+    Failed,
+}
+/// Why there is no picture, with the system's own number or 0.
+@derive(Copy, Eq, Show)
+pub struct NoCapture { pub why: Why, pub code: i64 }
+
+/// Its layer rings the bell that it was made with for each new picture, and when `is_over` or `is_blank` changes.
+pub service Capture {
+    /// Begins with pictures of `display`, scaled to `size`, whose sides are even: `420v` for `.Hevc420`, and `BGRA` for `.Hevc444`, which the encoder turns
+    /// into `444v`. What was open before is closed. It also turns the display on, and keeps it on until `close`.
+    ///
+    /// Call it only when `Sight` says that the screen may be seen, and only with the permission: without it macOS may ask the person. It doesn't wait for the system: what
+    /// goes wrong later is in `is_over`, so without an error nothing is promised yet.
+    fn open(display: u32, size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, pointer_in_picture: bool) fails { NoCapture };
+    /// The newest picture since the last call. It never comes from before the last `open`. The caller holds it from here on.
+    fn take() -> Option<Shot>;
+    /// Ends the caller's hold on a picture.
+    fn give_back(move shot: Shot);
+    /// It ended by itself. The answer stays until the next `open`, and `close` doesn't change it, so that the program around `MacSource` sees it too. After `.Forbidden` and `.StoppedHere`
+    /// `MacSource` never opens again by itself: the program ends then.
+    fn is_over() -> Option<NoCapture>;
+    /// The system says that the display is blank, so no picture comes.
+    fn is_blank() -> bool;
+    /// No picture is there or comes after it. Also right when nothing is open.
+    fn close();
+}

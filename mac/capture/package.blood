@@ -1,0 +1,6 @@
+/// Mac: the screens, pictures of one of them, and the pointer. So far only what the parts agree on: the layers come with pieces J and M of `docs/MACHOST.md`.
+Package {
+    name: "bloodmoon.mac.capture"
+    caps: []
+    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }]
+}

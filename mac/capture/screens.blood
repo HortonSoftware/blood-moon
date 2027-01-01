@@ -1,0 +1,31 @@
+/// Mac: the screens, pictures of one of them, and the pointer. The layers are `SystemScreens`, `ScreenCapture(bell)` and `SystemPointer`.
+///
+/// **One thread** makes all calls of `Screens`, `Capture` and `PointerDesk`: the one that calls `HostSource` and `HostInput`. None of them waits for the
+/// system, because the same thread serves the network. What the system tells on threads of its own, the layers keep until they are asked.
+namespace bloodmoon.mac.capture
+
+/// Where a screen lies and how the system calls it. `left` and `top` are points of the whole desktop, as the system's events have them. `size` is in
+/// pixels, the way that the screen is turned, and a point has `scale` of them on each side.
+@derive(Copy, Eq, Show)
+pub struct Shown {
+    /// As in `bloodmoon.wire.ScreenInfo`. Never 0.
+    pub number: u16,
+    /// The system's `CGDirectDisplayID`. Good only until `Screens.changes` rises.
+    pub display: u32,
+    pub left: f64,
+    pub top: f64,
+    pub size: bloodmoon.picture.Size,
+    pub scale: f64,
+    pub is_main: bool,
+}
+
+/// Both `MacSource` and the real injector ask here, so a number means the same screen for the picture and for the mouse.
+pub service Screens {
+    /// As the viewer hears them. Empty while there is none, or while nobody can say.
+    fn list() -> bloodmoon.wire.ScreenList;
+    /// The screen with this number, or the main one for 0. `.None` when it isn't in `list`. It is asked at each move of the pointer, so it is
+    /// answered from memory.
+    fn find(number: u16) -> Option<Shown>;
+    /// Rises when the list, a size or a place may have changed. Ask in every round.
+    fn changes() -> u64;
+}
