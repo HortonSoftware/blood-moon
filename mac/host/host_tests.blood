@@ -122,9 +122,9 @@ test "stopped in the menu bar it stays off, and launchd forgets it" {
 }
 
 test "each end has its code" {
-    for e in [End.Unwished, .StoppedHere, .Told] { assert e.code() == 0 }
+    for e in [End.Unwished, .StoppedHere, .Mute] { assert e.code() == 0 }
     // Those that launchd has to start again.
-    for e in [End.Allowed, .Second] { assert e.code() == 75 }
+    for e in [End.Told, .Allowed, .Second] { assert e.code() == 75 }
     provide { std.sim.SimDisk, std.sys.SimFs } {
         std.sys.Fs.make_dir_all(AT)?
         assert put_wish(AT, .On)
@@ -137,6 +137,23 @@ test "each end has its code" {
         assert put_wish(AT, .Renew) && new.end(AT, Signs {}) == .Some(.Unwished)
         // Off comes before a permission, or launchd would start it again.
         assert put_wish(AT, .Off) && new.end(AT, Signs { allowed: true }) == .Some(.Unwished)
+        // So is the end that launchd asks for once it is off, and the stop in the menu bar comes before everything.
+        assert new.end(AT, Signs { told: true }) == .Some(.Unwished)
+        assert put_wish(AT, .On) && new.end(AT, Signs { told: true, stopped_here: true }) == .Some(.StoppedHere) && wish(AT) == .Off
+    }
+}
+
+test "when off can't be written after the stop in the menu bar, no wish is left" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(AT)?
+        assert put_wish(AT, .On)
+        // As on a full disk: the old wish is still there.
+        stay_off(AT, false)
+        assert !(std.sys.Fs.exists("$AT/wish")?) && Life.begin(AT) is .None
+        // Where it was written, it stays.
+        assert put_wish(AT, .Off)
+        stay_off(AT, true)
+        assert std.sys.Fs.exists("$AT/wish")?
     }
 }
 
@@ -164,7 +181,7 @@ test "an old status of a living host isn't off" {
 }
 
 test "half a status file counts as none" {
-    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .PortTaken("guest"), .OtherAccount, .Missing(.Screen), .Missing(.Keys)] {
+    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .PortTaken("guest"), .OtherAccount, .Failed, .Missing(.Screen), .Missing(.Keys)] {
         for key_down in [true, false] {
             let s = Status { at: 1234567, version: "2.0.0", said: said.clone(), key_down }
             let text = s.text()
