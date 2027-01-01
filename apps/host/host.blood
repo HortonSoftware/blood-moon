@@ -9,6 +9,9 @@ pub service Keeper {
     /// Whether this computer still has the address that it listens at. Asked once a second. A socket doesn't say so by
     /// itself: it only hears nothing any more.
     fn has_address() -> bool { true }
+    /// The longest wait of this round. `usual` is what `serve` was given. A source that wakes the loop by itself, or that has nobody to
+    /// show anything to, needs no short ones.
+    fn longest_wait(usual: u64) -> u64 { usual }
 }
 
 /// What the loop tells the program. For its log only.
@@ -167,7 +170,7 @@ pub fn serve_with(mut h: bloodmoon.session.Host, nap_us: u64)
         }
 
         let after = bloodmoon.seams.PacketClock.now_us()
-        let until = std.num.min(std.num.min(h.wake_at(), retry_us), after + nap_us)
+        let until = std.num.min(std.num.min(h.wake_at(), retry_us), after + Keeper.longest_wait(nap_us))
         let wait = std.u64.saturating_sub(until, after)
         for i in 0..AT_ONCE {
             let .Some(from) = receive(mut packet, if i == 0 { wait } else { 0 })? else { break }

@@ -73,6 +73,7 @@ pub fn Status.text(s: Status) -> str {
         .NoEncoder => "no-encoder "
         .PortTaken(who) => "port-taken ${plain(who)}"
         .OtherAccount => "other-account "
+        .Failed => "failed "
         .Missing(.Background) => "missing background"
         .Missing(.Screen) => "missing screen"
         .Missing(.Keys) => "missing keys"
@@ -95,7 +96,7 @@ pub fn status_from(text: str) -> Option<Status> {
         "missing" => match more { "background" => .Missing(.Background), "screen" => .Missing(.Screen), "keys" => .Missing(.Keys), _ => return .None }
         _ => {
             if more != "" { return .None }
-            match word { "starting" => .Starting, "no-tailscale" => .NoTailscale, "ready" => .Ready, "no-encoder" => .NoEncoder, "other-account" => .OtherAccount, _ => return .None }
+            match word { "starting" => .Starting, "no-tailscale" => .NoTailscale, "ready" => .Ready, "no-encoder" => .NoEncoder, "other-account" => .OtherAccount, "failed" => .Failed, _ => return .None }
         }
     }
     let key_down = match lines[4] { "key-down" => true, "-" => false, _ => return .None }
@@ -113,12 +114,22 @@ pub fn Status.is_new(s: Status, now: u64) -> bool { s.at <= now && now - s.at <=
 /// The host's hold on `running`. The system ends it with the process, however that ends.
 pub linear struct Held { priv file: std.os.Fd }
 
+@derive(Copy, Eq, Show)
+pub enum NotHeld {
+    /// Another host has it.
+    Taken,
+    /// The file can't be opened, and a new process would fare no better.
+    NoFile,
+}
+
 /// Takes it. `.None` when another host has it, or when nobody can say.
-pub fn hold(folder: str) -> Option<Held> needs { std.sys.Fs } {
+pub fn hold(folder: str) -> Option<Held> needs { std.sys.Fs } { match (try hold_or_why(folder)) { .Ok(held) => .Some(move held), .Err(_) => .None } }
+/// The same with the reason. This process may not look with `is_running` afterwards: closing that second file would end the lock.
+pub fn hold_or_why(folder: str) -> Held needs { std.sys.Fs } fails { NotHeld } {
     let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/running"), .ReadWriteCreate, 0o600)
-    let .Ok(file) = move opened else { return .None }
-    if (try std.sys.Fs.lock(file, .RangeExclusive { start: 0, len: 1 })) is .Err(_) { std.sys.Fs.close_quiet(move file); return .None }
-    .Some(Held { file: move file })
+    let .Ok(file) = move opened else { fail .NoFile }
+    if (try std.sys.Fs.lock(file, .RangeExclusive { start: 0, len: 1 })) is .Err(_) { std.sys.Fs.close_quiet(move file); fail .Taken }
+    Held { file: move file }
 }
 /// Only for a host that lives on without sharing, as in a test.
 pub fn Held.drop(move h: Held) needs { std.sys.Fs } { let Held { file } = move h; std.sys.Fs.close_quiet(move file) }

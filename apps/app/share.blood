@@ -62,6 +62,8 @@ pub enum Said {
     /// Tailscale has another person's account now than when the switch was turned on.
     OtherAccount,
     Missing(Permission),
+    /// Something that nobody foresaw. The port is shut, and the host's log says more.
+    Failed,
 }
 
 /// Why this Mac can't be shared, as far as this program can say. Numbers are Apple's.
@@ -144,6 +146,7 @@ pub fn MacHost.sharing(h: MacHost) -> Sharing {
             .NoEncoder => { out.warns = true; out.line = "No video encoder found" }
             .PortTaken(who) => { out.warns = true; out.line = "${if who == "" { "Another program" } else { who.clone() }} uses port ${bloodmoon.product.PORT}" }
             .OtherAccount => { out.warns = true; out.line = "New Tailscale user: turn off and on" }
+            .Failed => { out.warns = true; out.line = "Can't share: turn off and on" }
             .Missing(what) => out.need = .Some(Need { what, macos: h.macos })
         }
     }
