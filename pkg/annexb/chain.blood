@@ -133,7 +133,8 @@ pub fn Chain.came(mut c: Chain, data: [u8], token: Option<i64>) -> Link fails { 
             .Complete => .Nothing
             // The encoder couldn't do the refresh. This frame is right, and the ones after it name pictures from before it.
             .From(_) => .Complete
-            .Ordinary => if c.need == .Complete { .Complete } else { .Nothing }
+            // While something is lost it can be a late answer: the encoder may remember a refresh from a picture that it left out.
+            .Ordinary => if c.need == .Nothing { .Nothing } else { .Complete }
         }
     } else if c.need == .Refresh {
         c.need = .Nothing
@@ -141,8 +142,9 @@ pub fn Chain.came(mut c: Chain, data: [u8], token: Option<i64>) -> Link fails { 
     Link { frame: c.newest, base }
 }
 
-/// The encoder gave nothing for its oldest picture, or refused it. What was asked for with that picture is asked for again: that is
-/// right whether the encoder remembers it or not. Seen once at 1080p: it did, and the next picture that came was the refresh.
+/// The encoder gave nothing for its oldest picture, or refused it. A repair that was asked for with that picture is asked for again: that is
+/// right whether the encoder remembers it or not. Seen once at 1080p: it did, and the next picture that came was the refresh. What arrived
+/// isn't said again, but each refresh names its frames anew.
 pub fn Chain.left_out(mut c: Chain) {
     if !c.asked.is_empty() { c.asked.drop_front(1) }
 }

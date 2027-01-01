@@ -178,6 +178,18 @@ test "a refresh that the encoder couldn't do ends in a complete picture" {
         assert c.came(frames[22], .None)? == Link { frame: 20, base: 19 }
         assert c.next() == .None
 
+        // The encoder leaves out the picture that was asked to be the refresh, and answers with the next one, which was in it already.
+        for again in [false, true] {
+            let c = begun(.Hevc420)
+            let _ = play(mut c, frames, 1, 17, [15])?
+            c.build_on(16)
+            assert c.next() == .From([14]) && c.next() == .None
+            c.left_out()
+            if again { assert c.next() == .From([14]) }
+            assert c.came(frames[17], .Some(17))? == Link { frame: 18, base: 0 }
+            assert c.next() == .Complete
+        }
+
         // Any failure of our reader does it, without a loss too.
         for (at, why) in [(18u64, bloodmoon.stream.StreamError.NoReference), (19, .Damaged), (20, .NoReference)] {
             let c = begun(.Hevc420)
