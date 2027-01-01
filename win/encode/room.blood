@@ -4,10 +4,8 @@ namespace bloodmoon.win.encode
 
 /// Textures that go round: one being filled, one waiting, one being encoded and kept for repeats, and one to spare.
 priv const POOL: u64 = 4
-/// Places in the queue to the caller, and how many of them pictures may fill. When a slow caller leaves them full, the
-/// encoder waits, and the screen's newest picture replaces older ones before it is encoded. So nothing is lost after encoding.
+/// Places in the queue to the caller. Pictures fill at most `bloodmoon.source.MOST_FRAMES` of them.
 priv const PLACES: u64 = 8
-priv const MOST_FRAMES: u32 = 3
 
 /// A `Stream` or a `Frame` on its way to the caller.
 @derive(Copy) @repr(C)
@@ -83,23 +81,14 @@ pub struct Desk {
     content: u32,
     test_rate: u32,
     stop: u32,
-    /// The next frame must not build on the newest one, but on `good`, or on nothing when that is 0.
-    renew: u32,
-    good: u32,
-    /// The caller wants no more frames for now.
-    held: u32,
+    /// What waits for the encoder, by the number of its texture, and what is wished for. Its `over` ends capture and encoder of this round.
+    turn: bloodmoon.source.Turn,
     /// 0 while it starts, 1 when it has once worked, 2 when it has given up with `step` and `code`.
     state: u32,
     step: bloodmoon.win.capture.Step,
     code: i64,
-    /// Capture and encoder of this round must end.
-    over: u32,
     config: u32,
     next_frame: u32,
-    /// Texture + 1 of the picture that waits for the encoder, or 0.
-    waiting: u32,
-    waiting_shown_us: u64,
-    waiting_captured_us: u64,
     /// 1 for each texture in use.
     used: [u32; 4],
     /// 0 for nothing new, else a `HostStatus` + 1.
@@ -133,7 +122,6 @@ pub struct Desk {
     cards: [Card; 4],
     first: u64,
     count: u64,
-    frames: u32,
     counts: Counts,
     queue: [Out; 8],
 }
@@ -205,12 +193,12 @@ pub fn Room.empty(r: Room) needs { bloodmoon.win.capture.Win, std.Unsafe } {
     bloodmoon.win.capture.give_back(shape)
 }
 
-/// Adds to the queue. There is always a place: pictures stop at `MOST_FRAMES`, and a stream comes only once a round.
+/// Adds to the queue. There is always a place: pictures stop at `bloodmoon.source.MOST_FRAMES`, and a stream comes only once a round.
 pub fn Desk.push(mut d: Desk, o: Out) -> bool {
     if d.count >= PLACES { return false }
     d.queue[(d.first + d.count) % PLACES] = o
     d.count += 1
-    d.frames += o.is_frame
+    d.turn.out += o.is_frame
     true
 }
 pub fn Desk.pop(mut d: Desk) -> Option<Out> {
@@ -218,7 +206,7 @@ pub fn Desk.pop(mut d: Desk) -> Option<Out> {
     let o = d.queue[d.first]
     d.first = (d.first + 1) % PLACES
     d.count -= 1
-    d.frames -= o.is_frame
+    d.turn.out -= o.is_frame
     .Some(o)
 }
 
@@ -279,66 +267,18 @@ pub fn Desk.claim(mut d: Desk) -> Option<u64> {
 
 /// Hands a new picture to the encoder. One that still waits there is older, so it goes.
 pub fn Desk.offer(mut d: Desk, texture: u64, shown_us: u64, captured_us: u64) {
-    if d.waiting != 0 {
-        d.used[(d.waiting - 1).to_u64()] = 0
+    if d.turn.offer(texture, shown_us, captured_us) is .Some(old) {
+        d.used[old] = 0
         d.counts.replaced += 1
     }
-    d.waiting = texture.to_u32() + 1
-    d.waiting_shown_us = shown_us
-    d.waiting_captured_us = captured_us
     d.counts.captured += 1
 }
 
-/// What the encoder does next.
-@derive(Copy, Eq, Show)
-pub enum Job {
-    End,
-    /// Nothing yet.
-    Rest,
-    /// `complete` stands for every wish: whether an older frame will do is decided with the encoder.
-    New { texture: u64, shown_us: u64, captured_us: u64, complete: bool },
-    /// The kept picture once more, because the viewer needs a complete one, or because it isn't sharp yet.
-    Again { complete: bool },
-}
-
-/// Keeps the pictures to fewer a second than the screen shows. Times are microseconds.
-@derive(Copy)
-pub struct Pace {
-    /// 0 lets every picture through.
-    period: u64,
-    due: u64 = 0,
-}
-/// `most` is the wanted rate, and `shown` the screen's.
-priv fn new_pace(most: u32, shown: u32) -> Pace { Pace { period: if most == 0 || most >= shown { 0 } else { 1_000_000 / most.to_u64() } } }
-/// From when on the next picture may be made. The screen's pictures don't come exactly on time, so a little early is fine.
-pub fn Pace.open_us(p: Pace) -> u64 { std.u64.saturating_sub(p.due, p.period / 4) }
-/// Notes a picture. After a rest the next ones don't hurry.
-pub fn Pace.took(mut p: Pace, now: u64) { p.due = std.num.max(p.due, std.u64.saturating_sub(now, p.period)) + p.period }
-
-/// Chooses it. `kept` says that an encoded picture is still there, `again` that it is time to encode it again, and `open` that a new
-/// one isn't too early. A viewer that lost something doesn't wait.
-priv fn next_job(mut d: Desk, kept: bool, again: bool, open: bool) -> Job {
-    if d.over != 0 || d.stop != 0 { return .End }
-    if d.held != 0 || d.frames >= MOST_FRAMES || d.count >= PLACES { return .Rest }
-    let complete = d.renew != 0
-    if d.waiting != 0 {
-        if !open && !complete { return .Rest }
-        let texture = (d.waiting - 1).to_u64()
-        d.waiting = 0
-        d.renew = 0
-        return .New { texture, shown_us: d.waiting_shown_us, captured_us: d.waiting_captured_us, complete }
-    }
-    if kept && (complete || again) {
-        d.renew = 0
-        return .Again { complete }
-    }
-    .Rest
-}
-
-/// The viewer lost frames and can build on `good`. Of two wishes the older frame counts.
-pub fn Desk.wish(mut d: Desk, good: u32) {
-    d.good = if d.renew != 0 { std.num.min(d.good, good) } else { good }
-    d.renew = 1
+/// What the encoder does next: see `bloodmoon.source.Turn.next`. Here the whole source can be told to stop as well, and the queue has an end.
+priv fn next_job(mut d: Desk, kept: bool, again: bool, open: bool) -> bloodmoon.source.Job {
+    if d.turn.over != 0 || d.stop != 0 { return .End }
+    if d.count >= PLACES { return .Rest }
+    d.turn.next(kept, again, open)
 }
 
 /// Notes a change of the host's state for the caller.

@@ -1,0 +1,6 @@
+/// What every host's screen source does alike: which picture is encoded next, how often, and which frames may be built on.
+Package {
+    name: "bloodmoon.source"
+    caps: []
+    deps: []
+}

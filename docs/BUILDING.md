@@ -72,6 +72,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `pkg/choice` | `bloodmoon.choice` | Low, Medium, High, and each number of the picture | done |
 | `pkg/update` | `bloodmoon.update` | Asks GitHub for the latest version, and compares | done |
 | `pkg/seams` | `bloodmoon.seams` | The interfaces between the parts | done |
+| `pkg/source` | `bloodmoon.source` | What every host's screen source does alike: which picture is encoded next, how often, and which frames may be built on | done |
 | `pkg/sim` | `bloodmoon.sim` | Simulated clock, network, screen and window | done |
 | `pkg/session` | `bloodmoon.session` | Channels, resend, reconnect, bitrate | done |
 | `pkg/who` | `bloodmoon.who` | Tailscale lookup and the rule for who may come in | done |

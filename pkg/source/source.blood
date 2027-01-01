@@ -1,0 +1,108 @@
+/// Which picture the encoder takes next, and when. No system calls and no threads: who shares a `Turn` between threads guards it.
+namespace bloodmoon.source
+
+/// How many frames may be on their way to the caller. When a slow caller leaves that many, the encoder waits, and the screen's newest picture
+/// replaces older ones before it is encoded. So nothing is lost after encoding.
+pub const MOST_FRAMES: u32 = 3
+
+/// What waits for the encoder and what is wished for. All zero at first, so it can lie in memory that begins as zeros.
+@derive(Copy) @repr(C)
+pub struct Turn {
+    /// 1 while `picture` waits for the encoder.
+    pub waits: u32 = 0,
+    /// The host's own number for the picture: a texture or a buffer.
+    pub picture: u64 = 0,
+    pub shown_us: u64 = 0,
+    pub captured_us: u64 = 0,
+    /// The next frame must not build on the newest one, but on `good`, or on nothing when that is 0.
+    pub renew: u32 = 0,
+    pub good: u32 = 0,
+    /// The caller wants no more frames for now.
+    pub held: u32 = 0,
+    /// The encoder must end.
+    pub over: u32 = 0,
+    /// Frames that the caller hasn't taken yet.
+    pub out: u32 = 0,
+}
+
+/// What the encoder does next.
+@derive(Copy, Eq, Show)
+pub enum Job {
+    End,
+    /// Nothing yet.
+    Rest,
+    /// `complete` stands for every wish: whether an older frame will do is decided with the encoder.
+    New { picture: u64, shown_us: u64, captured_us: u64, complete: bool },
+    /// The kept picture once more, because the viewer needs a complete one, or because it isn't sharp yet.
+    Again { complete: bool },
+}
+
+/// Hands a new picture to the encoder. One that still waits there is older, so it goes: it comes back and is free again.
+pub fn Turn.offer(mut t: Turn, picture: u64, shown_us: u64, captured_us: u64) -> Option<u64> {
+    let old = if t.waits != 0 { Option<u64>.Some(t.picture) } else { .None }
+    t.waits = 1
+    t.picture = picture
+    t.shown_us = shown_us
+    t.captured_us = captured_us
+    old
+}
+
+/// The viewer lost frames and can build on `good`. Of two wishes the older frame counts.
+pub fn Turn.wish(mut t: Turn, good: u32) {
+    t.good = if t.renew != 0 { std.num.min(t.good, good) } else { good }
+    t.renew = 1
+}
+
+/// Chooses it. `kept` says that an encoded picture is still there, `again` that it is time to encode it again, and `open` that a new
+/// one isn't too early. A viewer that lost something doesn't wait.
+pub fn Turn.next(mut t: Turn, kept: bool, again: bool, open: bool) -> Job {
+    if t.over != 0 { return .End }
+    if t.held != 0 || t.out >= MOST_FRAMES { return .Rest }
+    let complete = t.renew != 0
+    if t.waits != 0 {
+        if !open && !complete { return .Rest }
+        t.waits = 0
+        t.renew = 0
+        return .New { picture: t.picture, shown_us: t.shown_us, captured_us: t.captured_us, complete }
+    }
+    if kept && (complete || again) {
+        t.renew = 0
+        return .Again { complete }
+    }
+    .Rest
+}
+
+/// Keeps the pictures to fewer a second than the screen shows. Times are microseconds.
+@derive(Copy)
+pub struct Pace {
+    /// 0 lets every picture through.
+    priv period: u64,
+    priv due: u64 = 0,
+}
+/// `most` is the wanted rate, and `shown` the screen's.
+pub fn Pace.new(most: u32, shown: u32) -> Pace { Pace { period: if most == 0 || most >= shown { 0 } else { 1_000_000 / most.to_u64() } } }
+/// From when on the next picture may be made. The screen's pictures don't come exactly on time, so a little early is fine.
+pub fn Pace.open_us(p: Pace) -> u64 { std.u64.saturating_sub(p.due, p.period / 4) }
+/// Notes a picture. After a rest the next ones don't hurry.
+pub fn Pace.took(mut p: Pace, now: u64) { p.due = std.num.max(p.due, std.u64.saturating_sub(now, p.period)) + p.period }
+
+/// Which frames the encoder can still build on.
+pub struct History {
+    /// The last complete picture.
+    priv first: u32,
+    /// Frames that were left out, as ranges after the first number up to the second.
+    priv gone: Vec<(u32, u32)>,
+}
+pub fn History.new() -> History { History { first: 0, gone: [] } }
+/// `refs` is how many of the last pictures the encoder keeps.
+pub fn History.can_use(h: History, good: u32, newest: u32, refs: u32) -> bool {
+    good != 0 && good >= h.first && good < newest && newest - good < refs && !h.gone.any({ g => good > g.0 && good <= g.1 })
+}
+pub fn History.forget(mut h: History, good: u32, newest: u32) {
+    if h.gone.len() >= 16 { h.gone.drop_front(1) }
+    h.gone.push((good, newest))
+}
+pub fn History.restart(mut h: History, first: u32) {
+    h.first = first
+    h.gone = []
+}

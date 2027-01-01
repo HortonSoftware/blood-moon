@@ -200,25 +200,6 @@ pub fn Encoder.leave_out(e: Encoder, good: u32, newest: u32) -> bool needs { blo
     true
 }
 
-/// Which frames the encoder can still build on.
-pub struct History {
-    /// The last complete picture.
-    first: u32,
-    /// Frames that were left out, as ranges after the first number up to the second.
-    gone: Vec<(u32, u32)>,
-}
-pub fn History.can_use(h: History, good: u32, newest: u32, refs: u32) -> bool {
-    good != 0 && good >= h.first && good < newest && newest - good < refs && !h.gone.any({ g => good > g.0 && good <= g.1 })
-}
-pub fn History.forget(mut h: History, good: u32, newest: u32) {
-    if h.gone.len() >= 16 { h.gone.drop_front(1) }
-    h.gone.push((good, newest))
-}
-pub fn History.restart(mut h: History, first: u32) {
-    h.first = first
-    h.gone = []
-}
-
 /// Encodes one picture and waits for the bytes. `complete` makes it build on nothing. NVENC may also decide that by itself, when
 /// nothing is left to build on: `Coded.complete` says what came out.
 pub fn Encoder.encode(e: Encoder, input: Input, stamps: bloodmoon.picture.Stamps, complete: bool) -> Coded
