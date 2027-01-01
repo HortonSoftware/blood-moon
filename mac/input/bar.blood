@@ -32,9 +32,9 @@ pub extern service Bars {
 }
 
 /// Where the top moves the window, in points. The buttons in it are the app's: they lie from `near` to `far` from the right
-/// edge, and from `top` to `foot`. `high` is 0 when there is no such part.
+/// edge, and from `top` to `foot`, and at the left from `from` to `to`. `high` is 0 when there is no such part.
 @derive(Copy, Eq, Show)
-pub struct Bar { pub high: f64 = 0.0, pub near: f64 = 0.0, pub far: f64 = 0.0, pub top: f64 = 0.0, pub foot: f64 = 0.0 }
+pub struct Bar { pub high: f64 = 0.0, pub near: f64 = 0.0, pub far: f64 = 0.0, pub top: f64 = 0.0, pub foot: f64 = 0.0, pub from: f64 = 0.0, pub to: f64 = 0.0 }
 
 /// The Mac's own three buttons lie within this.
 priv const LIGHTS: (f64, f64) = (80.0, 32.0)
@@ -44,7 +44,8 @@ pub fn Bar.has(b: Bar, left: f64, right: f64, up: f64) -> bool {
     // At the edges the pointer changes the window's size.
     if up < FRAME - 1.0 || up >= b.high || left < FRAME || right < FRAME { return false }
     if left < LIGHTS.0 && up < LIGHTS.1 { return false }
-    !(right >= b.near && right <= b.far && up >= b.top && up <= b.foot)
+    let on_button = (right >= b.near && right <= b.far) || (left >= b.from && left <= b.to)
+    !(on_button && up >= b.top && up <= b.foot)
 }
 
 /// What a double click on a title bar does.

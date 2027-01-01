@@ -52,6 +52,23 @@ priv fn state(name: str) -> bloodmoon.app.State {
             _ => bloodmoon.app.Sharing { on: true, line: "Nobody is connected" }
         })
     }
+    // A Mac, in a release that can share it.
+    if name.starts_with("list-mac") {
+        s.macs = true
+        s.adding = name == "list-mac-add"
+        let newest = bloodmoon.app.MacOs { major: 27, minor: 3 }
+        let host = bloodmoon.app.MacHost { wish: true, alive: true, said: .Some(.Ready), macos: newest }
+        match name {
+            "list-mac-off" | "list-mac-share-click" => { host.wish = false; host.alive = false }
+            "list-mac-disk" => { host.wish = false; host.alive = false; host.in_place = false }
+            "list-mac-stopping" => host.wish = false
+            "list-mac-account" => host.said = .Some(.OtherAccount)
+            "list-mac-needs-screen" => host.said = .Some(.Missing(.Screen))
+            "list-mac-needs-keys" => host.said = .Some(.Missing(.Keys))
+            _ => ()
+        }
+        s.sharing = .Some(host.sharing())
+    }
     if s.removed.len() > 0 { let all = s.all.clone(); let _ = bloodmoon.app.hear(mut s, .Found(all)) }
     if name.contains("update") { s.newest = bloodmoon.update.version("10.20.30") }
     if name == "list-update" { s.newest = bloodmoon.update.version("0.4.0") }
@@ -117,7 +134,8 @@ priv fn with_screens(mut s: bloodmoon.app.State, name: str) {
     if name.contains("update") { s.answer = .UpToDate }
 }
 
-priv const NAMES: [str; 83] = [
+priv const NAMES: [str; 92] = [
+    "list-mac", "list-mac-off", "list-mac-share-click", "list-mac-disk", "list-mac-stopping", "list-mac-account", "list-mac-needs-screen", "list-mac-needs-keys", "list-mac-add",
     "no-decoder", "full-screen-begins", "list-windows-settings-advanced",
     "screens-1", "screens-2", "screens-3", "screens-6", "screens-2-click", "screens-3-first-click", "screens-16-list", "screens-6-list", "screens-6-list-click", "screens-6-list-beside-click", "screens-3-slow", "screens-3-looks", "screens-3-moved", "screens-3-update", "screens-3-no-answer", "screens-6-update", "screens-6-windows", "screens-3-full-screen", "screens-6-full-screen-list", "screens-3-reconnecting", "screens-3-in-use",
     "list-windows", "list-windows-share-off", "list-windows-share-click", "list-windows-stopped", "list-windows-connected-update", "list-windows-settings", "list-windows-check-click",
@@ -147,7 +165,7 @@ priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<
         "list-update-long-click" => .Some((wide - b.far + 20.0, (b.top + b.foot) / 2.0))
         "list-settings-low-click" => .Some((wide - 330.0, 95.0))
         "list-settings-beside-click" => .Some((wide / 4.0, high / 2.0))
-        "list-windows-share-click" => .Some((60.0, 20.0))
+        "list-windows-share-click" | "list-mac-share-click" => .Some(((b.from + b.to) / 2.0, (b.top + b.foot) / 2.0))
         "list-windows-check-click" => .Some((wide - 330.0, 169.0))
         // The first button for a screen, or the one that stands for all.
         "screens-2-click" | "screens-3-first-click" => .Some((wide - b.far + 20.0, (b.top + b.foot) / 2.0))
@@ -169,7 +187,7 @@ priv fn is_done(name: str, s: bloodmoon.app.State, narrow: bool) -> bool {
         "list-add-back-click" => s.adding && s.removed.len() == 1 && s.computers.len() == 3
         "list-corner-click" => s.settings && s.stage == .List
         // Both only ask for something, so what they asked for is kept in fields that nothing else in a picture uses.
-        "list-windows-share-click" => s.beats == 1001
+        "list-windows-share-click" | "list-mac-share-click" => s.beats == 1001
         "list-windows-check-click" => s.beats == 1002
         // In the smallest window the first click opens the list.
         "screens-2-click" | "screens-3-first-click" => s.going == .Some(1) || (s.picking && narrow)

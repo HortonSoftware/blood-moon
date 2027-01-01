@@ -1,0 +1,7 @@
+/// Mac: the host as launchd starts it: what the person wishes, how the host is, how it ends, and how the window turns it on and off.
+Package {
+    name: "bloodmoon.mac.host"
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }]
+}

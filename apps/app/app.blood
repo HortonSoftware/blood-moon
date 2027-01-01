@@ -92,7 +92,13 @@ pub enum Msg {
 
 /// What is opened outside of this app.
 @derive(Copy, Eq, Show)
-pub enum Where { Tailscale, GetTailscale, Download }
+pub enum Where {
+    Tailscale,
+    GetTailscale,
+    Download,
+    /// The page of this Mac's settings where this is allowed.
+    Allow(Permission),
+}
 
 /// What the threads outside report.
 @derive(Eq, Show)
@@ -120,6 +126,10 @@ pub struct Sharing {
     pub line: str,
     /// False while nothing here could change it, because the host doesn't run.
     pub can: bool = true,
+    /// The line is about something wrong, so it is to be seen also while this is off.
+    pub warns: bool = false,
+    /// What the person has to allow first.
+    pub need: Option<Need> = .None,
 }
 
 /// The answer to the person's question for a newer version.
@@ -223,8 +233,10 @@ pub struct State {
     pub going: Option<u16> = .None,
     pub waited: u64 = 0,
     pub art: Art = Art {},
-    /// `.None` where this program can't share a screen, as on the Mac.
+    /// `.None` where this program can't share a screen.
     pub sharing: Option<Sharing> = .None,
+    /// Macs can be shared, by this release.
+    pub macs: bool = MACS_SHARE,
     /// The system puts its three buttons into the strip, at its left, and has a menu with "Check for updates". Elsewhere the window has a title bar of
     /// its own above all of this, and no menu, so the settings have that line.
     pub lights: bool = true,
@@ -509,7 +521,8 @@ pub fn hear(mut s: State, note: Note) -> Option<Act> {
     match note {
         .Found(all) => { s.tailnet = .Running; s.all = all.clone(); s.sift(); .None }
         .Asked => { s.asked = true; .None }
-        .Sharing(now) => { s.sharing = now.clone(); .None }
+        // Only a Mac has its buttons in the strip.
+        .Sharing(now) => { s.sharing = if s.lights && !s.macs { .None } else { now.clone() }; .None }
         .NoTailnet(why) => { s.tailnet = why; s.asked = false; s.all.clear(); s.sift(); .None }
         .Wants(msg) => step(mut s, msg)
         .Newest { version, asked } => {

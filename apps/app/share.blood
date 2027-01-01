@@ -1,0 +1,118 @@
+/// The switch for a Mac's own screen: what it says, and what the person has to allow for it. `mac/host` finds out how it is, and here it becomes words.
+namespace bloodmoon.app
+
+/// Whether this release can share a Mac. While it can't, the Mac has no switch, nobody reads about one, and the bundle describes no host.
+pub const MACS_SHARE: bool = false
+
+/// What macOS asks the person for before a Mac can be shared.
+@derive(Copy, Eq, Show)
+pub enum Permission { Background, Screen, Keys }
+
+@derive(Copy, Eq, Show)
+pub struct MacOs { pub major: u32 = 15, pub minor: u32 = 0 }
+/// A permission that is missing, and the version of macOS, because the page for it has had three names.
+@derive(Copy, Eq, Show)
+pub struct Need { pub what: Permission, pub macos: MacOs }
+
+/// Why it is needed, in one line.
+pub fn Need.why(n: Need) -> str {
+    match n.what {
+        .Background => "To share while this window is closed"
+        .Screen => "To show this screen on your other devices"
+        .Keys => "To type and click from your other devices"
+    }
+}
+
+/// Where it is given, and what to choose there. A program can't tell "missing" from "for some apps only", so this covers both.
+pub fn Need.way(n: Need) -> str {
+    let name = bloodmoon.product.NAME
+    let page = match n.what {
+        .Background => "Login Items"
+        .Screen => "Screen & System Audio Recording"
+        .Keys => if n.macos.major < 27 { "Accessibility" } else if n.macos.major == 27 && n.macos.minor < 3 { "Device Control and Data Access" } else {
+            return "Under \"System & App Protection Override\" add $name, and choose \"Bypass System Protections\", not \"Choose Apps\"."
+        }
+    }
+    "Turn on $name under \"$page\"."
+}
+
+/// The text in lines of at most `most` letters, because `ui` leaves out the last line of a text that it breaks itself.
+pub fn in_lines(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for word in text.split(" ") {
+        let last = out.len() - 1
+        if out[last] == "" { out[last] = word.clone() }
+        else if out[last].len() + 1 + word.len() <= most { out[last] = "${out[last]} $word" }
+        else { out.push(word.clone()) }
+    }
+    out
+}
+
+/// What a Mac's host says about itself.
+@derive(Eq, Show)
+pub enum Said {
+    Starting,
+    NoTailscale,
+    Ready,
+    /// The device's name, or nothing when Tailscale has none for it.
+    Connected(str),
+    NoEncoder,
+    /// The account of the other program, or nothing when nobody can say.
+    PortTaken(str),
+    /// Tailscale has another person's account now than when the switch was turned on.
+    OtherAccount,
+    Missing(Permission),
+}
+
+/// How it is with this Mac's host, as the window finds it.
+@derive(Eq, Show)
+pub struct MacHost {
+    /// The person wants it on.
+    pub wish: bool = false,
+    /// Its process lives, or nobody can tell that it doesn't.
+    pub alive: bool = false,
+    /// `.None` when it said nothing lately.
+    pub said: Option<Said> = .None,
+    /// It should be there, and had time enough to start.
+    pub late: bool = false,
+    /// The person turned it off under Login Items.
+    pub barred: bool = false,
+    /// A key that it pressed may still be down.
+    pub key_down: bool = false,
+    /// Turning it on failed, because Tailscale didn't say whose Mac this is.
+    pub no_owner: bool = false,
+    /// This program lies where it will stay.
+    pub in_place: bool = true,
+    pub macos: MacOs = MacOs {},
+}
+
+/// What the switch shows. It is off only when nobody wants it on and the host is gone.
+pub fn MacHost.sharing(h: MacHost) -> Sharing {
+    let out = Sharing { on: h.wish || h.alive, line: "" }
+    if !h.wish && h.alive { out.can = false; out.line = "Stopping" }
+    else if !h.wish {
+        if h.no_owner { out.warns = true; out.line = "Tailscale doesn't answer" }
+        else if !h.in_place { out.can = false; out.line = "First move it to Applications" }
+    }
+    else if !h.alive {
+        if h.barred { out.need = .Some(Need { what: .Background, macos: h.macos }) }
+        else if h.late { out.warns = true; out.line = "Doesn't start" }
+        else { out.line = "Starting" }
+    }
+    else if h.said is .Some(said) {
+        match said {
+            .Starting => out.line = "Starting"
+            .NoTailscale => out.line = "Waiting for Tailscale"
+            // A Mac that nobody sits at is usually locked, and then there is no picture.
+            .Ready => out.line = "Ready while unlocked"
+            .Connected(name) => out.line = if name == "" { "A device is connected" } else { "$name is connected" }
+            .NoEncoder => { out.warns = true; out.line = "No video encoder found" }
+            .PortTaken(who) => { out.warns = true; out.line = "${if who == "" { "Another program" } else { who.clone() }} uses port ${bloodmoon.product.PORT}" }
+            .OtherAccount => { out.warns = true; out.line = "New Tailscale user: turn off and on" }
+            .Missing(what) => out.need = .Some(Need { what, macos: h.macos })
+        }
+    }
+    else { out.warns = true; out.line = "Doesn't answer" }
+    if h.key_down { out.warns = true; out.line = "A key may be down. Press it once." }
+    out
+}

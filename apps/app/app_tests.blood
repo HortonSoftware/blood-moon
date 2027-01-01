@@ -445,8 +445,8 @@ test "a newer version gets a button, and only who asked hears the rest" {
 }
 
 test "the switch for this computer's own screen asks the host, and shows what the host says" {
-    let s = State {}
-    // Not here, as on the Mac.
+    let s = State { lights: false }
+    // Not where nobody can say how it is.
     assert step(mut s, .Share { on: true }) == .None
     let _ = hear(mut s, .Sharing(.Some(Sharing { on: false, line: "Sharing is off" })))
     assert step(mut s, .Share { on: false }) == .None
@@ -458,6 +458,83 @@ test "the switch for this computer's own screen asks the host, and shows what th
     assert step(mut s, .Share { on: true }) == .None
     let _ = hear(mut s, .Sharing(.None))
     assert s.sharing == .None
+}
+
+/// A Mac in a release that can share it, with a host that is there and says this.
+priv fn mac_says(said: Said) -> State {
+    let s = State { macs: true }
+    let _ = hear(mut s, .Sharing(.Some(MacHost { wish: true, alive: true, said: .Some(said.clone()) }.sharing())))
+    s
+}
+
+test "a release that can't share a Mac shows no switch there" {
+    let now = Sharing { on: false, line: "" }
+    let mac = State { macs: false }
+    let _ = hear(mut mac, .Sharing(.Some(now.clone())))
+    assert mac.sharing is .None && step(mut mac, .Share { on: true }) is .None && mac.bar(960.0).to == 0.0
+    let pc = State { macs: false, lights: false }
+    let _ = hear(mut pc, .Sharing(.Some(now)))
+    assert pc.sharing is .Some(_)
+}
+
+test "on a Mac the switch is beside the window's buttons, and a press on it doesn't move the window" {
+    let without = State { macs: true }.bar(960.0)
+    let s = mac_says(.Ready)
+    let b = s.bar(960.0)
+    // The Mac's own three end 80 points from the left, and nothing else in the strip moved.
+    assert b.from >= 80.0 && b.to - b.from > SWITCH_WIDE + 14.0 * 8.0 && b.to < 640.0 - b.far
+    assert without.from == 0.0 && without.to == 0.0 && Bar { from: 0.0, to: 0.0, ..b } == without
+    // It is drawn where `bar` says.
+    assert share_left(s) == b.from && share_wide(s) == b.to - b.from
+    // What there is to say fits beside it in the smallest window. A letter is 7.8 points wide.
+    let others = [MacHost { in_place: false }, MacHost { no_owner: true }, MacHost { key_down: true }, MacHost { wish: true, late: true }].map({ h => h.sharing().line })
+    for said in [Said.NoTailscale, .Ready, .NoEncoder, .PortTaken(""), .OtherAccount] { let h = MacHost { wish: true, alive: true, said: .Some(said.clone()) }.sharing(); others.push(h.line.clone()) }
+    for line in others { assert line != "" && b.to + APART + line.len().to_f32() * 7.8 <= 640.0 - b.far - APART }
+    // Without those three it begins at the edge, in full screen and on Windows.
+    let full = mac_says(.Ready)
+    full.full = true
+    assert full.bar(960.0).from == EDGE
+    let pc = State { lights: false, sharing: .Some(Sharing { on: false, line: "" }) }
+    assert pc.bar(960.0).from == EDGE && pc.bar(960.0).to < b.to
+}
+
+test "the switch names the permission that is missing" {
+    for (what, page) in [(Permission.Background, "Login Items"), (Permission.Screen, "Screen & System Audio Recording"), (Permission.Keys, "Accessibility")] {
+        let s = mac_says(.Missing(what))
+        let .Some(now) = s.sharing else { assert false; return }
+        let .Some(need) = now.need else { assert false; return }
+        assert now.on && now.can && need.way().contains(page)
+        assert step(mut s, .Visit(.Allow(need.what))) == .Some(.Visit(.Allow(what)))
+    }
+    // The page for the keys has had three names, and the last one has a choice that isn't enough.
+    let keys = [(26u32, 4u32), (27, 0), (27, 2), (27, 3), (28, 0)].map({ v => Need { what: .Keys, macos: MacOs { major: v.0, minor: v.1 } }.way() })
+    assert keys[0].contains("Accessibility") && keys[1] == keys[2] && keys[1].contains("Device Control and Data Access")
+    assert keys[3] == keys[4] && keys[3].contains("System & App Protection Override") && keys[3].contains("choose \"Bypass System Protections\"")
+    let way = Need { what: .Keys, macos: MacOs { major: 27, minor: 3 } }.way()
+    assert std.text.join(in_lines(way, 46), " ") == way && in_lines(way, 46).all({ l => l.len() <= 46 })
+    // Turned off under Login Items, launchd starts nothing, and the switch asks for that.
+    let barred = MacHost { wish: true, barred: true }.sharing()
+    assert barred.need is .Some(n) && n.what == .Background
+    assert mac_says(.Ready).sharing is .Some(fine) && fine.need is .None
+}
+
+test "the switch says off only when the host is gone" {
+    for said in [Option<Said>.None, .Some(.Ready), .Some(.Connected("Laptop"))] {
+        for wish in [true, false] {
+            for alive in [true, false] {
+                let now = MacHost { wish, alive, said: said.clone() }.sharing()
+                assert now.on == (wish || alive)
+            }
+        }
+    }
+    let going = MacHost { alive: true, said: .Some(.Ready) }.sharing()
+    assert going.line == "Stopping" && !going.can
+    assert MacHost { wish: true }.sharing().line == "Starting" && MacHost { wish: true, late: true }.sharing().line == "Doesn't start"
+    let silent = MacHost { wish: true, alive: true }.sharing()
+    assert silent.line == "Doesn't answer" && silent.warns && silent.can
+    // A host that was ended by force is gone, and what it may have left is said all the same.
+    let forced = MacHost { key_down: true }.sharing()
+    assert !forced.on && forced.warns && forced.line.contains("key")
 }
 
 priv fn screen(number: u16, label: u16, left: i32, width: u32, height: u32) -> bloodmoon.wire.ScreenInfo {

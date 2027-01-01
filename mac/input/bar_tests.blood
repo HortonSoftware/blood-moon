@@ -9,3 +9,12 @@ test "the top of the window is a title bar everywhere but on its buttons and edg
     // In full screen there is none.
     assert !Bar {}.has(400.0, 400.0, 20.0)
 }
+
+test "a press on the switch at the left is the app's, and beside it the window moves" {
+    let b = Bar { high: 44.0, near: 8.0, far: 98.0, top: 8.0, foot: 32.0, from: 80.0, to: 248.0 }
+    assert !b.has(90.0, 870.0, 20.0) && !b.has(248.0, 712.0, 20.0)
+    // Right of it, above it and below it. Between the Mac's three buttons and it there is nothing.
+    assert b.has(260.0, 700.0, 20.0) && b.has(150.0, 810.0, 6.0) && b.has(150.0, 810.0, 38.0)
+    // Without a switch that place moves the window too.
+    assert Bar { from: 0.0, to: 0.0, ..b }.has(90.0, 870.0, 20.0)
+}

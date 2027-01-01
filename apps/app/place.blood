@@ -89,6 +89,9 @@ pub struct Bar {
     pub far: f32,
     pub top: f32,
     pub foot: f32,
+    /// How far the switch for this computer's own screen begins and ends from the left edge. Both are 0 without one.
+    pub from: f32 = 0.0,
+    pub to: f32 = 0.0,
 }
 
 /// How high a button in the strip is, how far it is from the edge, and how far from the next one.
@@ -104,6 +107,11 @@ priv fn full_word(s: State) -> str { if s.full { "Exit full screen" } else { "Fu
 
 /// How much of the strip's left the Mac's three buttons take, and how much stays free elsewhere.
 priv fn strip_left(s: State) -> f32 { if s.full || !s.lights { 14.0 } else { 86.0 } }
+
+/// The switch for this computer's own screen: where it begins, beside the Mac's three buttons, and how wide it is.
+priv fn share_left(s: State) -> f32 { if s.full || !s.lights { EDGE } else { 80.0 } }
+priv fn share_words(s: State) -> str { if s.lights { "Share this Mac" } else { "Share this PC" } }
+priv fn share_wide(s: State) -> f32 { SWITCH_WIDE + 8.0 + wide_of(share_words(s)) - 10.0 }
 
 /// How the other computer's screens are offered in the strip.
 @derive(Copy, Eq, Show)
@@ -152,7 +160,10 @@ priv fn screens_wide(s: State, wide: f32) -> f32 {
 pub fn State.bar(s: State, wide: f32) -> Bar {
     let one = wide_of("Settings")
     let update = if s.newest is .Some(_) { wide_of(update_word(s)) + APART } else { 0.0 }
-    if !s.has_screen() { return Bar { high: if s.full { 0.0 } else { BAR }, near: EDGE, far: EDGE + one + update, top: EDGE, foot: EDGE + KEY } }
+    if !s.has_screen() {
+        let (from, to) = if s.sharing is .Some(_) { (share_left(s), share_left(s) + share_wide(s)) } else { (0.0f32, 0.0f32) }
+        return Bar { high: if s.full { 0.0 } else { BAR }, near: EDGE, far: EDGE + one + update, top: EDGE, foot: EDGE + KEY, from, to }
+    }
     let all = keys_wide(s) + screens_wide(s, wide)
     Bar { high: if s.full { 0.0 } else { STRIP }, near: EDGE, far: EDGE + all, top: 4.0, foot: 4.0 + KEY }
 }
