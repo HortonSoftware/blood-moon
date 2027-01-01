@@ -101,7 +101,7 @@ test "frames are shown, a key arrives, and the record adds up" {
         assert r.seconds[0] >= 59 && r.seconds[0] <= 61
         // Both ends share one clock here, so the comparison must come out right within its own bound.
         assert r.way.spread().worst <= 6000 + r.doubt.spread().worst
-        assert r.text().contains("decode errors 0")
+        std.test.assert_contains("report", r.text(), "decode errors 0")
     }
 }
 

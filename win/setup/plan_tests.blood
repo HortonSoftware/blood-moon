@@ -20,7 +20,7 @@ test "the port is opened for Tailscale only, for this program only, and only aft
     for part in [
         "program=C:\\Program Files\\Blood Moon\\bloodmoon-host.exe", "protocol=UDP", "localport=24870", "localip=100.64.0.0/10",
         "remoteip=100.64.0.0/10", "dir=in",
-    ] { assert line.contains(part) }
+    ] { std.test.assert_contains("rule", line, part) }
     assert at(steps, "in the place of C:\\Program Files\\Blood Moon\\bloodmoon-host.exe")? < rule && at(steps, "delete rule")? < rule
     // Nothing starts before it is all there, and the end is that it answers and that this is written down.
     assert at(steps, "start the service")? > rule && at(steps, "note in")? < at(steps, "start the service")?
@@ -75,7 +75,7 @@ test "when the new one doesn't answer, the one from before goes on" {
     // Later versions are a service themselves.
     let steps = go_back_steps(places(), Before { files: true, service: true, person: true, address: true, window: true })
     assert at(steps, "bloodmoon-host.exe.old, if it is there")? < at(steps, "make the service")? && at(steps, "make the service")? < at(steps, "start the service")?
-    assert describe(steps[at(steps, "/run")?]).contains("Blood Moon icon")
+    std.test.assert_contains("/run", describe(steps[at(steps, "/run")?]), "Blood Moon icon")
     for s in steps { assert !describe(s).contains("kept\\") && s != .RemoveService }
     // A version without a window gets its line in the Start menu back, and no window stays.
     let steps = go_back_steps(places(), Before { files: true, service: true, person: true, address: true })
@@ -119,9 +119,9 @@ test "only a host that hears and has made a picture counts as working" {
         f.doing = doing
         assert works(f, true) == with && works(f, false) == without
     }
-    assert why_not(.Some(f.clone())).contains("listen")
+    std.test.assert_contains("why not", why_not(.Some(f.clone())), "listen")
     f.doing = .NoTailscale
-    assert why_not(.Some(f.clone())).contains("Tailscale")
+    std.test.assert_contains("why not", why_not(.Some(f.clone())), "Tailscale")
     f.doing = .Ready
     f.screen = false
     assert !works(f, true) && why_not(.Some(f.clone())).contains("screen")
@@ -130,7 +130,7 @@ test "only a host that hears and has made a picture counts as working" {
     assert works(f, true)
     f.picture = false
     assert !works(f, false) && why_not(.Some(f.clone())).contains("no picture")
-    assert why_not(.None).contains("answer")
+    std.test.assert_contains("why not", why_not(.None), "answer")
 }
 
 test "a note comes back as the same, and half of one is none" {
@@ -285,8 +285,8 @@ test "the list of installed apps gets a way to remove it" {
     let steps = finish_steps(places())
     let line = describe(steps[at(steps, "UninstallString")?])
     assert line.contains("\"C:\\Program Files\\Blood Moon\\bloodmoon-setup.exe\" remove")
-    assert describe(steps[at(steps, "EstimatedSize")?]).contains("REG_DWORD /d 2048")
-    assert describe(steps[at(steps, "Publisher")?]).contains("Horton Software")
+    std.test.assert_contains("EstimatedSize", describe(steps[at(steps, "EstimatedSize")?]), "REG_DWORD /d 2048")
+    std.test.assert_contains("Publisher", describe(steps[at(steps, "Publisher")?]), "Horton Software")
 }
 
 test "setup says that other devices get full control before it does anything, and every end has words" {
@@ -303,8 +303,8 @@ test "setup says that other devices get full control before it does anything, an
     let s = ask_install(false, true)
     assert s.text.contains("can't share") && s.buttons == ["Install for viewing", "Cancel"] && !installed(true, false, true, true, false).text.contains("this computer")
     assert removed(true).text != removed(false).text
-    assert no_encoder(bloodmoon.win.capture.Fault { step: .Library, code: 1 }, false).text.contains("NVIDIA graphics card")
-    assert no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }, false).text.contains("Update the driver")
+    std.test.assert_contains("no encoder", no_encoder(bloodmoon.win.capture.Fault { step: .Library, code: 1 }, false).text, "NVIDIA graphics card")
+    std.test.assert_contains("no encoder", no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }, false).text, "Update the driver")
     let old = no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }, true)
     assert old.text.contains("update the driver") && old.buttons == ["Install for viewing", "Close"]
     assert no_encoder(bloodmoon.win.capture.Fault { step: .Library, code: 1 }, true).buttons == ["Close"]

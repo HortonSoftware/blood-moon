@@ -24,10 +24,9 @@ test "known colours come out right" {
     for c in cases {
         let lines = mixes(c.0)
         for k in 0u64..3 {
-            let got = lines[k].apply(c.1[0], c.1[1], c.1[2])
-            assert std.f64.abs(got - c.2[k]) < 2.0
+            std.test.assert_close("colour", lines[k].apply(c.1[0], c.1[1], c.1[2]), c.2[k], 2.0)
         }
     }
     let full = mixes(bloodmoon.picture.Color { matrix: .Bt709, range: .Full, transfer: .Srgb })
-    assert std.f64.abs(full[0].apply(200.0, 128.0, 128.0) - 200.0) < 0.01
+    std.test.assert_close("full range", full[0].apply(200.0, 128.0, 128.0), 200.0, 0.01)
 }
