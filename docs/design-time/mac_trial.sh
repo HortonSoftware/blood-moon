@@ -199,11 +199,26 @@ selftest() {
   launchctl remove "$label"
 
   # Started by hand from here, with nobody who would end it: the helper's own limit.
-  begin_by_hand() { dir="$root/$1"; mkdir -p "$dir/sim"; : > "$dir/facts.txt"; echo $(($(date +%s) + $2)) > "$dir/deadline"; touch "$dir/sim/screen" "$dir/sim/post"; echo "restarted=$(date +%s)" > "$dir/facts.txt"; for s in kill dark away revoke; do echo "step_$s=begun" >> "$dir/facts.txt"; done; "$exe" host "$dir" none/none dry & }
+  begin_by_hand() { dir="$root/$1"; mkdir -p "$dir/sim"; : > "$dir/facts.txt"; echo $(($(date +%s) + $2)) > "$dir/deadline"; for s in ${4:-screen post}; do touch "$dir/sim/$s"; done; echo "restarted=$(date +%s)" > "$dir/facts.txt"; for s in ${3:-kill dark away revoke}; do echo "step_$s=begun" >> "$dir/facts.txt"; done; "$exe" host "$dir" none/none dry & }
   begin_by_hand hung 12
   wait_for 10 finished; sleep 0.5
   want "a host that hangs holds Shift" "$(ls "$dir/sim" | grep -c '^key-56$')" 1
   want "the helper ends it after its time, and lets go" "$(none 40) $(ls "$dir/sim" | grep -c '^key-')" "0 0"
+
+  # A system whose state never shows our keys.
+  begin_by_hand blind 30 "kill dark revoke" "screen post blind"
+  wait_for 20 step_away; sleep 1; touch "$dir/sim/locked"; wait_for 15 away_let_go; sleep 1; n=$(grep -c '^62 up$' "$dir/sim/posted"); rm "$dir/sim/locked"
+  wait_for 20 finished
+  want "what was let go of under the lock is let go of once more after it" "$(($(grep -c '^62 up$' "$dir/sim/posted") - n))" 1
+  printf 'revoked=yes\nrevoke_state=session up\ngiven_back=yes\ngiven_state=session up\n' >> "$dir/facts.txt"
+  want "a state that doesn't show our keys answers nothing about them" "$("$exe" report "$dir" | grep -c "ANSWER: NOT ANSWERED, the session's state doesn't show our keys")" 3
+  want "and nothing of it runs any more" "$(none 60)" 0
+
+  # Held back by a missing permission until its helper is gone.
+  begin_by_hand alone 60 "kill dark revoke" post; sleep 1
+  pkill -KILL -f "^$exe helper $dir "; touch "$dir/sim/screen"; wait_for 20 step_away; sleep 1
+  want "without the helper nothing is pressed" "$(cat "$dir/sim/posted" 2>/dev/null | grep -c down)" 0
+  touch "$dir/stop"; want "and it ends" "$(none 20)" 0
 
   dir="$root/never"; mkdir -p "$dir/sim"
   "$exe" host "$dir" none/none dry; want "without a start by the owner the host does nothing" "$? $(ls "$dir" | tr '\n' ' ')" "0 sim "

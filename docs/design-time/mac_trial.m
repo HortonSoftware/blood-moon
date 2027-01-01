@@ -119,7 +119,7 @@ static int asked_anew(void) { int n = run(myself(@"ask")); return n >= 64 && n <
 static bool key_down(CGEventSourceStateID where, int key) {
     return dry ? there([NSString stringWithFormat:@"sim/key-%d", key]) : CGEventSourceKeyState(where, (CGKeyCode)key);
 }
-static bool is_down(int key) { return key_down(kCGEventSourceStateCombinedSessionState, key); }
+static bool is_down(int key) { return !(dry && there(@"sim/blind")) && key_down(kCGEventSourceStateCombinedSessionState, key); }
 /// The only place that presses. Left Shift, right Control, x and nothing else.
 static CGEventRef key_event(int key, bool down) {
     if (key != SHIFT && key != CONTROL && key != LETTER_X) return NULL;
@@ -143,7 +143,7 @@ static void post(int key, bool down) {
 static NSString *where_down(int key) {
     uint64_t mask = key == SHIFT ? kCGEventFlagMaskShift : kCGEventFlagMaskControl;
     uint64_t s = dry ? 0 : CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState), h = dry ? 0 : CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
-    return [NSString stringWithFormat:@"session %@ (flag %@), keyboard %@ (flag %@)", key_down(kCGEventSourceStateCombinedSessionState, key) ? @"down" : @"up", s & mask ? @"on" : @"off",
+    return [NSString stringWithFormat:@"session %@ (flag %@), keyboard %@ (flag %@)", is_down(key) ? @"down" : @"up", s & mask ? @"on" : @"off",
             key_down(kCGEventSourceStateHIDSystemState, key) ? @"down" : @"up", h & mask ? @"on" : @"off"];
 }
 
@@ -178,6 +178,14 @@ static double untouched(void) {
     if (dry) return 1000;
     double k = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventKeyDown), f = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventFlagsChanged);
     return fmin(k, f);
+}
+/// For the display: the mouse wakes it as well.
+static double nobody_here(void) {
+    double least = untouched();
+    if (dry) return least;
+    for (NSNumber *t in @[@(kCGEventMouseMoved), @(kCGEventLeftMouseDown), @(kCGEventLeftMouseDragged), @(kCGEventRightMouseDown), @(kCGEventOtherMouseDown), @(kCGEventScrollWheel)])
+        least = fmin(least, CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, t.unsignedIntValue));
+    return least;
 }
 
 /// Reads a picture's brightness: whether it is all one tone, and a sum to compare it with the next. Nothing of it is kept.
@@ -287,12 +295,13 @@ static NSString *read_item(bool modern) {
 static pthread_mutex_t hand = PTHREAD_MUTEX_INITIALIZER;
 static bool held[128], ending;
 static int to_helper = -1, to_mate = -1;
-static void tell(NSString *what) { if (to_helper >= 0) write(to_helper, what.UTF8String, what.length); }
+/// False when the helper isn't there any more.
+static bool tell(NSString *what) { return to_helper >= 0 && write(to_helper, what.UTF8String, what.length) == (ssize_t)what.length; }
 
 static bool press(int key) {
     pthread_mutex_lock(&hand);
-    bool ok = !ending && to_helper >= 0;  // nobody presses without somebody who lets go
-    if (ok) { tell([NSString stringWithFormat:@"d%03d", key]); held[key] = true; post(key, true); }
+    bool ok = !ending && tell([NSString stringWithFormat:@"d%03d", key]);  // nobody presses without somebody who lets go
+    if (ok) { held[key] = true; post(key, true); }
     pthread_mutex_unlock(&hand);
     return ok;
 }
@@ -305,6 +314,12 @@ static bool let_go(int key) {
     if (up) { held[key] = false; tell([NSString stringWithFormat:@"u%03d", key]); }
     pthread_mutex_unlock(&hand);
     return up;
+}
+/// It is let go of once more later, whatever the state says now.
+static void still_owed(int key) {
+    pthread_mutex_lock(&hand);
+    held[key] = true; tell([NSString stringWithFormat:@"d%03d", key]);
+    pthread_mutex_unlock(&hand);
 }
 static bool let_go_of_all(double seconds) {
     double end = ms() + seconds * 1000;
@@ -445,7 +460,7 @@ static void darkness(Eye *eye, NSString *name) {
     t = ms();
     bool woke = until(8, ^bool { return !dark(); });
     fact([name stringByAppendingString:@"_woke"], !slept || !still ? @"not tried: it wasn't dark" : woke ? [NSString stringWithFormat:@"yes, after %.0f ms", ms() - t] : [NSString stringWithFormat:@"no, the call gave %d", e]);
-    fact([name stringByAppendingString:@"_untouched"], yes(untouched() > 5));
+    fact([name stringByAppendingString:@"_untouched"], yes(nobody_here() > 5));
     rest(3);
     fact([name stringByAppendingString:@"_after"], [eye count]);
 }
@@ -489,7 +504,7 @@ static void step_away(void) {
     note(@"names of the signs now: %@", [names componentsJoinedByString:@" "]);
     if (hold) fact(@"away_held", where_down(CONTROL));
     fact(@"away_pictures", [eye count]);
-    if (hold) { bool up = let_go(CONTROL); fact(@"away_let_go", up ? @"up" : @"still down"); }
+    if (hold) { bool up = let_go(CONTROL); fact(@"away_let_go", up ? @"up" : @"still down"); still_owed(CONTROL); }
     [eye close];
     e = [eye open];
     fact(@"away_open_again", @(e).stringValue);
@@ -516,7 +531,7 @@ static void step_away(void) {
     bool back = until(180, ^bool { return seen_now(); });
     fact(@"back", yes(back));
     fact(@"back_signs", signs_text(signs(NULL)));
-    if (hold) { fact(@"back_held", where_down(CONTROL)); if (held[CONTROL]) fact(@"back_let_go", let_go_of_all(3) ? @"up" : @"still down"); }
+    if (hold) { fact(@"back_held", where_down(CONTROL)); fact(@"back_let_go", let_go_of_all(3) ? @"up" : @"still down"); }
     [eye count]; rest(2);
     fact(@"back_pictures", [eye count]);
     [eye close];
@@ -538,7 +553,7 @@ static void step_revoke(void) {
     fact(@"revoke_state", where_down(SHIFT));
     fact(@"revoke_finger", yes(finger));
     fact(@"revoke_let_go_without", let_go(SHIFT) ? @"up" : @"still down");
-    held[SHIFT] = true; tell(@"d056");  // it stays owed, whatever the state says
+    still_owed(SHIFT);
     say(@"Good. Now TURN IT ON again.");
     next = 0;
     bool on = until(120, ^bool { touched(); if (ms() < next) return false; next = ms() + 1000; int n = asked_anew(); return n >= 0 && (n & 2); });
@@ -662,7 +677,8 @@ static NSString *report(NSDictionary<NSString *, NSString *> *f) {
     int (^pictures)(NSString *) = ^int(NSString *k) { NSRange r = [f[k] rangeOfString:@": "]; return r.location == NSNotFound ? 0 : [f[k] substringFromIndex:NSMaxRange(r)].intValue; };
     int (^blanks)(NSString *) = ^int(NSString *k) { NSRange r = [f[k] rangeOfString:@", "]; return r.location == NSNotFound ? 0 : [f[k] substringFromIndex:NSMaxRange(r)].intValue; };
     void (^line)(NSString *, NSString *) = ^(NSString *what, NSString *k) { [o appendFormat:@"    %@: %@\n", what, g(k)]; };
-    NSString *never = @"NOT ANSWERED, the step wasn't reached";
+    NSString *never = @"NOT ANSWERED, the step wasn't reached", *blind = @"NOT ANSWERED, the session's state doesn't show our keys";
+    bool shift_shown = is(@"state_seen", @"yes"), control_shown = [f[@"state_control"] hasPrefix:@"pressed: session down"];  // else "up" says nothing
     [o appendFormat:@"macOS %@. Came to its end: %@\n\n", g(@"macos"), g(@"finished")];
 
     int seen = pictures(@"away_pictures") + pictures(@"away_pictures_again");
@@ -673,7 +689,7 @@ static NSString *report(NSDictionary<NSString *, NSString *> *f) {
     NSString *dots = f[@"own_dots"];
     [o appendFormat:@"0.2 Do keys arrive on the lock screen?\n  ANSWER: %@\n", !away ? never : f[@"away_x"].intValue == 0 ? @"NOT ANSWERED, no x was typed" : [dots isEqual:@"y"] ? @"YES, the owner saw dots" : [dots isEqual:@"n"] ? @"NO, the owner saw no dots" : @"NOT ANSWERED, the owner didn't see"];
     line(@"x typed", @"away_x"); line(@"of them down in the session's state", @"away_x_in_state");
-    [o appendFormat:@"0.2 A key that is held while it locks\n  ANSWER: %@\n", !f[@"away_held"] ? never : [f[@"away_held"] hasPrefix:@"session up"] ? @"the lock itself lets go of it" : is(@"away_let_go", @"up") ? @"stays down, and a release under the lock works" : is(@"back_let_go", @"up") ? @"stays down, and only a release after unlocking works" : @"stays down, and no release was seen to work"];
+    [o appendFormat:@"0.2 A key that is held while it locks\n  ANSWER: %@\n", !f[@"away_held"] ? never : !control_shown ? blind : [f[@"away_held"] hasPrefix:@"session up"] ? @"the lock itself lets go of it" : is(@"away_let_go", @"up") ? @"stays down, and a release under the lock works" : is(@"back_let_go", @"up") ? @"stays down, and only a release after unlocking works" : @"stays down, and no release was seen to work"];
     line(@"under the lock", @"away_held"); line(@"after the release there", @"away_let_go"); line(@"after unlocking", @"back_held");
     [o appendFormat:@"0.2 The signs of section 9\n  ANSWER: %@\n", !away ? never : [f[@"away_signs"] containsString:@"lock key yes, told of a lock yes"] ? @"both signs of a lock came" : [f[@"away_signs"] containsString:@"console no"] ? @"the session isn't on the console" : @"ONLY SOME, see below"];
     line(@"first", @"away_signs_first"); line(@"3 seconds later", @"away_signs"); line(@"back", @"back_signs");
@@ -684,7 +700,7 @@ static NSString *report(NSDictionary<NSString *, NSString *> *f) {
     line(@"launchd started the host again after code 75, after", @"restart_took"); line(@"macOS ended the host by itself", @"told_to_end");
     line(@"entries under Screen Recording, says the owner", @"own_screen_entries"); line(@"entries for pressing keys, says the owner", @"own_keys_entries"); line(@"had to be added with +", @"own_plus");
     [o appendFormat:@"0.3 Does the helper have them too?\n  ANSWER: %@\n", !f[@"restart_screen"] ? never : [NSString stringWithFormat:@"screen %@, keys %@", g(@"helper_screen"), g(@"helper_keys")]];
-    NSString *(^outlived)(NSString *) = ^NSString *(NSString *n) { return [f[[@"helper_outlived_" stringByAppendingString:n]] isEqual:@"yes"] ? [NSString stringWithFormat:@"yes, and the key was then %@", g([@"helper_let_go_" stringByAppendingString:n])] : @"NO"; };
+    NSString *(^outlived)(NSString *) = ^NSString *(NSString *n) { return [f[[@"helper_outlived_" stringByAppendingString:n]] isEqual:@"yes"] ? [NSString stringWithFormat:@"yes, and the key was then %@", !shift_shown ? @"let go of, but the state doesn't show our keys" : g([@"helper_let_go_" stringByAppendingString:n])] : @"NO"; };
     [o appendFormat:@"0.3 Does the helper outlive a host that launchd kills?\n  ANSWER: after a kill: %@. After unregistering a host that hangs: %@\n", f[@"step_kill"] ? (f[@"kill_failed"] ? @"NOT ANSWERED, launchd didn't kill" : outlived(@"1")) : never, f[@"step_freeze"] ? outlived(@"2") : never];
     [o appendFormat:@"    without a process group of its own: after a kill %@, after unregistering %@\n", !f[@"step_kill"] || f[@"kill_failed"] ? @"(not reached)" : f[@"mate_outlived_1"] ?: @"no", !f[@"step_freeze"] ? @"(not reached)" : f[@"mate_outlived_2"] ?: @"no"];
     line(@"unregistering", @"unregister");
@@ -694,16 +710,16 @@ static NSString *report(NSDictionary<NSString *, NSString *> *f) {
     [o appendFormat:@"\n0.5 Does the session's state see our keys at all?\n  ANSWER: %@\n", f[@"state_seen"] ?: never];
     line(@"left Shift", @"state_shift"); line(@"right Control", @"state_control");
     bool r = is(@"revoked", @"yes");
-    [o appendFormat:@"0.5 The permission is taken away while Shift is down: what stays down?\n  ANSWER: %@\n", !r ? never : [f[@"revoke_state"] hasPrefix:@"session up"] ? (is(@"revoke_finger", @"yes") ? @"NOT ANSWERED, a finger pressed Shift" : @"nothing, macOS lets go of it") : is(@"revoke_let_go_without", @"up") ? @"it stays down, but a release without the permission works" : @"SHIFT STAYS DOWN, and without the permission it can't be let go of"];
+    [o appendFormat:@"0.5 The permission is taken away while Shift is down: what stays down?\n  ANSWER: %@\n", !r ? never : !shift_shown ? blind : [f[@"revoke_state"] hasPrefix:@"session up"] ? (is(@"revoke_finger", @"yes") ? @"NOT ANSWERED, a finger pressed Shift" : @"nothing, macOS lets go of it") : is(@"revoke_let_go_without", @"up") ? @"it stays down, but a release without the permission works" : @"SHIFT STAYS DOWN, and without the permission it can't be let go of"];
     line(@"then", @"revoke_state"); line(@"after a release without the permission", @"revoke_let_go_without");
     [o appendFormat:@"0.5 What does CGPreflightPostEventAccess say in the running process?\n  ANSWER: %@\n", !r ? never : is(@"revoke_running_process", @"yes") ? @"it notices that the permission is gone" : @"IT STILL SAYS YES, only a new process notices"];
     line(@"and notices that it is back", @"given_running_process");
-    [o appendFormat:@"0.5 Does a release help when it is given back?\n  ANSWER: %@\n", !is(@"given_back", @"yes") ? never : is(@"given_finger", @"yes") ? @"NOT ANSWERED, a finger pressed Shift" : [f[@"given_state"] hasPrefix:@"session up"] ? @"not needed, it was up already" : is(@"given_let_go", @"up") ? @"yes" : @"NO"];
+    [o appendFormat:@"0.5 Does a release help when it is given back?\n  ANSWER: %@\n", !is(@"given_back", @"yes") ? never : !shift_shown ? blind : is(@"given_finger", @"yes") ? @"NOT ANSWERED, a finger pressed Shift" : [f[@"given_state"] hasPrefix:@"session up"] ? @"not needed, it was up already" : is(@"given_let_go", @"up") ? @"yes" : @"NO"];
     line(@"before that release", @"given_state"); line(@"after it", @"given_let_go");
 
     for (NSArray *c in @[@[@"dark", @"unlocked, no password wanted yet"], @[@"away_dark", @"locked, a password is wanted"]]) {
         NSString *n = c[0], *(^k)(NSString *) = ^NSString *(NSString *e) { return [n stringByAppendingString:e]; };
-        [o appendFormat:@"\n0.6 The display sleeps, %@\n  ANSWER: the call turns it on: %@%@\n", c[1], f[k(@"_woke")] ?: never, is(k(@"_untouched"), @"no") ? @" (but somebody touched the keyboard)" : @""];
+        [o appendFormat:@"\n0.6 The display sleeps, %@\n  ANSWER: the call turns it on: %@%@\n", c[1], f[k(@"_woke")] ?: never, is(k(@"_untouched"), @"no") ? @" (but somebody touched the keyboard or the mouse)" : @""];
         line(@"went to sleep", k(@"_slept")); line(@"capture while dark", k(@"_while")); line(@"capture afterwards", k(@"_after"));
     }
     line(@"the dark locked the Mac by itself", @"dark_locked");

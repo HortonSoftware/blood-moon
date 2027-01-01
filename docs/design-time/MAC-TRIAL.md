@@ -20,7 +20,7 @@ alone, and types the letter x up to three times on the lock screen. Nothing goes
    If macOS asks whether **codesign** may use a key in your Keychain: give your password, press **Allow**. Then press Return.
 2. **A note that Bloodmoon Trial can run in the background.** Nothing to do. If the Terminal asks for it, switch it on under General, Login Items.
 3. **A question about recording the screen, and the settings open.** Switch **Bloodmoon Trial** on. If macOS offers "Quit & Reopen", take it. Look how many lines have this name: you are asked at the end.
-4. **The settings for pressing keys open.** Switch **Bloodmoon Trial** on there too, and look at the number of lines. The page is called Accessibility, or Device Control and Data Access. If it isn't in the list: press +, and take the app that the Finder shows.
+4. **The settings for pressing keys open.** Switch **Bloodmoon Trial** on there too, and look at the number of lines. The page is called Accessibility, or Device Control and Data Access. On macOS 27.3 and later it is System & App Protection Override: choose "Bypass System Protections", not "Choose Apps". If it isn't in the list: press +, and take the app that the Finder shows.
    From then on macOS may show a sign that the screen is being recorded.
 5. **Hands off for about half a minute.** If macOS asks whether Bloodmoon Trial may go on recording, allow it. The screen goes dark once and comes back by itself. If it stays dark for more than 20 seconds, press the left Shift key.
 6. The Terminal says **NOW LOCK THE MAC**. Press **Control+Command+Q**, and take your hands off.
@@ -33,7 +33,7 @@ alone, and types the letter x up to three times on the lock screen. Nothing goes
 10. `docs/design-time/mac_trial.sh remove` takes everything away again: the program, its permissions, its files. Only the log stays.
 
 **To end it early:** Control+C in the Terminal, or `docs/design-time/mac_trial.sh stop`. Closing the Terminal is no harm either: it ends after its 10 minutes, and `remove` cleans up.
-**If Shift or Control seems to be stuck:** press and let go of it once. That can happen only when the permission to press keys stays switched off after step 7.
+**If Shift or Control seems to be stuck:** press and let go of it once. That is most likely when the permission to press keys stays switched off after step 7.
 
 ## What this Mac alone can't answer
 
