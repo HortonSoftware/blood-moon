@@ -66,11 +66,18 @@ The last line needs somebody signed in, because over ssh Windows has no desktop.
 | Windows' firewall | Asked nothing when the window looked for computers |
 | The drawings | All 177 beside the Mac's: only the edges of letters differ. The Mac's own 156 didn't change by a byte |
 
+## The joined program, January 1, 2027
+
+List and picture in one window, in the same test machine, at 100 %:
+
+- Setup of 0.2.0 and of 0.3.0, each then updated to 0.4.0. Over 0.3.0 by real clicks: "Update", Windows' question, "Open Blood Moon", and the window stands in front.
+- Opened from the Start menu by typing its name; again with another program in front: the same window comes to the front, and no second one starts. Closed: sharing goes on. A click on the clock icon opens it.
+- Sharing off closes the port and ends the worker; on brings both back. Remove from list, and "Bring back" under Add a computer.
+- Removed while the window was open: no files, service, tasks, firewall rule, registry entries or processes are left. Up to one copy of the setup for each removal stays in `C:\Windows\Temp`, registered with Windows for
+  deletion at the next restart.
+- The clock icon's menu: open, who is connected, share, check for updates, quit.
+
 ## Not tried
 
-What follows was written before that, about the trial program.
-
-
-A visible window, real clicks and keys, coming to the front, full screen, two real screens, a real stream in the child window, and an update while the window is open. `win/app` was
-built on Windows but never started: its list knocks at every computer of the person, and one of them is off limits. Start it only in the test machine, with the stand-in
-for Tailscale.
+- The button of a found update, clicked by a person; the browser opening from it.
+- Real Tailscale with a second Windows computer; here a stand-in answers.

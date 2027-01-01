@@ -44,27 +44,59 @@ In the test machine: `viewtrial host 100.64.0.2 FOLDER 7000`, `viewtrial show FO
 | Ctrl+Alt+Shift+F, and the strip at the top edge | test machine | The picture fills the screen; the strip comes over it and goes again |
 | Ctrl+Alt+Shift+S | test machine | Settings open, keys are let go there |
 
+### The joined program, January 1, 2027
+
+The whole app (`win/app`), installed by its setup in the test machine, against a made-up host. 1920 by 1080 at 100 %, stand-in decoder.
+
+| What | Result |
+|---|---|
+| A click on a computer in the list | The picture opens |
+| 90 keys, each down and up | All 180 arrive as the table says; Num Lock on and off, Caps Lock, Print Screen, Pause |
+| Ctrl+C, Ctrl+Shift+Esc, Alt+Tab, Alt+F4, Win+D, Win+R, Alt+Space | All go over; nothing happens here |
+| Mouse | Three buttons, exact. Dragged out of the window, the button stays held and is let go at the edge. Side buttons go over. The wheel, up, down and sideways, was tried with injected events only: Hyper-V's own wheel call didn't behave |
+| W and Shift held, then a click on another window | Everything is let go there; typing goes only to that window; coming back works. A click on our own strip sends none |
+| Minimising with a key held; maximising; pulling the corner | Let go, live again afterwards; clicks are right at each size |
+| Full screen by button and by key, the strip at the top edge | Right |
+| Somebody else at the host; the host killed and started again | Dimmed, and clear again; "Reconnecting", then live by itself |
+| Ctrl+Alt+Shift+Q with W held | The host lets go of everything, and the list is back |
+| A host with three screens, one turned | Three buttons, in the order in which the screens stand. Clicks land on the right screen and place; one beside the turned picture isn't sent |
+| Typing and clicking through a switch | Nothing stays held. A click made on the old picture goes to the old screen |
+| A narrow window | One "Screen" button with a list. Esc closes it, choosing works |
+| Switching in full screen; the shown screen pulled out; one screen left | Works; the main screen comes; no buttons |
+| A host of 0.3.0 (AI PC, real card, no visible window) | Says nothing of screens, and no button is offered |
+| Ctrl+Alt+Del with W held | Windows' page opens here, and the host lets go of everything. After Esc keys go over again |
+| Windows+L with W held; a lock from elsewhere | This computer is locked, L isn't sent, and the host lets go. After signing in the picture is there and keys go over |
+| The program killed with W and Shift held | The host lets go of everything about 2 s after the last key, and the Windows key opens Start here |
+| German layout: AltGr+Q, the dead key ^, Ctrl+C, the key that types Y | Each goes over once down and once up, by its place. AltGr is right Alt alone, without the Ctrl that Windows adds |
+| An update while the picture runs with W held | The window closes, the host lets go, and the new version shares again |
+| The real program, where Windows has no video decoder | "No picture" with "Try again" and "Back"; Esc leads to the list |
+
+**A fault found there and fixed:** leaving in full screen left the list filling the whole screen, without a title bar. Now the window goes back to its size, both by key and by "Disconnect". F11 at the list still fills the screen.
+
+**Measured on the AI PC,** RTX 2060 SUPER, 3840 by 2160, 60 a second, encoder and decoder on the same card, over loopback, drawn off screen:
+
+| | 4:4:4 | 4:2:0 | 4:4:4 with the screens' code, short |
+|---|---|---|---|
+| Length | 66 s | 66 s | 23 s, others working beside it |
+| New pictures a second | 60.03 | 60.03 | 60.09 |
+| Whole, drawn | 3988, 3982 | 3985, 3981 | 1389, 1380 |
+| Undecodable, given up | 0, 0 | 0, 0 | 0, 0 |
+| Shown there to drawn here, median / 95 % / 99 % | 10.60 / 11.54 / 12.93 ms | 11.07 / 11.96 / 12.47 ms | 11.53 / 15.41 / 22.62 ms |
+| Worst, at the start | 175 ms | 188 ms | 274 ms |
+
+One packet in each run was counted as lost: the host's repeated greeting, which comes once the session has begun and is dropped. No picture was missing because of it.
+
 ## What it rests on
 
 - **No tearing:** the swap chain is a flip model without `DXGI_PRESENT_ALLOW_TEARING`, so Windows shows whole pictures only.
-- **No stale picture:** after 3 seconds without a word from the host the picture is dimmed and says so. A minimised window should draw anew when it comes back; that wasn't tried.
+- **No stale picture:** after 3 seconds without a word from the host the picture is dimmed and says so. A minimised window draws anew when it comes back.
 - **Keys** come from a low-level hook on a thread of its own, which exists only while the picture is live and the window in front. It looks 20 times a second, and every message about a lost focus ends
   it too. It hands on every key of any other window untouched. When this program dies, Windows removes the hook, and the host lets go of all keys when the viewer falls silent.
 - **Ctrl+Alt+Del** is given to no program. **Windows+L** is ours to do: the Windows key was already taken from this computer, so `win/view` calls `LockWorkStation`.
 
-## Not tried yet
+## Not tried
 
-The AI PC was taken by other work from 3:18 PM on, before the list in the test machine was through. `win/viewtrial/vm-steps.txt` has the next steps; `vm-steps.ps1` runs them and hasn't run itself yet.
-
-- Minimising, making the window full size, and pulling its edge while a picture runs.
-- Windows+L, and a lock from elsewhere. Ctrl+Alt+Shift+Q. Only the key tables' tests say that these work.
-- This program killed while keys are down.
-- AltGr and dead keys with a layout that has them. Right Alt itself goes over.
-- The wheel, dragging out of the window, the side buttons.
-- The program itself (`win/app`) with both branches: a build of it with the stand-in decoder was made and never started. The window of `r7/list`, without this picture, showed the trial's host in its list.
-- A card that is lost while a picture runs, a second screen with another scale, real frames over a real network, and hours of use.
+- A real computer with two screens: Hyper-V gives its machine one. A screen that is really turned.
+- A card that is lost while a picture runs, a second screen here with another scale, real frames over a real network, and hours of use. Whether a picture tears was not measured.
 - **AMD and Intel cards: there is none here.** The decoder asks for the standard DXVA modes for HEVC and nothing of NVIDIA's. Where 4:4:4 isn't offered, the next try is 4:2:0, then H.264, for which
   there is no decoder, and then a message. That way was tested without a card only.
-- A computer without any HEVC decoder.
-- **Another screen of the other computer.** Written on a Mac and only checked by the compiler for Windows: not linked, not started. New there: `Board.on`, the screen of
-  the picture, changes together with `Board.picture` when Windows has taken the first new picture, and `Grip` reads both before each thing that the pointer does. `Grip`'s own tests run on the Mac. `host-do.txt` has `screens N` and `do.txt` has `screen N` and `screens` for it; the steps are at the end of `vm-steps.txt`.

@@ -105,5 +105,6 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
 - `apps/app`: what is offered for 1 to 16 screens in windows from 640 to 4000 points, the list, a slow switch and one that never comes, a break, and labels that are missing or double.
 - `apps/shots` draws 18 more states, with 1, 2, 3, 6 and 16 screens, in the three sizes, and in the smallest window too (640x480). It clicks on a screen's button, on the list and beside it.
   Three more: the left screen as Windows' number 3, and the two answers about a newer version, which have a short form at 640 points.
-- **Not tried:** anything on Windows (only checked by the compiler, see [winview.md](winview.md)); a person clicking; the app's real window changing its size while the list is open;
+- On Windows it was tried later with a visible window and a made-up host, see [winview.md](winview.md).
+- **Not tried:** a person clicking; the Mac app's real window changing its size while the list is open;
   how long a switch takes with a real encoder.
