@@ -69,6 +69,8 @@ priv struct Stage {
     drawn: bool = false,
     again_us: u64 = 0,
     told_closed: bool = false,
+    /// A picture was decoded since this began.
+    worked: bool = false,
     events: std.VecDeque<bloodmoon.seams.SinkEvent>,
 }
 
@@ -180,10 +182,17 @@ priv fn fault_of_open(mut s: Stage, stream: bloodmoon.wire.StreamConfig) -> Opti
         if s.works is .Some(w) { s.decoder = .Some(bloodmoon.win.decode.Decoder.new(w.card, stream)?) }
         .None
     } catch {
-        bloodmoon.win.decode.WinError { code, .. } => .Some(.System { code: code.to_i64() })
+        bloodmoon.win.decode.WinError { code, .. } => .Some(fault_of_card(code, s.worked))
         bloodmoon.win.decode.DecodeError.System(w) => .Some(.System { code: w.code.to_i64() })
         bloodmoon.win.decode.DecodeError.Broken(_) | bloodmoon.win.decode.DecodeError.NotAsAnnounced | bloodmoon.win.decode.DecodeError.NoDecoder => .Some(.NoDecoder)
     }
+}
+
+/// A card, or what Windows uses in place of one, that has nothing for video at all. Trying again is no use, so the person hears why.
+/// `E_NOINTERFACE` when it has no `ID3D11VideoDevice`, and `DXGI_ERROR_UNSUPPORTED` when it can't be opened for video.
+/// `worked`: there was a picture before, so the card is only away, as while its driver is renewed.
+priv fn fault_of_card(code: i32, worked: bool) -> bloodmoon.seams.SinkError {
+    if !worked && (code.to_u32() == 0x8000_4002 || code.to_u32() == 0x887A_0004) { .NoDecoder } else { .System { code: code.to_i64() } }
 }
 
 /// What became of handing a frame to the card.
@@ -224,6 +233,7 @@ priv fn show_frame(mut s: Stage, frame: bloodmoon.wire.Frame) -> Option<bloodmoo
         .Picture(fresh) => {
             if s.held is .Some(old) { d.give_back(old.handle) }
             s.held = .Some(fresh)
+            s.worked = true
             s.age.fresh = s.age.flows
             s.decoder = .Some(d)
         }

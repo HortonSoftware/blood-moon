@@ -19,6 +19,16 @@ test "a picture counts as the first one also while the window is minimised" {
     }
 }
 
+test "a card without anything for video is told apart from one that is lost" {
+    // E_NOINTERFACE and DXGI_ERROR_UNSUPPORTED, then DXGI_ERROR_DEVICE_REMOVED and DXGI_ERROR_DEVICE_RESET.
+    for code in [-2_147_467_262i32, -2_005_270_524] {
+        assert fault_of_card(code, false) == .NoDecoder
+        // While its driver is renewed, Windows has only such a one for a moment.
+        assert fault_of_card(code, true) == .System { code: code.to_i64() }
+    }
+    for code in [-2_005_270_523i32, -2_005_270_521] { assert fault_of_card(code, false) == .System { code: code.to_i64() } }
+}
+
 /// What `CreateSwapChainForHwnd` says in Windows' session 0, where programs run that were started over ssh: there is no screen to show anything on.
 /// 0x887A0022, `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`.
 priv const NO_SCREEN: Option<bloodmoon.seams.SinkError> = .Some(.System { code: -2_005_270_494 })
