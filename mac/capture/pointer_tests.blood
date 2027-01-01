@@ -1,0 +1,125 @@
+namespace bloodmoon.mac.capture
+
+@target(os: "macos")
+pub extern service MadePointer {
+    @objc("arrowCursor") fn arrow(c: Obj) -> Option<Obj>
+    fn to_image(canvas: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
+}
+
+/// A picture of 2 by 1 that no other `n` has.
+priv fn image(n: u64) -> Option<Drawn> { .Some(Drawn { width: 2, height: 1, hot_x: 1, hot_y: 0, data: [(n % 256).to_u8(), (n / 256).to_u8(), 7, 255, 0, 0, 0, 0] }) }
+priv fn screens() -> Vec<Shown> {
+    let b = Book.new()
+    b.look([inner(), beside()])
+    b.shown.clone()
+}
+
+@target(os: "macos")
+test "an image is at most 256 on a side, and its alpha is straight" {
+    assert Frame.of(17.0, 23.0, 4.0, 5.0, 2.0) == .Some(Frame { width: 34, height: 46, hot_x: 8, hot_y: 10 })
+    // Too large with two pixels to a point, and then the shape is kept.
+    assert Frame.of(200.0, 100.0, 100.0, 50.0, 2.0) == .Some(Frame { width: 256, height: 128, hot_x: 128, hot_y: 64 })
+    assert Frame.of(4000.0, 1.0, 4000.0, 1.0, 1.0) == .Some(Frame { width: 256, height: 1, hot_x: 255, hot_y: 0 })
+    assert Frame.of(0.0, 10.0, 0.0, 0.0, 2.0) is .None && Frame.of(0.0 / 0.0, 10.0, 0.0, 0.0, 2.0) is .None
+    let data: Vec<u8> = [64, 0, 128, 128, 9, 9, 9, 0, 1, 2, 3, 255, 200, 0, 0, 100]
+    straighten(mut data)
+    assert data == [128u8, 0, 255, 128, 0, 0, 0, 0, 1, 2, 3, 255, 255, 0, 0, 100]
+    provide { std.Unsafe, Apple, Kit, PointerKit, MadePointer } {
+        // 512 by 300, and every pixel half red: 128 of 255, multiplied.
+        let none = Obj { raw: 0 }
+        let space = PointerKit.space(Kit.srgb().read()) ?? none
+        let canvas = PointerKit.canvas(0, 512, 300, 8, 2048, space, CANVAS) ?? none
+        let at = std.ffi.MutPtr.from_raw<u32>((PointerKit.pixels(canvas) ?? std.ffi.Ptr.from_raw<u8>(0)).raw())
+        for i in 0..512 * 300u64 { at.write_at(i, 0x8080_0000) }
+        let red = MadePointer.to_image(canvas) ?? none
+        let f = Frame.of(512.0, 300.0, 256.0, 0.0, 1.0) ?? Frame { width: 1, height: 1, hot_x: 0, hot_y: 0 }
+        let .Some(d) = paint(red, f) else { assert false; return }
+        assert d.width == 256 && d.height == 150 && d.hot_x == 128 && d.data.len() == bloodmoon.wire.shape_len(256, 150)
+        for i in 0..256 * 150u64 { assert d.data[i * 4] == 0 && d.data[i * 4 + 1] == 0 && d.data[i * 4 + 2] >= 254 && d.data[i * 4 + 3] == 128 }
+        for o in [red, canvas, space] { Apple.release(o) }
+        let p = Pointers.new()
+        p.saw(.Some(move d))
+        let .Some(image) = p.shape() else { assert false; return }
+        assert (try image.part(0)) is .Ok(_)
+        // The arrow of our own program, which is no pointer on any screen. A program that isn't in a person's session has none.
+        let pool = Apple.pool_push()
+        defer Apple.pool_pop(pool)
+        let .Some(arrow) = MadePointer.arrow(PointerKit.cursor_class()) else { return }
+        let (.Some(s), .Some(l)) = (draw_cursor(arrow, 1.0), draw_cursor(arrow, 2.0)) else { assert false; return }
+        assert !shows_nothing(s) && l.width >= s.width * 2 - 1 && l.width <= s.width * 2 && l.hot_x >= s.hot_x
+    }
+}
+
+test "the same image keeps its number for 256 others, and is given once" {
+    let p = Pointers.new()
+    p.saw(image(0))
+    // Nobody took it yet, so no place names it.
+    assert (p.place(screens(), 1.0, 1.0) ?? bloodmoon.wire.PointerPlace { shape: 9, x: 0, y: 0 }).shape == 0
+    assert (p.shape() ?? panic_image()).shape == 1
+    assert p.place(screens(), 1.0, 1.0) == .Some(bloodmoon.wire.PointerPlace { shape: 1, x: 2, y: 2, on: screens()[0].number })
+    for n in 1..=256u64 {
+        p.saw(image(n))
+        assert (p.shape() ?? panic_image()).shape == (n + 1).to_u32()
+    }
+    p.saw(image(0))
+    assert p.shape() is .None && p.now == 1
+    // Used again, it is the newest. The one that was used longest ago goes first, and has a new number when it comes back.
+    p.saw(image(300))
+    assert (p.shape() ?? panic_image()).shape == 258
+    p.saw(image(0))
+    assert p.shape() is .None && p.now == 1
+    p.saw(image(1))
+    assert (p.shape() ?? panic_image()).shape == 259
+}
+priv fn panic_image() -> bloodmoon.wire.PointerImage { bloodmoon.wire.PointerImage { shape: 0, blend: .Alpha, width: 1, height: 1, hot_x: 0, hot_y: 0, data: [] } }
+
+test "a place is in pixels of the screen that the pointer is on, and said once" {
+    let p = Pointers.new()
+    let all = screens()
+    p.saw(image(0))
+    let _ = p.shape()
+    let (first, second) = (all[0].number, all[1].number)
+    assert p.place(all, 100.5, 200.25) == .Some(bloodmoon.wire.PointerPlace { shape: 1, x: 201, y: 400, on: first })
+    assert p.place(all, 100.5, 200.25) is .None
+    // The edge is the next screen's, and that one has one pixel to a point and lies higher.
+    assert p.place(all, 1512.0, 0.0) == .Some(bloodmoon.wire.PointerPlace { shape: 1, x: 0, y: 98, on: second })
+    assert p.place(all, 1511.9, 0.0) == .Some(bloodmoon.wire.PointerPlace { shape: 1, x: 3023, y: 0, on: first })
+    // On none of them: the nearest.
+    assert p.place(all, 100.0, -3.0) == .Some(bloodmoon.wire.PointerPlace { shape: 1, x: 200, y: -6, on: first })
+    assert p.place([], 1.0, 1.0) is .None
+    // A program hides it.
+    p.saw(.Some(Drawn { width: 1, height: 1, hot_x: 0, hot_y: 0, data: [0, 0, 0, 0] }))
+    assert p.place(all, 100.0, -3.0) == .Some(bloodmoon.wire.PointerPlace { shape: 0, x: 200, y: -6, on: first })
+    assert p.has_images()
+}
+
+test "without images the pointer goes into the picture, and one miss changes nothing" {
+    let p = Pointers.new()
+    assert p.has_images()
+    p.saw(.None)
+    assert !p.has_images()
+    for _ in 0..9 { p.saw(image(0)); assert !p.has_images() }
+    p.saw(.None)
+    for _ in 0..10 { p.saw(image(0)) }
+    assert p.has_images()
+    let _ = p.shape()
+    for _ in 0..4 { p.saw(.None) }
+    assert p.has_images()
+    p.saw(image(0))
+    for _ in 0..4 { p.saw(.None) }
+    assert p.has_images() && p.now == 1
+    p.saw(.None)
+    assert !p.has_images()
+    assert (p.place(screens(), 1.0, 1.0) ?? bloodmoon.wire.PointerPlace { shape: 9, x: 0, y: 0 }).shape == 0
+}
+
+@target(os: "macos")
+test "the place of this Mac's pointer is on one of its screens" {
+    provide { std.Unsafe, Apple, Kit, PointerKit, SystemScreens, SystemPointer } {
+        let list = Screens.list()
+        match PointerDesk.place() {
+            .Some(p) => assert list.has(p.on) && p.shape == 0
+            .None => assert list.screens.is_empty()
+        }
+    }
+}

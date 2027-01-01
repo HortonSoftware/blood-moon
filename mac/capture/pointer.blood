@@ -12,3 +12,239 @@ pub service PointerDesk {
     /// number for at least 256 others. At most 10 new ones a second.
     fn shape() -> Option<bloodmoon.wire.PointerImage>;
 }
+
+/// An image of the pointer, with straight alpha: blue, green, red and alpha for each pixel.
+@derive(Eq, Show)
+pub struct Drawn { pub width: u16, pub height: u16, pub hot_x: u16, pub hot_y: u16, pub data: Vec<u8> }
+
+/// How large the system's image becomes, in pixels of the screen, and where it points. `.None` for one that has no size.
+@derive(Copy, Eq, Show)
+pub struct Frame { pub width: u16, pub height: u16, pub hot_x: u16, pub hot_y: u16 }
+
+/// The image is `width` by `height` points, points with `hot_x` and `hot_y`, and the screen has `scale` pixels to a point. One that is too large for the wire becomes smaller, with its shape kept.
+pub fn Frame.of(width: f64, height: f64, hot_x: f64, hot_y: f64, scale: f64) -> Option<Frame> {
+    if !(width > 0.0 && height > 0.0 && scale > 0.0 && width < 100_000.0 && height < 100_000.0) { return .None }
+    let most = bloodmoon.wire.MAX_POINTER_SIDE.to_f64()
+    let by = std.num.min(scale, most / std.num.max(width, height))
+    let (w, h) = (pixels_of(width, by, most), pixels_of(height, by, most))
+    .Some(Frame { width: w, height: h, hot_x: spot_in(hot_x, by, w), hot_y: spot_in(hot_y, by, h) })
+}
+priv fn pixels_of(points: f64, by: f64, most: f64) -> u16 { std.num.clamp(std.f64.ceil(points * by - 0.001), 1.0, most).to_u16() }
+priv fn spot_in(points: f64, by: f64, side: u16) -> u16 { std.num.clamp(std.f64.floor(points * by), 0.0, (side - 1).to_f64()).to_u16() }
+
+/// The system multiplies each colour with its alpha. The wire wants the colour itself.
+pub fn straighten(mut pixels: Vec<u8>) {
+    for i in 0..pixels.len() / 4 {
+        let a = pixels[i * 4 + 3].to_u64()
+        if a == 255 { continue }
+        for c in 0..3u64 {
+            let v = pixels[i * 4 + c].to_u64()
+            pixels[i * 4 + c] = if a == 0 { 0 } else { std.num.min((v * 255 + a / 2) / a, 255).to_u8() }
+        }
+    }
+}
+
+/// How often the system is asked for its image.
+pub const LOOK_US: u64 = 100_000
+/// The system gives no images after this many looks without one, and gives them again after this many with one. Each change opens the capture anew, so a single miss doesn't count.
+priv const MISSES: u32 = 5
+priv const HITS: u32 = 10
+/// An image keeps its number for 256 others.
+priv const KEPT: u64 = 257
+
+@derive(Copy)
+priv struct Kept { print: (u64, u64), number: u32 }
+
+/// Which image has which number, and what the viewer has to be told.
+pub struct Pointers {
+    /// The one that was used last is at the end.
+    priv kept: Vec<Kept>,
+    priv last: u32,
+    /// The image in use, or 0 while there is nothing to see.
+    priv now: u32,
+    /// A new one that nobody took yet. It has no number before that.
+    priv fresh: Option<Drawn>,
+    priv images: bool,
+    /// Looks in a row that say the opposite of `images`.
+    priv against: u32,
+    priv looked: bool,
+    priv told: Option<bloodmoon.wire.PointerPlace>,
+}
+
+pub fn Pointers.new() -> Pointers { Pointers { kept: [], last: 0, now: 0, fresh: .None, images: true, against: 0, looked: false, told: .None } }
+
+/// What the system showed at one look. `.None`: it gave no image.
+pub fn Pointers.saw(mut p: Pointers, move image: Option<Drawn>) {
+    let there = image is .Some(_)
+    // The first look counts at once.
+    if !p.looked { p.looked = true; p.images = there }
+    p.against = if there == p.images { 0 } else { p.against + 1 }
+    if p.against >= (if p.images { MISSES } else { HITS }) { p.images = there; p.against = 0 }
+    let .Some(d) = move image else { return () }
+    p.fresh = .None
+    // Nothing to see at all: a program hides the pointer.
+    if shows_nothing(d) { p.now = 0; return () }
+    if p.kept.find_index({ k => k.print == d.print() }) is .Some(i) {
+        let k = p.kept[i]
+        let _ = p.kept.try_remove(i)
+        p.kept.push(k)
+        p.now = k.number
+        return ()
+    }
+    p.fresh = .Some(move d)
+}
+
+pub fn Pointers.has_images(p: Pointers) -> bool { p.images }
+
+/// The new image, with its number, which `place` says from now on.
+pub fn Pointers.shape(mut p: Pointers) -> Option<bloodmoon.wire.PointerImage> {
+    let .Some(d) = std.mem.replace(mut p.fresh, .None) else { return .None }
+    p.last += 1
+    p.now = p.last
+    p.kept.push(Kept { print: d.print(), number: p.last })
+    if p.kept.len() > KEPT { let _ = p.kept.try_remove(0) }
+    let Drawn { width, height, hot_x, hot_y, data } = move d
+    .Some(bloodmoon.wire.PointerImage { shape: p.now, blend: .Alpha, width, height, hot_x, hot_y, data: move data })
+}
+
+/// The pointer is at `x`, `y`, points of the whole desktop. Says where that is, when it or the image is new.
+pub fn Pointers.place(mut p: Pointers, screens: Vec<Shown>, x: f64, y: f64) -> Option<bloodmoon.wire.PointerPlace> {
+    let .Some(s) = nearest(screens, x, y) else { return .None }
+    let now = bloodmoon.wire.PointerPlace { shape: if p.images { p.now } else { 0 }, x: 0, y: 0, on: s.number }
+    now.x = on_wire((x - s.left) * s.scale)
+    now.y = on_wire((y - s.top) * s.scale)
+    if p.told == .Some(now) { return .None }
+    p.told = .Some(now)
+    .Some(now)
+}
+priv fn on_wire(v: f64) -> i32 { std.num.clamp(std.f64.floor(v), -65_536.0, 65_536.0).to_i32() }
+
+/// The screen that a place is on. Between two changes it can be on none, and then the nearest one counts.
+priv fn nearest(screens: Vec<Shown>, x: f64, y: f64) -> Option<Shown> {
+    let best: Option<Shown> = .None
+    let least: f64 = 0.0
+    for s in screens {
+        let (w, h) = (s.size.width.to_f64() / s.scale, s.size.height.to_f64() / s.scale)
+        let dx = std.num.max(std.num.max(s.left - x, x - (s.left + w)), 0.0)
+        let dy = std.num.max(std.num.max(s.top - y, y - (s.top + h)), 0.0)
+        // The right and the bottom edge belong to the next screen.
+        let inside = x >= s.left && y >= s.top && x < s.left + w && y < s.top + h
+        if inside { return .Some(s) }
+        let far = dx * dx + dy * dy
+        if best is .None || far < least { best = .Some(s); least = far }
+    }
+    best
+}
+
+priv fn shows_nothing(d: Drawn) -> bool {
+    for i in 0..d.data.len() / 4 { if d.data[i * 4 + 3] != 0 { return false } }
+    true
+}
+
+/// Two numbers that name the image. Two images with the same ones are as good as impossible.
+@overflow(wrap)
+priv fn Drawn.print(d: Drawn) -> (u64, u64) {
+    let about = d.width.to_u64() | (d.height.to_u64() << 16) | (d.hot_x.to_u64() << 32) | (d.hot_y.to_u64() << 48)
+    let (a, b) = (0xCBF2_9CE4_8422_2325 ^ about, 0x9E37_79B9_7F4A_7C15 + about)
+    for v in d.data {
+        a = (a ^ v.to_u64()) * 0x0000_0100_0000_01B3
+        b = (b + v.to_u64()) * 0xBF58_476D_1CE4_E5B9
+        b = b ^ (b >> 31)
+    }
+    (a, b)
+}
+
+// ---- The system's side
+
+@derive(Copy) @repr(C)
+pub struct Spot { x: f64, y: f64 }
+
+pub extern service PointerKit {
+    fn new_event(source: u64) -> Option<Obj> = "CGEventCreate"
+    fn location(event: Obj) -> Spot = "CGEventGetLocation"
+    @objc_class("NSCursor") fn cursor_class() -> Obj
+    /// Apple marks it as deprecated in macOS 27, and says that it will give nothing one day. No test calls it: nobody knows yet whether a new macOS asks the person about it.
+    @objc("currentSystemCursor") fn system_cursor(c: Obj) -> Option<Obj>
+    @objc("image") fn image(c: Obj) -> Option<Obj>
+    @objc("hotSpot") fn hot_spot(c: Obj) -> Spot
+    @objc("size") fn size(i: Obj) -> Spot
+    @objc("CGImageForProposedRect:context:hints:") fn bitmap(i: Obj, mut place: Rect, context: Option<Obj>, hints: Option<Obj>) -> Option<Obj>
+    fn space(name: Obj) -> Option<Obj> = "CGColorSpaceCreateWithName"
+    fn canvas(memory: u64, width: u64, height: u64, bits: u64, row: u64, space: Obj, kind: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn draw(canvas: Obj, move place: Rect, image: Obj) = "CGContextDrawImage"
+    fn pixels(canvas: Obj) -> Option<std.ffi.Ptr<u8>> = "CGBitmapContextGetData"
+}
+
+/// Blue, green, red, alpha in memory, with the colours multiplied: `kCGBitmapByteOrder32Little` and `kCGImageAlphaPremultipliedFirst`.
+priv const CANVAS: u32 = 0x2002
+
+/// Draws `image` in the size of `f`.
+priv fn paint(image: Obj, f: Frame) -> Option<Drawn> needs { std.Unsafe, Apple, Kit, PointerKit } {
+    let space = PointerKit.space(Kit.srgb().read())?
+    let (w, h) = (f.width.to_u64(), f.height.to_u64())
+    let made = PointerKit.canvas(0, w, h, 8, w * 4, space, CANVAS)
+    Apple.release(space)
+    let canvas = made?
+    defer Apple.release(canvas)
+    PointerKit.draw(canvas, Rect { x: 0.0, y: 0.0, width: f.width.to_f64(), height: f.height.to_f64() }, image)
+    let from = PointerKit.pixels(canvas)?
+    let data: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for i in 0..w * h * 4 { data.push(from.add(i).read()) }
+    straighten(mut data)
+    .Some(Drawn { width: f.width, height: f.height, hot_x: f.hot_x, hot_y: f.hot_y, data })
+}
+
+/// The image of an `NSCursor` for a screen with `scale` pixels to a point.
+priv fn draw_cursor(cursor: Obj, scale: f64) -> Option<Drawn> needs { std.Unsafe, Apple, Kit, PointerKit } {
+    let image = PointerKit.image(cursor)?
+    let (size, hot) = (PointerKit.size(image), PointerKit.hot_spot(cursor))
+    let f = Frame.of(size.x, size.y, hot.x, hot.y, scale)?
+    // The system picks its picture that is the best for this size.
+    let place = Rect { x: 0.0, y: 0.0, width: f.width.to_f64(), height: f.height.to_f64() }
+    paint(PointerKit.bitmap(image, mut place, .None, .None)?, f)
+}
+
+/// Where the pointer is, in points of the whole desktop.
+priv fn pointer_at() -> Option<(f64, f64)> needs { Apple, PointerKit } {
+    let e = PointerKit.new_event(0)?
+    let at = PointerKit.location(e)
+    Apple.release(e)
+    .Some((at.x, at.y))
+}
+
+priv struct Watch { pointers: Pointers, next_us: u64, screens: Vec<Shown>, changes: Option<u64> }
+
+priv fn Watch.refresh(mut w: Watch) needs { Screens } {
+    let changes = Screens.changes()
+    if w.changes == .Some(changes) { return () }
+    w.changes = .Some(changes)
+    w.screens.clear()
+    for s in Screens.list().screens { if Screens.find(s.number) is .Some(f) { w.screens.push(f) } }
+}
+
+/// Asks for the system's image, at most each `LOOK_US`.
+priv fn Watch.look(mut w: Watch) needs { std.Unsafe, Apple, Kit, PointerKit, Screens } {
+    let now = clock_us()
+    if now < w.next_us { return () }
+    w.next_us = now + LOOK_US
+    w.refresh()
+    let scale: f64 = 1.0
+    if pointer_at() is .Some(at) && nearest(w.screens, at.0, at.1) is .Some(s) { scale = s.scale }
+    let pool = Apple.pool_push()
+    let image: Option<Drawn> = .None
+    if PointerKit.system_cursor(PointerKit.cursor_class()) is .Some(c) { image = draw_cursor(c, scale) }
+    Apple.pool_pop(pool)
+    w.pointers.saw(move image)
+}
+
+/// The pointer of this Mac: way A of `docs/MACHOST.md`, section 5.
+pub layer SystemPointer: PointerDesk needs { std.Unsafe, Apple, Kit, PointerKit, Screens } {
+    let state: std.sync.Shared<std.sync.Mutex<Watch>> = new_watch()
+    fn has_images() -> bool { std.sync.Shared.with_mutex<Watch, bool>(state, { mut w => w.look(); w.pointers.has_images() }) }
+    fn place() -> Option<bloodmoon.wire.PointerPlace> {
+        let .Some(at) = pointer_at() else { return .None }
+        std.sync.Shared.with_mutex<Watch, Option<bloodmoon.wire.PointerPlace>>(state, { mut w => w.refresh(); w.pointers.place(w.screens, at.0, at.1) })
+    }
+    fn shape() -> Option<bloodmoon.wire.PointerImage> { std.sync.Shared.with_mutex<Watch, Option<bloodmoon.wire.PointerImage>>(state, { mut w => w.look(); w.pointers.shape() }) }
+}
+priv fn new_watch() -> std.sync.Shared<std.sync.Mutex<Watch>> { std.sync.Shared.new_mutex<Watch>(Watch { pointers: Pointers.new(), next_us: 0, screens: [], changes: .None }) }

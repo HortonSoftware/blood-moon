@@ -20,12 +20,14 @@ Package {
             "objc_lookUpClass", "objc_allocateClassPair", "class_addIvar", "class_addMethod", "objc_getProtocol", "class_addProtocol", "objc_registerClassPair", "sel_registerName",
             "object_setInstanceVariable", "object_getInstanceVariable", "_NSConcreteGlobalBlock",
             "IOPMAssertionDeclareUserActivity", "IOPMAssertionCreateWithName", "IOPMAssertionRelease",
+            "CGEventCreate", "CGEventGetLocation", "NSCursor", "currentSystemCursor", "image", "hotSpot", "size", "CGImageForProposedRect:context:hints:",
+            "CGColorSpaceCreateWithName", "CGBitmapContextCreate", "CGContextDrawImage", "CGBitmapContextGetData", "arrowCursor", "CGBitmapContextCreateImage",
             // Only the tests: made-up pictures as the system hands them over, and a look at our own settings.
             "CVPixelBufferCreate", "CMVideoFormatDescriptionCreateForImageBuffer", "CMSampleBufferCreateReadyWithImageBuffer", "CFDictionarySetValue", "CFNumberCreate", "CFGetRetainCount",
             "_Block_signature", "errorWithDomain:code:userInfo:", "NSError", "width", "height", "pixelFormat", "showsCursor", "queueDepth", "minimumFrameInterval", "preservesAspectRatio", "colorMatrix", "colorSpaceName",
             "conformsToProtocol:",
             "stream:didOutputSampleBuffer:ofType:", "stream:didStopWithError:", "dispatch_semaphore_create", "dispatch_semaphore_wait",
         ]
-        macos: Link { frameworks: ["Foundation", "CoreGraphics", "ColorSync", "CoreFoundation", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "IOKit"] }
+        macos: Link { frameworks: ["Foundation", "CoreGraphics", "ColorSync", "CoreFoundation", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "IOKit", "AppKit"] }
     }
 }
