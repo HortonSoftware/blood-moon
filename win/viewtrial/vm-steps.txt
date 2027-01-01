@@ -1,0 +1,35 @@
+v Get-ScheduledTask view-* | Stop-ScheduledTask; Remove-Item C:\proof\view\*.txt -EA 0; '' | sc C:\proof\view\note.txt; Start-ScheduledTask view-host; sleep 2; Start-ScheduledTask view-show; sleep 4
+o open
+w 5000
+r
+n
+# minimise with the window's own button, then back
+s before-min
+h move 1330 192;wait 200;click 1
+w 5000
+s min
+h move 1207 1055;wait 200;click 1
+w 1500
+s after-min
+n
+# maximise, and back
+h move 1374 192;wait 200;click 1
+w 1500
+s maximised
+h move 1874 16;wait 200;click 1
+w 1200
+s restored
+# Win+L. Sign in again by hand, then the rest
+# Win+L with W held
+n
+h scan 11;wait 300;scan e0 5b;wait 100;scan 26 a6;wait 100;scan e0 db 91
+w 4000
+s winl
+n
+r
+# leave by key
+h scan 11;wait 200;scan 1d 38 2a 10;wait 100;scan 90 aa b8 9d 91
+w 1500
+s leave
+n
+r

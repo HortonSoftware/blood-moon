@@ -47,8 +47,22 @@ In the test machine: `viewtrial host 100.64.0.2 FOLDER 7000`, `viewtrial show FO
 ## What it rests on
 
 - **No tearing:** the swap chain is a flip model without `DXGI_PRESENT_ALLOW_TEARING`, so Windows shows whole pictures only.
-- **No stale picture:** after 3 seconds without a word from the host the picture is dimmed and says so. A minimised window draws anew when it comes back.
+- **No stale picture:** after 3 seconds without a word from the host the picture is dimmed and says so. A minimised window should draw anew when it comes back; that wasn't tried.
 - **Keys** come from a low-level hook on a thread of its own, which exists only while the picture is live and the window in front. It looks 20 times a second, and every message about a lost focus ends
   it too. It hands on every key of any other window untouched. When this program dies, Windows removes the hook, and the host lets go of all keys when the viewer falls silent.
 - **Ctrl+Alt+Del** is given to no program. **Windows+L** is ours to do: the Windows key was already taken from this computer, so `win/view` calls `LockWorkStation`.
 
+## Not tried yet
+
+The AI PC was taken by other work from 3:18 PM on, before the list in the test machine was through. `win/viewtrial/vm-steps.txt` has the next steps; `vm-steps.ps1` runs them and hasn't run itself yet.
+
+- Minimising, making the window full size, and pulling its edge while a picture runs.
+- Windows+L, and a lock from elsewhere. Ctrl+Alt+Shift+Q. Only the key tables' tests say that these work.
+- This program killed while keys are down.
+- AltGr and dead keys with a layout that has them. Right Alt itself goes over.
+- The wheel, dragging out of the window, the side buttons.
+- The program itself (`win/app`) with both branches: it was built, and its list showed the trial's host, but no session was opened in it.
+- A card that is lost while a picture runs, a second screen with another scale, real frames over a real network, and hours of use.
+- **AMD and Intel cards: there is none here.** The decoder asks for the standard DXVA modes for HEVC and nothing of NVIDIA's. Where 4:4:4 isn't offered, the next try is 4:2:0, then H.264, for which
+  there is no decoder, and then a message. That way was tested without a card only.
+- A computer without any HEVC decoder.
