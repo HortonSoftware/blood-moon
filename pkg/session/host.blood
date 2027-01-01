@@ -10,6 +10,8 @@ pub struct HostSettings {
     pub bits_per_second: u32,
     /// The most that a viewer can wish for.
     pub most_bits_per_second: u32 = bloodmoon.wire.MAX_WISH_BITS,
+    /// What kind of computer this is. A viewer from version 5 on is told when its session begins.
+    pub computer: bloodmoon.wire.System = .Windows,
 }
 
 /// A new viewer that knows how sends its wishes at once. The picture waits this long for them, so that it doesn't start twice.
@@ -192,6 +194,8 @@ pub struct Host {
     priv screens: bloodmoon.wire.ScreenList,
     priv pace: Pace,
     priv rate: Rate,
+    /// How the hands take the keys, which they go on doing after a viewer has left.
+    priv style: bloodmoon.wire.KeyStyle,
     priv held: bool,
     priv holds: u64,
     priv lowest: u64,
@@ -225,6 +229,7 @@ pub fn Host.new(settings: HostSettings, seed: u64) -> Host {
         screens: bloodmoon.wire.ScreenList.empty(),
         pace: Pace { bits_per_second: rate * PACE_PERCENT / 100 },
         rate: rate_new(rate),
+        style: .Pc,
         held: false,
         holds: 0,
         lowest: rate,
@@ -444,6 +449,9 @@ priv fn settle(mut h: Host, k: Knock, resumed: bool, now_us: u64) {
     if h.place is .Some(p) { newest_set(mut h.guest.pointer, p, now_us) }
     if !resumed {
         let_go(mut h)
+        // The next viewer begins with a PC's keys, and an older one can't say so itself.
+        if h.style != .Pc { use_style(mut h, .Pc) }
+        if h.guest.version >= 5 { out_push(mut h.guest.control, .Computer(h.settings.computer)) }
         let said = h.status.said_to(h.guest.version)
         if said != .Showing { out_push(mut h.guest.control, .Status(said)) }
         if h.guest.version >= 4 && !h.screens.screens.is_empty() { out_push(mut h.guest.control, .Screens(h.screens.clone())) }
@@ -649,11 +657,19 @@ priv fn set_rate(mut h: Host, bits_per_second: u64) {
     h.events.push_back(.Bitrate(bits_per_second.to_u32()))
 }
 
+/// How the keys that follow are meant.
+priv fn use_style(mut h: Host, style: bloodmoon.wire.KeyStyle) {
+    h.style = style
+    h.events.push_back(.Input(.Keys(style)))
+}
+
 priv fn input(mut h: Host, b: bloodmoon.wire.InputBatch, number: u64) {
     let .Some(skip) = in_accept(mut h.guest.input_in, b.first, b.items.len()) else { return }
-    if h.guest.view_only { return }
     for i in skip..b.items.len() {
+        // The style presses nothing, and the viewer doesn't say it again when looking ends.
+        if h.guest.view_only && !(b.items[i] is .Keys(_)) { continue }
         match b.items[i] {
+            .Keys(style) => use_style(mut h, style)
             .ReleaseAll => let_go(mut h)
             .CapsLock(on) => {
                 h.guest.caps = .Some(on)

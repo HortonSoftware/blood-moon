@@ -10,6 +10,8 @@ pub struct ViewerSettings {
     pub view_only: bool = false,
     /// How the picture should be. It is said again in every new session. A host of version 1 never hears it.
     pub picture: bloodmoon.wire.PictureWish = bloodmoon.wire.PictureWish {},
+    /// How this viewer's keys are meant when the host is a Mac. Any other host gets a PC's keys: see `Viewer.keys`.
+    pub keys: bloodmoon.wire.KeyStyle = .Pc,
 }
 
 /// What the viewer's app has to know or do.
@@ -141,6 +143,8 @@ pub struct Viewer {
     priv version: u8,
     /// What the host said last about its screen. A new session begins with `Showing`.
     priv status: bloodmoon.wire.HostStatus,
+    /// What this session's host said it is. One that says nothing is a Windows PC.
+    priv computer: bloodmoon.wire.System,
     /// Of the last wish that was sent.
     priv wishes: u32,
     priv number: u64,
@@ -181,6 +185,7 @@ pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
         session: 0,
         version: bloodmoon.wire.VERSION,
         status: .Showing,
+        computer: .Windows,
         wishes: 0,
         number: 0,
         nonce,
@@ -247,6 +252,24 @@ pub fn Viewer.version(v: Viewer) -> u8 { v.version }
 /// What the host's screen is doing, as far as it said.
 pub fn Viewer.status(v: Viewer) -> bloodmoon.wire.HostStatus { v.status }
 
+/// What kind of computer the host is. An older host doesn't say, and is a Windows PC.
+pub fn Viewer.computer(v: Viewer) -> bloodmoon.wire.System { v.computer }
+
+/// How the host takes the keys that are handed in from now on. It changes when a Mac says what it is, when another session begins and with `set_keys`.
+/// Ask after each `receive`, and before the next key: let go of everything in the old style first.
+pub fn Viewer.keys(v: Viewer) -> bloodmoon.wire.KeyStyle { if v.computer == .Mac { v.settings.keys } else { .Pc } }
+
+/// How this viewer's keys are meant from now on, when the host is a Mac. It stays so after a break and in another session, and also counts while this
+/// viewer only looks.
+pub fn Viewer.set_keys(mut v: Viewer, style: bloodmoon.wire.KeyStyle) {
+    if v.settings.keys == style { return }
+    v.settings.keys = style
+    if v.stage == .Connected { say_keys(mut v) }
+}
+
+/// Puts the style in front of the keys to come. Only a Mac hears it.
+priv fn say_keys(mut v: Viewer) { if v.computer == .Mac { out_push(mut v.input, .Keys(v.settings.keys)) } }
+
 pub fn Viewer.numbers(v: Viewer) -> ViewerNumbers {
     ViewerNumbers {
         rtt_us: v.timing.rtt_us,
@@ -270,9 +293,13 @@ pub fn Viewer.clock_doubt(v: Viewer) -> Option<u64> { if time_best(v.timing) is 
 pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_front() }
 
 /// A key, button or text. A button belongs to the screen that it names, which is the one that the person saw, or without a name to the one that is shown. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
-/// while the connection is away is sent later.
+/// while the connection is away is sent later. `Keys` is the same as `set_keys`, and true when it is how the host takes the keys now.
 pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64) -> bool {
     watch(mut v, now_us)
+    if event is .Keys(style) {
+        v.set_keys(style)
+        return v.stage == .Connected && v.keys() == style
+    }
     if v.stage != .Connected || v.settings.view_only { return false }
     // What this host's version doesn't know would block everything after it.
     if !can_send(.Viewer, v.version, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
@@ -470,6 +497,8 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, m: bloodmoon.wire.Welc
         pin_restart(mut v.picture)
         v.input.cursor = 0
         v.control.cursor = 0
+        // What it said may have been blanked, and a Mac doesn't say again what it is.
+        say_keys(mut v)
     } else {
         v.timing = time_new()
         v.control = out_new()
@@ -478,6 +507,7 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, m: bloodmoon.wire.Welc
         v.scroll = (0, 0)
         v.picture = pin_new()
         v.shapes = sin_new()
+        v.computer = .Windows
         set_screens(mut v, no_screens())
     }
     v.events.push_back(.Connected { resumed: same })
@@ -518,7 +548,12 @@ priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
             // An answer to an older wish is out of date.
             .Use(u) => if u.wish == v.wishes { v.events.push_back(.Picture(u)) }
             .Screens(list) => new_list(mut v, list)
-            .ViewOnly(_) | .Wish(_) | .Show(_) | .Computer(_) => ()
+            .Computer(system) => {
+                v.computer = system
+                // While the connection is away, coming back says it.
+                if v.stage == .Connected { say_keys(mut v) }
+            }
+            .ViewOnly(_) | .Wish(_) | .Show(_) => ()
         }
     }
 }

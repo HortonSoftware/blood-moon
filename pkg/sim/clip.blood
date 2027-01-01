@@ -1,0 +1,124 @@
+/// A recorded clip as a host's screen: real HEVC for real viewers, where there is no encoder yet.
+namespace bloodmoon.sim
+
+/// What the clip's own headers say about it.
+priv struct Clip {
+    codec: bloodmoon.wire.Codec,
+    color: bloodmoon.picture.Color,
+    /// For each frame, the place in the clip of the newest one that it is made from. `.None` for one that needs nothing.
+    from: Vec<Option<u64>>,
+}
+
+/// Reads the clip as a viewer's decoder does. `.None` when it isn't all good HEVC of this size from its first frame on.
+priv fn read_clip(frames: Vec<Vec<u8>>, size: bloodmoon.picture.Size) -> Option<Clip> {
+    let h = bloodmoon.stream.Hevc.new()
+    // Which frame lies in which of the decoder's places.
+    let held: Vec<u64> = Vec.filled(64, 0u64)
+    let from: Vec<Option<u64>> = []
+    let chroma: u32 = 0
+    let stated: Option<bloodmoon.stream.StatedColor> = .None
+    for i in 0..frames.len() {
+        let .Ok(p) = try h.plan(frames[i]) else { return .None }
+        let s = p.sps
+        if i == 0 { chroma = s.chroma; stated = s.color }
+        if s.shown != size || s.left != 0 || s.top != 0 || s.luma_bits != 8 || s.chroma_bits != 8 || s.chroma != chroma || s.color != stated { return .None }
+        if p.instant {
+            from.push(.None)
+        } else {
+            if i == 0 { return .None }
+            let used: Option<u64> = .None
+            for list in [p.before, p.after, p.long] {
+                for r in list {
+                    let at = held[p.refs[r.to_u64()].slot.to_u64()]
+                    used = .Some(std.num.max(used ?? 0, at))
+                }
+            }
+            // One that uses no picture, but where a decoder can't begin either, still needs what came before it.
+            from.push(.Some(used ?? i - 1))
+        }
+        held[p.slot.to_u64()] = i
+    }
+    // A clip without a frame has none.
+    let codec: bloodmoon.wire.Codec = match chroma { 1 => .Hevc420, 3 => .Hevc444, _ => return .None }
+    .Some(Clip { codec, color: color_of(stated), from })
+}
+
+/// What a host announces, where the clip says nothing else. The numbers are those of ITU-T H.273.
+priv fn color_of(stated: Option<bloodmoon.stream.StatedColor>) -> bloodmoon.picture.Color {
+    let .Some(c) = stated else { return bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } }
+    bloodmoon.picture.Color {
+        matrix: if c.matrix == 5 || c.matrix == 6 { .Bt601 } else { .Bt709 },
+        range: if c.full { .Full } else { .Limited },
+        transfer: if c.transfer == 1 || c.transfer == 6 || c.transfer == 14 || c.transfer == 15 { .Bt709 } else { .Srgb },
+    }
+}
+
+@derive(Copy)
+priv struct ClipState {
+    running: bool = false,
+    told: bool = false,
+    held: bool = false,
+    config: u16 = 0,
+    rate: u16 = 60,
+    due_us: u64 = 0,
+    /// The newest frame's number.
+    frame: u32 = 0,
+    /// The place in the clip of the next one.
+    place: u64 = 0,
+}
+
+/// A recorded HEVC clip as a screen, over and over. `frames` are its frames in the order of decoding, as `bloodmoon.stream.frames` cuts them, and `size` is
+/// that of its picture. It is shown in its own size, codec and colour, whatever the viewer wishes for, and only slower when the viewer wishes for fewer pictures.
+///
+/// `Frame.base` is what the clip's frame really is made from. The first one is a complete picture, and after `build_on` the clip begins again with it.
+/// Frame numbers only rise. `next` doesn't wait: it gives a frame when the clock says it is due.
+///
+/// `start` fails with `NoEncoder` when a frame can't be decoded after those before it, when the clip doesn't begin with a complete picture, or when it has
+/// another size.
+pub layer ClipSource(move frames: Vec<Vec<u8>>, size: bloodmoon.picture.Size): bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketClock } {
+    let clip: Option<Clip> = read_clip(frames, size)
+    let state: std.sync.Shared<std.sync.Mutex<ClipState>> = std.sync.Shared.new_mutex<ClipState>(ClipState {})
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
+        let .Some(c) = clip else { fail .NoEncoder }
+        if !wanted.codecs.contains(c.codec) { fail .NoCodec }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<ClipState, ()>(state, { mut s =>
+            s = ClipState {
+                running: true,
+                config: if s.config == std.u16.MAX { 1 } else { s.config + 1 },
+                rate: if wanted.rate == 0 { 60 } else { std.num.min(wanted.rate, 60) },
+                due_us: now,
+                frame: s.frame,
+            }
+        })
+    }
+    fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        let .Some(c) = clip else { return .None }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<ClipState, Option<bloodmoon.seams.SourceEvent>>(state, { mut s => play(mut s, c, frames, size, now) })
+    }
+    fn build_on(_last_good: u32) {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<ClipState, ()>(state, { mut s => s.place = 0; s.due_us = std.num.min(s.due_us, now) })
+    }
+    fn set_bitrate(_bits_per_second: u32) { () }
+    fn hold(on: bool) { std.sync.Shared.with_mutex<ClipState, ()>(state, { mut s => s.held = on }) }
+    fn stop() { std.sync.Shared.with_mutex<ClipState, ()>(state, { mut s => s.running = false }) }
+}
+
+priv fn play(mut s: ClipState, c: Clip, frames: Vec<Vec<u8>>, size: bloodmoon.picture.Size, now: u64) -> Option<bloodmoon.seams.SourceEvent> {
+    if !s.running { return .None }
+    if !s.told {
+        s.told = true
+        return .Some(.Stream(bloodmoon.wire.StreamConfig { config: s.config, codec: c.codec, size, screen: size, rate: s.rate, color: c.color }))
+    }
+    if s.held || now < s.due_us { return .None }
+    // Whoever asks too late gets no heap of frames at once.
+    let gap = 1_000_000 / s.rate.to_u64()
+    s.due_us = if s.due_us + gap > now { s.due_us + gap } else { now + gap }
+    s.frame += 1
+    let at = s.place
+    let base = match c.from[at] { .Some(older) => s.frame - (at - older).to_u32(), .None => 0u32 }
+    s.place = if at + 1 == frames.len() { 0 } else { at + 1 }
+    .Some(.Frame(bloodmoon.wire.Frame { config: s.config, frame: s.frame, base, shown_us: now, encoded_us: now, data: frames[at].clone() }))
+}
