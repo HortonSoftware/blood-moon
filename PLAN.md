@@ -9,9 +9,14 @@ State on December 31, 2026. Its owner used the app with picture, mouse and keybo
 fills at every size, a top that works like a title bar, one setup file for Windows and the release files. What was tried with those very
 files: [docs/proofs/release.md](docs/proofs/release.md). They are built, and published by hand: [docs/RELEASING.md](docs/RELEASING.md).
 
+## Version 0.4.1
+
+Prepared, not built: 0.4.0 with Blood 0.0.30 instead of 0.0.28, and nothing new to see. What was tried and what wasn't is in
+[docs/release-notes/0.4.1.md](docs/release-notes/0.4.1.md). **Unproven** with these programs: everything that the tables below call done by use or by trial.
+
 ## Version 0.4.0
 
-Built, not published: the app's window on Windows, and a switch between the screens of a PC that has several. What was tried: [docs/proofs/winapp.md](docs/proofs/winapp.md),
+Published on January 1, 2027: the app's window on Windows, and a switch between the screens of a PC that has several. What was tried: [docs/proofs/winapp.md](docs/proofs/winapp.md),
 [docs/proofs/winview.md](docs/proofs/winview.md) and, for the Mac, [docs/proofs/app.md](docs/proofs/app.md). The texts are in [docs/release-notes/0.4.0.md](docs/release-notes/0.4.0.md).
 
 | Item | State | What is so |
