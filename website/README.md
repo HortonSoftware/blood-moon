@@ -15,7 +15,7 @@ motion, without JavaScript or without WebAssembly the page shows a still of it, 
 
 ## How it is made
 
-All of it is written in Blood 0.0.28:
+All of it is written in Blood 0.0.30:
 
 - `moon/` works out the near side of the Moon from where its seas and craters are, and the shadow on it
 - `press/` draws the pictures that do not move: the name, the code, the number pad, the screens, the rim at the foot, the small moons, the card for shared links
@@ -23,11 +23,12 @@ All of it is written in Blood 0.0.28:
 - `start/` has the words (`start/page.blood`) and builds everything into `docs/`, for a host of plain files such as GitHub Pages
 
 The JavaScript in `site/files/js/` is [blood-web](https://github.com/anomalyco/blood-web)'s own loader, unchanged. Its `blood-motion.min.js`
-is left out: the loader asks for that only when a page moves its elements, which this one does not.
+and `blood-host.min.js` are left out: the loader asks for the one only when a page moves its elements, and for the other when a page
+uses more of the browser, such as passkeys or files. This page does neither.
 
 ## Build
 
-Needs Blood 0.0.28 and `wasm-ld`, which comes with LLVM's linker (`brew install lld` on a Mac). From this folder, after `. ../scripts/env.sh`:
+Needs Blood 0.0.30 and `wasm-ld`, which comes with LLVM's linker (`brew install lld` on a Mac). From this folder, after `. ../scripts/env.sh`:
 
 ```sh
 blood run start.main             # writes all of docs/; with -- --dev it is faster and page.wasm larger
@@ -37,6 +38,9 @@ python3 -m http.server --bind 127.0.0.1 -d docs   # any web server will do; then
 
 Edit `moon/`, `press/`, `site/` and `start/`, not `docs/`, and commit `docs/` with them. If a build says `dlopen refused .../libLLVM.dylib`,
 put `BLOOD_CC=/usr/bin/clang` before the command.
+
+The build compiles `page.wasm` without SIMD by itself: with it, Blood 0.0.30 gets some loops over small whole numbers wrong in WebAssembly
+([issue 4424](https://github.com/anomalyco/blood/issues/4424)).
 
 Before a commit:
 
