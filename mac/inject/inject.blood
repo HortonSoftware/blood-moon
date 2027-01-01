@@ -1,0 +1,166 @@
+/// What the real injector does around each event, as `MacInjector`. It presses nothing itself: that is `Press`, and a made-up one stands there in tests.
+///
+/// | Before something goes down | The helper has heard of it, or it isn't pressed |
+/// |---|---|
+/// | After something was let go of | The helper hears that too |
+/// | Codes | Come as an American keyboard has them. What went down as one code ends as the same one, also when another keyboard was touched meanwhile |
+/// | `is_down` | Says no only when this Mac has shown before that it sees our own keys: see `Seeing` |
+namespace bloodmoon.mac.inject
+
+/// The system's own side. Key codes are this Mac's own here.
+pub service Press {
+    /// One event, or for a text the two that type it.
+    fn send(act: bloodmoon.mac.hands.Act);
+    /// Whether it is down for the session, by whomever.
+    fn session_has(what: bloodmoon.mac.hands.Hold) -> bool;
+    /// Whether it is down for the devices at the Mac.
+    fn finger_has(what: bloodmoon.mac.hands.Hold) -> bool;
+    /// Whether our events come from a European keyboard, which exchanges two codes: see `bloodmoon.keys.plain_code`.
+    fn is_european() -> bool;
+    fn may_send() -> bool;
+    /// In points of the whole desktop.
+    fn pointer() -> (f64, f64);
+}
+
+/// What only the program's first thread hears: see `watch`.
+pub service Front {
+    fn has_terminal() -> bool;
+    fn double_click_us() -> u64;
+}
+
+/// Ordinary keys, modifiers and buttons: a Mac could show one kind and not the other.
+priv fn kind_of(what: bloodmoon.mac.hands.Hold) -> u64 { match what { .Key(code) => if is_modifier(code) { 1 } else { 0 }, .Button(_) => 2 } }
+
+/// Something of ours that is down.
+@derive(Copy)
+priv struct Down { what: bloodmoon.mac.hands.Hold, was_there: bool }
+
+/// Whether the session's state shows events of our source at all. Nobody promises it (0.5 in `docs/MACHOST.md`), and if it doesn't, each key looks up at
+/// once, also one that is stuck. So "up" counts only after one of ours of the same kind was seen down there, which no finger held and which wasn't there before.
+priv struct Seeing {
+    down: Vec<Down>,
+    shows: [bool; 3],
+    /// For the two codes that keyboards exchange: what went down for them last.
+    codes: Vec<(u16, u16)>,
+    /// The permission, and when it was asked for.
+    may: Option<(bool, u64)>,
+}
+priv fn new_seeing() -> Seeing { Seeing { down: [], shows: [false; 3], codes: [], may: .None } }
+
+/// The permission is asked for at most this often: it is needed at each move of the mouse.
+priv const ASK_US: u64 = 250_000
+
+priv const EXCHANGED: [u16; 2] = [0x0A, 0x32]
+
+/// This Mac's own code for something that is down or was. `european` counts only for a key that never went down.
+priv fn Seeing.own(s: Seeing, what: bloodmoon.mac.hands.Hold, european: bool) -> bloodmoon.mac.hands.Hold {
+    let .Key(code) = what else { return what }
+    for c in s.codes { if c.0 == code { return .Key(c.1) } }
+    .Key(bloodmoon.keys.plain_code(code, european))
+}
+
+/// The same for a key that goes down now.
+priv fn Seeing.choose(mut s: Seeing, what: bloodmoon.mac.hands.Hold, european: bool) -> bloodmoon.mac.hands.Hold {
+    let .Key(code) = what else { return what }
+    if code != EXCHANGED[0] && code != EXCHANGED[1] { return what }
+    let own = bloodmoon.keys.plain_code(code, european)
+    s.codes.retain({ c => c.0 != code })
+    s.codes.push((code, own))
+    .Key(own)
+}
+
+/// Looks at what is down now, where it isn't known yet whether that kind shows.
+priv fn Seeing.look(mut s: Seeing) needs { Press } {
+    for d in s.down {
+        let kind = kind_of(d.what)
+        if s.shows[kind] || d.was_there { continue }
+        if Press.session_has(d.what) && !Press.finger_has(d.what) { s.shows[kind] = true }
+    }
+}
+
+priv fn Seeing.is_down(s: Seeing, what: bloodmoon.mac.hands.Hold) -> Option<bool> needs { Press } {
+    let own = s.own(what, Press.is_european())
+    if Press.session_has(own) { return .Some(true) }
+    if s.shows[kind_of(own)] { .Some(false) } else { .None }
+}
+
+/// The same event with this Mac's own code.
+priv fn with_code(act: bloodmoon.mac.hands.Act, own: bloodmoon.mac.hands.Hold) -> bloodmoon.mac.hands.Act {
+    if act is .Key(k) && own is .Key(code) { .Key(bloodmoon.keys.MacKey { code, ..k }) } else { act.clone() }
+}
+
+/// A key or a button goes down, or repeats. Without a helper that knows of it nothing does.
+priv fn Seeing.press(mut s: Seeing, act: bloodmoon.mac.hands.Act, what: bloodmoon.mac.hands.Hold) needs { Press, Guard } {
+    let own = s.own(what, false)
+    // A repeat of something that never went down would be its first press.
+    if s.down.any({ d => d.what == own }) { Press.send(with_code(act, own)); return }
+    own = s.choose(what, Press.is_european())
+    if !Guard.tell(.Down(own)) { return }
+    s.down.push(Down { what: own, was_there: Press.session_has(own) })
+    Press.send(with_code(act, own))
+}
+
+priv fn Seeing.let_go(mut s: Seeing, act: bloodmoon.mac.hands.Act, what: bloodmoon.mac.hands.Hold) needs { Press, Guard } {
+    let own = s.own(what, Press.is_european())
+    // The last moment to see it there.
+    s.look()
+    Press.send(with_code(act, own))
+    s.down.retain({ d => d.what != own })
+    let _ = Guard.tell(.Up(own))
+}
+
+priv fn Seeing.may_type(mut s: Seeing, now: u64) -> bool needs { Press } {
+    s.look()
+    if s.may is .Some(m) { if now >= m.1 && now - m.1 < ASK_US { return m.0 } }
+    let may = Press.may_send()
+    s.may = .Some((may, now))
+    may
+}
+
+/// For `MacHands`, which decides what is sent and when. `may_type` is also no while there is no helper. Its caller asks that in every round.
+pub layer CarefulInjector: bloodmoon.mac.hands.MacInjector needs { Press, Guard, Front, bloodmoon.mac.capture.Screens, bloodmoon.seams.PacketClock } {
+    let seeing: std.sync.Shared<std.sync.Mutex<Seeing>> = std.sync.Shared.new_mutex<Seeing>(new_seeing())
+    fn send(act: bloodmoon.mac.hands.Act) {
+        std.sync.Shared.with_mutex<Seeing, ()>(seeing, { mut s =>
+            match act {
+                .Key(k) => if k.down { s.press(act, .Key(k.code)) } else { s.let_go(act, .Key(k.code)) }
+                .Button { button, down, .. } => if down { s.press(act, .Button(button)) } else { s.let_go(act, .Button(button)) }
+                .Move { .. } | .Scroll { .. } | .Text(_) => Press.send(act)
+            }
+        })
+    }
+    fn is_down(what: bloodmoon.mac.hands.Hold) -> Option<bool> { std.sync.Shared.with_mutex<Seeing, Option<bool>>(seeing, { mut s => s.is_down(what) }) }
+    fn is_held_here(what: bloodmoon.mac.hands.Hold) -> bool { std.sync.Shared.with_mutex<Seeing, bool>(seeing, { mut s => Press.finger_has(s.own(what, Press.is_european())) }) }
+    fn screen(on: u16) -> Option<bloodmoon.mac.hands.Ground> {
+        let .Some(s) = bloodmoon.mac.capture.Screens.find(on) else { return .None }
+        .Some(bloodmoon.mac.hands.Ground { left: s.left, top: s.top, width: s.size.width, height: s.size.height, scale: s.scale })
+    }
+    fn double_click_us() -> u64 { Front.double_click_us() }
+    fn terminal_in_front() -> bool { Front.has_terminal() }
+    fn may_type() -> bool {
+        let guarded = Guard.is_there()
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<Seeing, bool>(seeing, { mut s => s.may_type(now) }) && guarded
+    }
+}
+
+/// For the helper. Codes are this Mac's own already, and nothing but ends comes through, whatever it is told.
+pub layer HelperInjector: bloodmoon.mac.hands.MacInjector needs { Press } {
+    fn send(act: bloodmoon.mac.hands.Act) {
+        match act {
+            .Key(k) => if !k.down { Press.send(act) }
+            .Button { button, down: false, clicks, flags, .. } => {
+                let at = Press.pointer()
+                Press.send(.Button { button, down: false, x: at.0, y: at.1, clicks, flags })
+            }
+            _ => ()
+        }
+    }
+    /// The helper never saw one of its own there, so it can't say no.
+    fn is_down(what: bloodmoon.mac.hands.Hold) -> Option<bool> { if Press.session_has(what) { .Some(true) } else { .None } }
+    fn is_held_here(what: bloodmoon.mac.hands.Hold) -> bool { Press.finger_has(what) }
+    fn screen(_on: u16) -> Option<bloodmoon.mac.hands.Ground> { .None }
+    fn double_click_us() -> u64 { 0 }
+    fn terminal_in_front() -> bool { false }
+    fn may_type() -> bool { Press.may_send() }
+}

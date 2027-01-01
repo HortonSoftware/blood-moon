@@ -1,0 +1,106 @@
+/// `host FOLDER SECONDS` is a host with Shift, A and the left button down, and it starts `helper HOST FOLDER`. What either would press goes into
+/// `FOLDER/host.log` and `FOLDER/helper.log`. `news` looks whether the first thread hears of a lock, under names that nobody else listens to, and of the
+/// program in front. **Nothing here presses a key:** `SystemPress` isn't used. See `try.sh`.
+namespace bloodmoon.mac.injectproof
+
+/// Writes down in short what it would press. This Mac's state shows nothing of it, so nobody can say what is down.
+priv layer FilePress(path: str): bloodmoon.mac.inject.Press needs { std.sys.Fs } {
+    fn send(act: bloodmoon.mac.hands.Act) { add(path, act.brief()) }
+    fn session_has(_what: bloodmoon.mac.hands.Hold) -> bool { false }
+    fn finger_has(_what: bloodmoon.mac.hands.Hold) -> bool { false }
+    fn is_european() -> bool { false }
+    fn may_send() -> bool { true }
+    fn pointer() -> (f64, f64) { (0.0, 0.0) }
+}
+priv layer NoFront: bloodmoon.mac.inject.Front { fn has_terminal() -> bool { false } fn double_click_us() -> u64 { 500_000 } }
+priv layer OneScreen: bloodmoon.mac.capture.Screens {
+    fn list() -> bloodmoon.wire.ScreenList { bloodmoon.wire.ScreenList { screens: [] } }
+    fn find(_number: u16) -> Option<bloodmoon.mac.capture.Shown> { .Some(bloodmoon.mac.capture.Shown { number: 1, display: 1, left: 0.0, top: 0.0, size: bloodmoon.picture.Size { width: 1000, height: 1000 }, scale: 1.0, is_main: true }) }
+    fn changes() -> u64 { 0 }
+}
+
+/// Only one process writes each file.
+priv fn add(path: str, line: str) needs { std.sys.Fs } {
+    let before = std.sys.Fs.read_text(path) ?? ""
+    let done: Result<(), std.sys.IoError> = try std.sys.write_text(path, "$before$line\n")
+    let _ = done
+}
+
+pub extern service Post {
+    fn center() -> Name = "CFNotificationCenterGetDistributedCenter"
+    fn post(center: Name, name: Name, object: Option<Name>, about: Option<Name>, at_once: bool) = "CFNotificationCenterPostNotification"
+    fn string(allocator: Option<Name>, text: std.ffi.CStr, encoding: u32) -> Name = "CFStringCreateWithCString"
+}
+@derive(Copy) @repr(transparent)
+pub struct Name { priv raw: u64 }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, Post, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
+    } {
+        let words = std.os.args()
+        if words.len() == 3 && words[0] == "host" {
+            host(words[1], std.num.parse_u64(words[2]) ?? 10)
+            return 0
+        }
+        if words.len() == 3 && words[0] == bloodmoon.mac.inject.HELPER_WORD {
+            helper((std.num.parse_u64(words[1]) ?? 0).to_i32(), words[2])
+            return 0
+        }
+        if words.len() == 1 && words[0] == "news" { return if news() { 0 } else { 1 } }
+        std.sys.Stdio.eprintln("injectproof host FOLDER SECONDS | news")
+        2
+    }
+}
+
+priv fn host(folder: str, seconds: u64) needs { std.sys.Fs, std.sys.Process, bloodmoon.mac.inject.Lines, bloodmoon.seams.PacketClock } {
+    let me = std.sys.Process.self_path() ?? ""
+    let arguments = bloodmoon.mac.inject.helper_arguments(me)
+    arguments.push(folder.clone())
+    provide { bloodmoon.mac.sight.MadeUpSight, FilePress("$folder/host.log"), bloodmoon.mac.inject.HelperGuard(me, arguments), NoFront, OneScreen, bloodmoon.mac.inject.CarefulInjector, bloodmoon.mac.hands.MacHands } {
+        let end = bloodmoon.seams.PacketClock.now_us() + seconds * 1_000_000
+        let pressed = false
+        while bloodmoon.seams.PacketClock.now_us() < end {
+            bloodmoon.mac.hands.HandsCare.settle()
+            if !pressed && bloodmoon.mac.hands.MacInjector.may_type() {
+                bloodmoon.seams.HostInput.apply(.Key { usage: 0xE1, down: true })
+                bloodmoon.seams.HostInput.apply(.Key { usage: 0x04, down: true })
+                bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at: bloodmoon.wire.Spot { x: 0, y: 0 } })
+                add("$folder/host.log", "pressed")
+                pressed = true
+            }
+            let _ = bloodmoon.mac.inject.Lines.sleep(10_000)
+        }
+    }
+}
+
+priv fn helper(host: i32, folder: str) needs { std.sys.Fs, std.Unsafe, bloodmoon.mac.inject.Lines, bloodmoon.seams.PacketClock } {
+    add("$folder/helper.log", "begins")
+    provide { bloodmoon.mac.sight.MadeUpSight, FilePress("$folder/helper.log"), bloodmoon.mac.inject.SocketLine(0, .Some(host)), bloodmoon.mac.inject.HelperInjector } { bloodmoon.mac.inject.help() }
+    add("$folder/helper.log", "ends")
+}
+
+/// On the first thread, with its main run loop, as in the host.
+priv fn news() -> bool needs { std.Unsafe, std.sys.Stdio, Post, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System, bloodmoon.seams.PacketClock } {
+    let lock = bloodmoon.mac.sight.new_news()
+    provide { bloodmoon.mac.sight.SystemSession, bloodmoon.mac.sight.SystemSight(bloodmoon.mac.sight.System.me(), lock), bloodmoon.mac.inject.SocketLine(0, .None) } {
+        let before = bloodmoon.mac.sight.Sight.may_be_seen()
+        bloodmoon.mac.sight.watch_for(lock, c"com.hortonsoftware.bloodmoon.proof.locked", c"com.hortonsoftware.bloodmoon.proof.unlocked")
+        let watched = bloodmoon.mac.sight.Sight.may_be_seen()
+        Post.post(Post.center(), Post.string(.None, c"com.hortonsoftware.bloodmoon.proof.locked", 0x0800_0100), .None, .None, true)
+        bloodmoon.mac.inject.HostLine.rest(500_000)
+        let locked = bloodmoon.mac.sight.Sight.may_be_seen()
+        Post.post(Post.center(), Post.string(.None, c"com.hortonsoftware.bloodmoon.proof.unlocked", 0x0800_0100), .None, .None, true)
+        bloodmoon.mac.inject.HostLine.rest(500_000)
+        let unlocked = bloodmoon.mac.sight.Sight.may_be_seen()
+        let front = bloodmoon.mac.inject.new_front()
+        let listens = bloodmoon.mac.inject.watch(front)
+        bloodmoon.mac.inject.HostLine.rest(500_000)
+        std.sys.Stdio.eprintln("seen before watching: $before, watching: $watched, told of a lock: $locked, told of its end: $unlocked")
+        provide { bloodmoon.mac.inject.FrontNews(front) } {
+            std.sys.Stdio.eprintln("listens for the program in front: $listens, it is a terminal: ${bloodmoon.mac.inject.Front.has_terminal()}, double click: ${bloodmoon.mac.inject.Front.double_click_us()} us")
+        }
+        // Without an open session at this Mac all of them are no, and then this says nothing.
+        !before && watched && !locked && unlocked && listens
+    }
+}

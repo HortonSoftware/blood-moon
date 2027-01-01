@@ -1,0 +1,32 @@
+/// Mac: presses keys on this Mac, and the helper that lets go of them when the host is gone. Alone in a package, so that no test can press one by mistake:
+/// only `SystemPress` does, and no test ever provides it.
+Package {
+    name: "bloodmoon.mac.inject"
+    deps: [
+        Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" }, Dep { name: "bloodmoon.mac.capture" },
+        Dep { name: "bloodmoon.mac.sight", allow_ffi: true }, Dep { name: "bloodmoon.mac.hands", allow_ffi: true },
+    ]
+    test_caps: [.Fs, .Env]
+    test_deps: [Dep { name: "bloodmoon.sim" }, Dep { name: "bloodmoon.mac.decode", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            // The line between host and helper, and the helper's start.
+            "socketpair", "setsockopt", "fcntl", "send", "recv", "poll", "close", "kill", "waitpid", "getppid", "getpid", "usleep", "posix_spawn",
+            "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "posix_spawnattr_setpgroup", "posix_spawnattr_setsigdefault", "posix_spawnattr_setsigmask",
+            "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addopen",
+            "kCFRunLoopDefaultMode", "CFRunLoopRunInMode",
+            // Keys and mouse.
+            "CGEventSourceCreate", "CGEventSourceGetKeyboardType", "CGEventSourceSetLocalEventsSuppressionInterval", "CGEventSourceSetLocalEventsFilterDuringSuppressionState",
+            "CGEventSourceKeyState", "CGEventSourceButtonState", "CGEventCreate", "CGEventCreateKeyboardEvent", "CGEventCreateMouseEvent", "CGEventCreateScrollWheelEvent2",
+            "CGEventKeyboardSetUnicodeString", "CGEventSetFlags", "CGEventSetIntegerValueField", "CGEventGetLocation", "CGEventPost", "CGPreflightPostEventAccess",
+            "KBGetLayoutType", "CFRelease",
+            // Only tests call these. They read an event that was made and never sent.
+            "CGEventGetType", "CGEventGetFlags", "CGEventGetIntegerValueField", "CGEventKeyboardGetUnicodeString", "CGEventSourceGetLocalEventsSuppressionInterval",
+            // The program in front.
+            "bloodmoon_mac_front", "calloc", "NSWorkspace", "NSEvent", "NSObject", "sharedWorkspace", "frontmostApplication", "bundleIdentifier", "UTF8String", "doubleClickInterval",
+            "notificationCenter", "addObserver:selector:name:object:", "new", "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod", "class_addIvar", "sel_registerName",
+            "object_setInstanceVariable", "object_getInstanceVariable", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "NSWorkspaceDidActivateApplicationNotification",
+        ]
+        macos: Link { frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreFoundation"] }
+    }
+}

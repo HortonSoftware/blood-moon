@@ -1,0 +1,350 @@
+/// Everything here goes to stand-ins. No test provides `SystemPress`, which alone presses keys.
+namespace bloodmoon.mac.inject
+
+priv const SHIFT: bloodmoon.mac.hands.Hold = .Key(0x38)
+priv const KEY_A: bloodmoon.mac.hands.Hold = .Key(0x00)
+priv const LEFT: bloodmoon.mac.hands.Hold = .Button(.Left)
+
+priv fn strike(what: bloodmoon.mac.hands.Hold, down: bool) -> bloodmoon.mac.hands.Act {
+    match what {
+        .Key(code) => .Key(bloodmoon.keys.MacKey { code, down, again: false, flags: 0 })
+        .Button(button) => .Button { button, down, x: 3.0, y: 4.0, clicks: 1, flags: 0 }
+    }
+}
+/// What was sent since the last call, in short.
+priv fn told() -> str needs { bloodmoon.mac.hands.Noted } { std.text.join([a.brief() for a in bloodmoon.mac.hands.Noted.take()], " ") }
+
+// ---- The helper, with a line that follows a plan
+
+priv enum Step { Say(Vec<Word>), Nothing(u64), End }
+/// What happens while the helper waits after the host's end.
+@derive(Copy)
+priv enum Turn { Unlock, Hearing, NoFingers, Permission }
+
+priv struct Plan { steps: Vec<Step>, turns: Vec<(u64, Turn)>, rests: u64, greeted: bool, asked_us: Vec<u64> }
+priv fn no_plan() -> Plan { Plan { steps: [], turns: [], rests: 0, greeted: false, asked_us: [] } }
+priv service Planned { fn plan(move steps: Vec<Step>, move turns: Vec<(u64, Turn)>); fn rests() -> u64; fn greeted() -> bool; }
+priv layer PlannedLine: HostLine, Planned needs { bloodmoon.sim.ClockControl, bloodmoon.mac.sight.SightControl, bloodmoon.mac.hands.Noted } {
+    let plan: std.sync.Shared<std.sync.Mutex<Plan>> = std.sync.Shared.new_mutex<Plan>(no_plan())
+    fn plan(move steps: Vec<Step>, move turns: Vec<(u64, Turn)>) {
+        let next = Plan { steps, turns, ..no_plan() }
+        std.sync.Shared.with_mutex<Plan, ()>(plan, { mut p => p = next.clone() })
+    }
+    fn rests() -> u64 { std.sync.Shared.with_mutex<Plan, u64>(plan, { mut p => p.rests }) }
+    fn greeted() -> bool { std.sync.Shared.with_mutex<Plan, bool>(plan, { mut p => p.greeted }) }
+    fn greet() { std.sync.Shared.with_mutex<Plan, ()>(plan, { mut p => p.greeted = true }) }
+    fn hear(wait_us: u64) -> Heard {
+        let step = std.sync.Shared.with_mutex<Plan, Step>(plan, { mut p => if p.steps.is_empty() { .End } else { let s = p.steps[0].clone(); let _ = p.steps.try_remove(0); s } })
+        match step {
+            .Say(words) => .Words(words.clone())
+            .Nothing(us) => { assert us <= wait_us; bloodmoon.sim.ClockControl.advance(us); .Quiet }
+            .End => .Gone
+        }
+    }
+    fn rest(us: u64) {
+        bloodmoon.sim.ClockControl.advance(us)
+        let turns = std.sync.Shared.with_mutex<Plan, Vec<Turn>>(plan, { mut p => { p.rests += 1; [t.1 for t in p.turns if t.0 == p.rests] } })
+        for t in turns {
+            match t {
+                .Unlock => bloodmoon.mac.sight.SightControl.set_seen(true)
+                .Hearing => bloodmoon.mac.hands.Noted.set_deaf(false)
+                .NoFingers => bloodmoon.mac.hands.Noted.set_fingers([])
+                .Permission => bloodmoon.mac.hands.Noted.set_may_type(true)
+            }
+        }
+    }
+}
+
+/// The host pressed these before it told that they are down. Nobody hears of it in the test.
+priv fn pressed(all: [bloodmoon.mac.hands.Hold]) needs { bloodmoon.mac.hands.MacInjector, bloodmoon.mac.hands.Noted } {
+    for what in all { bloodmoon.mac.hands.MacInjector.send(strike(what, true)) }
+    let _ = bloodmoon.mac.hands.Noted.take()
+}
+
+test "the helper lets go of what is down and of nothing else, the last pressed first" {
+    for answers in [true, false] {
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+            bloodmoon.mac.hands.Noted.set_answers(answers)
+            pressed([SHIFT, LEFT])
+            Planned.plan([.Say([.Down(SHIFT), .Down(KEY_A), .Up(KEY_A)]), .Say([.Down(LEFT), .Here]), .Nothing(250_000), .End], [])
+            help()
+            // Without answers the first ones don't count as seen, so each is sent once more.
+            assert Planned.greeted() && told() == (if answers { "-Left1 -56" } else { "-Left1 -56 -Left1 -56" })
+            assert bloodmoon.mac.hands.Noted.down().is_empty() && Planned.rests() <= 2
+        }
+    }
+    // A host that never had anything down.
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+        Planned.plan([.Nothing(5_000_000), .Nothing(5_000_000), .End], [])
+        help()
+        assert told() == "" && Planned.rests() == 0
+    }
+}
+
+test "a host that says nothing for three seconds loses its keys, and one that goes on says so" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+        pressed([SHIFT])
+        let steps: Vec<Step> = [.Say([.Down(SHIFT)])]
+        for _ in 0..5u64 {
+            for _ in 0..11u64 { steps.push(.Nothing(250_000)) }
+            steps.push(.Say([.Here]))
+        }
+        steps.push(.Say([.Up(SHIFT)]))
+        for _ in 0..5u64 { steps.push(.Nothing(5_000_000)) }
+        Planned.plan(move steps, [])
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, false))
+        let _ = told()
+        help()
+        assert told() == ""
+        // The same without a word for longer. It is sent once, and not again and again.
+        pressed([SHIFT])
+        let long: Vec<Step> = [.Say([.Down(SHIFT)])]
+        for _ in 0..40u64 { long.push(.Nothing(250_000)) }
+        // It comes back, holds the key, and hangs again.
+        long.push(.Say([.Here]))
+        for _ in 0..40u64 { long.push(.Nothing(250_000)) }
+        long.push(.Say([.Up(SHIFT)]))
+        Planned.plan(move long, [])
+        help()
+        assert told() == "-56 -56" && bloodmoon.mac.hands.Noted.down().is_empty()
+    }
+}
+
+test "an end that went into the lock is sent again after unlocking" {
+    for answers in [true, false] {
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+            bloodmoon.mac.hands.Noted.set_answers(answers)
+            pressed([SHIFT, LEFT, KEY_A])
+            // The host let go of Shift and A itself, into the lock, and then it crashed.
+            bloodmoon.mac.hands.Noted.set_deaf(true)
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            Planned.plan([.Say([.Down(SHIFT), .Down(KEY_A), .Down(LEFT), .Up(SHIFT), .Up(KEY_A)]), .End], [(50, .Hearing), (50, .Unlock)])
+            help()
+            let all = bloodmoon.mac.hands.Noted.take()
+            for a in all { assert a is .Key(_) || a is .Button { .. } }
+            let after = [a.brief() for a in all[all.len() - (if answers { 3 } else { 2 })..]]
+            // Where nobody can say what is down, an ordinary key that the host let go of isn't sent again.
+            assert std.text.join(after, " ") == (if answers { "-Left1 -0 -56" } else { "-Left1 -56" })
+            assert bloodmoon.mac.hands.Noted.down() == (if answers { Vec<bloodmoon.mac.hands.Hold>.new() } else { [KEY_A] })
+            // And while it was locked nothing was sent again where nobody can say.
+            if !answers { assert all.len() == 4 }
+        }
+    }
+}
+
+test "the helper leaves a key to the finger that is on it, but not while the Mac is locked" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+        bloodmoon.mac.hands.Noted.set_fingers([SHIFT])
+        Planned.plan([.Say([.Down(SHIFT)]), .End], [])
+        help()
+        assert told() == "" && bloodmoon.mac.hands.Noted.down() == [SHIFT]
+        // Somebody types the password with Shift. That end stays behind the lock, and ours has to come after it.
+        bloodmoon.mac.hands.Noted.set_answers(false)
+        bloodmoon.mac.sight.SightControl.set_seen(false)
+        Planned.plan([.Say([.Down(SHIFT)]), .End], [(8, .NoFingers), (9, .Unlock)])
+        help()
+        // Once when the finger is gone, which the lock may have swallowed, and once after it.
+        assert told() == "-56 -56"
+    }
+}
+
+test "the helper gives up after a while" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+        pressed([SHIFT])
+        bloodmoon.mac.hands.Noted.set_deaf(true)
+        // Open, and it doesn't work: 2 seconds, or it would take the key from a new host.
+        let began = bloodmoon.seams.PacketClock.now_us()
+        Planned.plan([.Say([.Down(SHIFT)]), .End], [])
+        help()
+        assert bloodmoon.seams.PacketClock.now_us() - began < 3_000_000 && bloodmoon.mac.hands.Noted.take().len() > 5
+        // The permission never comes back: half a day.
+        bloodmoon.mac.hands.Noted.set_may_type(false)
+        let before = bloodmoon.seams.PacketClock.now_us()
+        Planned.plan([.Say([.Down(SHIFT)]), .End], [])
+        help()
+        assert bloodmoon.seams.PacketClock.now_us() - before >= 43_200_000_000 && Planned.rests() < 50_000
+    }
+}
+
+test "each word arrives as it was said, and nothing else is a word" {
+    let all: Vec<Word> = [.Here]
+    for code in 0..128u32 { all.push(.Down(.Key(code.to_u16()))); all.push(.Up(.Key(code.to_u16()))) }
+    for b in [bloodmoon.wire.Button.Left, .Right, .Middle, .Back, .Forward] { all.push(.Down(.Button(b))); all.push(.Up(.Button(b))) }
+    let known: u64 = 0
+    for w in all { let b = w.bytes(); assert b.len() == 2 && word_from(b[0], b[1]) == .Some(w) }
+    for kind in 0..256u64 { for which in 0..256u64 { if word_from(kind.to_u8(), which.to_u8()) is .Some(_) { known += 1 } } }
+    assert known == all.len()
+    // Cut anywhere, and after the first that isn't one nothing counts.
+    let ear = new_ear()
+    assert ear.take([1u8]).is_empty() && ear.take([0x38u8, 1]) == [Word.Down(SHIFT)] && ear.take([0u8, 99, 0, 2, 0]) == [Word.Down(KEY_A)]
+    assert ear.broken && ear.take([2u8, 0x38]).is_empty()
+    // A new helper that hears a ledger's words knows the same.
+    let (one, two) = (Ledger.new(), Ledger.new())
+    for w in [Word.Down(SHIFT), .Down(KEY_A), .Up(KEY_A), .Down(LEFT), .Up(LEFT), .Down(LEFT)] { one.hear(w) }
+    for w in one.words() { two.hear(w) }
+    assert one.held == [SHIFT, LEFT] && one.was == [KEY_A] && two.held == one.held && two.was == one.was
+}
+
+// ---- The host's side, with a made-up system
+
+priv struct Bench { log: Vec<str>, session: Vec<bloodmoon.mac.hands.Hold>, fingers: Vec<bloodmoon.mac.hands.Hold>, european: bool, shows: bool, may: bool, helper: bool, asked: u64 }
+priv fn new_bench() -> Bench { Bench { log: [], session: [], fingers: [], european: false, shows: true, may: true, helper: true, asked: 0 } }
+priv service Table { fn log() -> str; fn set(f: fn(mut Bench) -> ()); fn asked() -> u64; }
+priv layer MadeUpMac: Press, Guard, Front, Table {
+    let bench: std.sync.Shared<std.sync.Mutex<Bench>> = std.sync.Shared.new_mutex<Bench>(new_bench())
+    fn send(act: bloodmoon.mac.hands.Act) {
+        std.sync.Shared.with_mutex<Bench, ()>(bench, { mut b =>
+            b.log.push(act.brief())
+            let (what, down) = match act { .Key(k) => (bloodmoon.mac.hands.Hold.Key(k.code), k.down), .Button { button, down, .. } => (bloodmoon.mac.hands.Hold.Button(button), down), _ => return }
+            if !b.shows { return }
+            b.session.retain({ h => h != what })
+            if down { b.session.push(what) }
+        })
+    }
+    fn session_has(what: bloodmoon.mac.hands.Hold) -> bool { std.sync.Shared.with_mutex<Bench, bool>(bench, { mut b => b.session.contains(what) || b.fingers.contains(what) }) }
+    fn finger_has(what: bloodmoon.mac.hands.Hold) -> bool { std.sync.Shared.with_mutex<Bench, bool>(bench, { mut b => b.fingers.contains(what) }) }
+    fn is_european() -> bool { std.sync.Shared.with_mutex<Bench, bool>(bench, { mut b => b.european }) }
+    fn may_send() -> bool { std.sync.Shared.with_mutex<Bench, bool>(bench, { mut b => { b.asked += 1; b.may } }) }
+    fn pointer() -> (f64, f64) { (70.0, 80.0) }
+    fn is_there() -> bool { std.sync.Shared.with_mutex<Bench, bool>(bench, { mut b => b.helper }) }
+    fn tell(word: Word) -> bool {
+        std.sync.Shared.with_mutex<Bench, bool>(bench, { mut b =>
+            if !b.helper { return word is .Up(_) }
+            b.log.push(match word { .Down(.Key(c)) => "[+$c]", .Up(.Key(c)) => "[-$c]", .Down(.Button(_)) => "[+button]", .Up(.Button(_)) => "[-button]", .Here => "[here]" })
+            true
+        })
+    }
+    fn has_terminal() -> bool { false }
+    fn double_click_us() -> u64 { 500_000 }
+    fn log() -> str { std.sync.Shared.with_mutex<Bench, str>(bench, { mut b => { let l = std.text.join(b.log, " "); b.log.clear(); l } }) }
+    fn set(f: fn(mut Bench) -> ()) { std.sync.Shared.with_mutex<Bench, ()>(bench, { mut b => f(mut b) }) }
+    fn asked() -> u64 { std.sync.Shared.with_mutex<Bench, u64>(bench, { mut b => b.asked }) }
+}
+priv layer OneScreen: bloodmoon.mac.capture.Screens {
+    fn list() -> bloodmoon.wire.ScreenList { bloodmoon.wire.ScreenList { screens: [] } }
+    fn find(number: u16) -> Option<bloodmoon.mac.capture.Shown> {
+        if number != 0 && number != 4 { return .None }
+        .Some(bloodmoon.mac.capture.Shown { number: 4, display: 1, left: -100.0, top: 20.0, size: bloodmoon.picture.Size { width: 3840, height: 2160 }, scale: 2.0, is_main: true })
+    }
+    fn changes() -> u64 { 0 }
+}
+
+test "the helper knows of each key before it is pressed, and without a helper nothing goes down" {
+    provide { bloodmoon.sim.ManualClock, MadeUpMac, OneScreen, CarefulInjector } {
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, true))
+        bloodmoon.mac.hands.MacInjector.send(strike(LEFT, true))
+        bloodmoon.mac.hands.MacInjector.send(strike(LEFT, false))
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, false))
+        assert Table.log() == "[+56] +56 [+button] +Left1 -Left1 [-button] -56 [-56]"
+        // A repeat isn't said again, and is no way around the helper either.
+        let again: bloodmoon.mac.hands.Act = .Key(bloodmoon.keys.MacKey { code: 0, down: true, again: true, flags: 0 })
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, true))
+        bloodmoon.mac.hands.MacInjector.send(again)
+        assert Table.log() == "[+0] +0 =0"
+        Table.set({ mut b => b.helper = false })
+        assert !bloodmoon.mac.hands.MacInjector.may_type()
+        // An end goes through all the same.
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, false))
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, true))
+        bloodmoon.mac.hands.MacInjector.send(again)
+        bloodmoon.mac.hands.MacInjector.send(strike(LEFT, true))
+        assert Table.log() == "-0"
+        Table.set({ mut b => b.helper = true })
+        assert bloodmoon.mac.hands.MacInjector.may_type() && bloodmoon.mac.hands.MacInjector.screen(4) == .Some(bloodmoon.mac.hands.Ground { left: -100.0, top: 20.0, width: 3840, height: 2160, scale: 2.0 })
+        assert bloodmoon.mac.hands.MacInjector.screen(5) is .None
+    }
+}
+
+test "a key is up only for a Mac that has shown one of ours down" {
+    provide { bloodmoon.sim.ManualClock, MadeUpMac, OneScreen, CarefulInjector } {
+        // This Mac's state never shows our keys. So nobody can say.
+        Table.set({ mut b => b.shows = false })
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, true))
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, false))
+        assert bloodmoon.mac.hands.MacInjector.is_down(SHIFT) is .None
+        // A finger on the same key proves nothing, and neither does one that was down before ours.
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, true))
+        Table.set({ mut b => b.fingers = [SHIFT] })
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        assert bloodmoon.mac.hands.MacInjector.is_down(SHIFT) == .Some(true) && bloodmoon.mac.hands.MacInjector.is_held_here(SHIFT)
+        Table.set({ mut b => b.fingers = [] })
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, false))
+        assert bloodmoon.mac.hands.MacInjector.is_down(SHIFT) is .None
+        Table.set({ mut b => b.session = [SHIFT] })
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, true))
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        Table.set({ mut b => b.session = [] })
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, false))
+        assert bloodmoon.mac.hands.MacInjector.is_down(SHIFT) is .None
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, true))
+        Table.set({ mut b => b.session = [KEY_A] })
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        // Now it has shown an ordinary key. That says nothing of modifiers and buttons.
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, false))
+        Table.set({ mut b => b.session = [] })
+        assert bloodmoon.mac.hands.MacInjector.is_down(KEY_A) == .Some(false)
+        assert bloodmoon.mac.hands.MacInjector.is_down(SHIFT) is .None && bloodmoon.mac.hands.MacInjector.is_down(LEFT) is .None
+        // A quick one is seen at its end, without a round in between.
+        Table.set({ mut b => b.shows = true })
+        bloodmoon.mac.hands.MacInjector.send(strike(LEFT, true))
+        bloodmoon.mac.hands.MacInjector.send(strike(LEFT, false))
+        assert bloodmoon.mac.hands.MacInjector.is_down(LEFT) == .Some(false)
+    }
+}
+
+test "a key ends as the code that it began as, also when another keyboard was touched meanwhile" {
+    provide { bloodmoon.sim.ManualClock, MadeUpMac, OneScreen, CarefulInjector } {
+        let section: bloodmoon.mac.hands.Hold = .Key(0x0A)
+        Table.set({ mut b => b.european = true })
+        bloodmoon.mac.hands.MacInjector.send(strike(section, true))
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        Table.set({ mut b => b.european = false })
+        assert bloodmoon.mac.hands.MacInjector.is_down(section) == .Some(true)
+        bloodmoon.mac.hands.MacInjector.send(strike(section, false))
+        assert Table.log() == "[+50] +50 -50 [-50]" && bloodmoon.mac.hands.MacInjector.is_down(section) == .Some(false)
+        bloodmoon.mac.hands.MacInjector.send(strike(section, true))
+        bloodmoon.mac.hands.MacInjector.send(strike(section, false))
+        assert Table.log() == "[+10] +10 -10 [-10]"
+    }
+}
+
+test "when the helper is gone, the hands let go of everything and wait for the next one" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpMac, OneScreen, CarefulInjector, bloodmoon.mac.hands.MacHands } {
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0xE1, down: true })
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0x04, down: true })
+        assert Table.log() == "[+56] +56 [+0] +0"
+        Table.set({ mut b => b.helper = false })
+        bloodmoon.mac.hands.HandsCare.settle()
+        assert Table.log() == "-0 -56"
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0x05, down: true })
+        assert Table.log() == ""
+        Table.set({ mut b => b.helper = true })
+        bloodmoon.seams.HostInput.apply(.Key { usage: 0x06, down: true })
+        assert Table.log() == "[+8] +8"
+        // The permission is asked for now and then, and not at each event.
+        let before = Table.asked()
+        for _ in 0..100u64 { bloodmoon.seams.HostInput.apply(.CapsLock(false)) }
+        assert Table.asked() == before
+        Table.set({ mut b => b.may = false })
+        bloodmoon.sim.ClockControl.advance(250_000)
+        bloodmoon.mac.hands.HandsCare.settle()
+        assert Table.log() == "-8 [-8]"
+    }
+}
+
+test "the helper's injector presses nothing, whatever it is told" {
+    provide { MadeUpMac, HelperInjector } {
+        for what in [SHIFT, KEY_A, LEFT] { bloodmoon.mac.hands.MacInjector.send(strike(what, true)) }
+        bloodmoon.mac.hands.MacInjector.send(.Text("x"))
+        bloodmoon.mac.hands.MacInjector.send(.Move { x: 1.0, y: 1.0, held: .None, flags: 0 })
+        bloodmoon.mac.hands.MacInjector.send(.Scroll { across: 1, down: 1, flags: 0 })
+        assert Table.log() == ""
+        for what in [SHIFT, LEFT] { bloodmoon.mac.hands.MacInjector.send(strike(what, false)) }
+        assert Table.log() == "-56 -Left1" && bloodmoon.mac.hands.MacInjector.is_down(SHIFT) is .None
+    }
+}
+
+test "the programs that count as a terminal" {
+    assert is_terminal("com.apple.Terminal") && is_terminal("com.googlecode.iterm2") && !is_terminal("com.apple.TextEdit") && !is_terminal("") && !is_terminal("com.apple")
+}

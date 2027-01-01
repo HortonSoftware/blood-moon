@@ -1,0 +1,98 @@
+/// The program in front, and the Mac's own time for a double click. Both are brought up to date only on the program's first thread, in its main run loop:
+/// `watch` listens there and leaves them in two words, and `FrontNews` reads those on the other thread.
+namespace bloodmoon.mac.inject
+
+/// Any Objective-C object.
+@derive(Copy) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+pub extern service Apps {
+    fn new_memory(count: u64, size: u64) -> u64 = "calloc"
+    @objc_class("NSWorkspace") fn workspace_class() -> Obj
+    @objc_class("NSEvent") fn event_class() -> Obj
+    @objc_class("NSObject") fn object_class() -> Obj
+    @objc("sharedWorkspace") fn workspace(c: Obj) -> Obj
+    @objc("frontmostApplication") fn front(w: Obj) -> Option<Obj>
+    @objc("bundleIdentifier") fn name(app: Obj) -> Option<Obj>
+    @objc("UTF8String") fn utf8(s: Obj) -> std.ffi.CStr
+    @objc("doubleClickInterval") fn double_click(c: Obj) -> f64
+    @objc("notificationCenter") fn center(w: Obj) -> Obj
+    @objc("addObserver:selector:name:object:") fn observe(c: Obj, who: Obj, call: Obj, name: Obj, object: Option<Obj>)
+    @c_symbol("NSWorkspaceDidActivateApplicationNotification") fn activated() -> std.ffi.Ptr<Obj>
+    @objc("new") fn make(c: Obj) -> Obj
+    fn new_class(parent: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    fn add_field(c: Obj, name: std.ffi.CStr, size: u64, align: u8, about: std.ffi.CStr) -> bool = "class_addIvar"
+    fn add_method(c: Obj, name: Obj, call: std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>, about: std.ffi.CStr) -> bool = "class_addMethod"
+    fn finish(c: Obj) = "objc_registerClassPair"
+    fn selector(name: std.ffi.CStr) -> Obj = "sel_registerName"
+    fn set_field(o: Obj, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
+    fn get_field(o: Obj, name: std.ffi.CStr, mut out: u64) -> u64 = "object_getInstanceVariable"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop"
+    @c_symbol("bloodmoon_mac_front") fn on_front() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>) -> ()>
+}
+
+/// Terminals, where Ctrl stays Control. The first two are Apple's and iTerm2's. The names are from memory, but for Apple's.
+priv const TERMINALS: [str; 10] = [
+    "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "dev.warp.Warp-Stable",
+    "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio",
+]
+/// `name` is a program's bundle identifier.
+pub fn is_terminal(name: str) -> bool {
+    for t in TERMINALS { if t == name { return true } }
+    false
+}
+
+priv const TERMINAL_AT: u64 = 0
+priv const DOUBLE_CLICK_AT: u64 = 4
+/// What a Mac has that nobody changed.
+pub const USUAL_DOUBLE_CLICK_US: u64 = 500_000
+
+/// Two words, all zero. Good for as long as the program runs, and never given back.
+pub fn new_front() -> u64 needs { Apps } { Apps.new_memory(1, 8) }
+
+/// From now on `front` is kept up to date. Call it once, on the first thread, before the main run loop begins. False when it can't be: then no program counts as
+/// a terminal.
+pub fn watch(front: u64) -> bool needs { std.Unsafe, Apps } {
+    let pool = Apps.pool_push()
+    defer Apps.pool_pop(pool)
+    let .Some(class) = Apps.new_class(Apps.object_class(), c"BloodmoonFront", 0) else { return false }
+    let call = Apps.selector(c"bloodmoonFront:")
+    let good = Apps.add_field(class, c"front", 8, 3, c"Q") && Apps.add_method(class, call, Apps.on_front(), c"v@:@")
+    Apps.finish(class)
+    if !good { return false }
+    // It stays, as its memory does.
+    let who = Apps.make(class)
+    if Apps.set_field(who, c"front", front) == 0 { return false }
+    Apps.observe(Apps.center(Apps.workspace(Apps.workspace_class())), who, call, Apps.activated().read(), .None)
+    look_in_front(front)
+    true
+}
+
+@c_fn("bloodmoon_mac_front")
+pub fn on_front(who: Obj, _name: Obj, _note: Option<Obj>) {
+    provide { std.Unsafe, Apps } {
+        let pool = Apps.pool_push()
+        let front: u64 = 0
+        let _ = Apps.get_field(who, c"front", mut front)
+        if front != 0 { look_in_front(front) }
+        Apps.pool_pop(pool)
+    }
+}
+
+priv fn look_in_front(front: u64) needs { std.Unsafe, Apps } {
+    let terminal = false
+    if Apps.front(Apps.workspace(Apps.workspace_class())) is .Some(app) && Apps.name(app) is .Some(name) { terminal = is_terminal(Apps.utf8(name).to_str() ?? "") }
+    std.ffi.MutPtr.from_raw<u32>(front + TERMINAL_AT).write(if terminal { 1 } else { 0 })
+    let seconds = Apps.double_click(Apps.event_class())
+    std.ffi.MutPtr.from_raw<u32>(front + DOUBLE_CLICK_AT).write(if seconds > 0.0 && seconds < 60.0 { (seconds * 1_000_000.0).to_u32() } else { 0 })
+}
+
+/// `front` is what `watch` was given on the first thread.
+pub layer FrontNews(front: u64): Front needs { std.Unsafe } {
+    fn has_terminal() -> bool { std.ffi.MutPtr.from_raw<u32>(front + TERMINAL_AT).read() != 0 }
+    fn double_click_us() -> u64 {
+        let us = std.ffi.MutPtr.from_raw<u32>(front + DOUBLE_CLICK_AT).read().to_u64()
+        if us == 0 { USUAL_DOUBLE_CLICK_US } else { us }
+    }
+}

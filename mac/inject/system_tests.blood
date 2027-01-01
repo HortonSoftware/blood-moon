@@ -1,0 +1,228 @@
+/// With real processes and real sockets, and the noted injector. The hosts and helpers here are short scripts for `/bin/sh` whose standard input is the line.
+/// The events are made and looked at, and never sent.
+namespace bloodmoon.mac.inject
+
+priv fn script(text: str) -> Vec<str> { ["/bin/sh", "-c", text.clone()] }
+/// What a word is for `printf`.
+priv fn says(words: [Word]) -> str {
+    let out = ""
+    for w in words { for b in w.bytes() { out = "$out\\${b / 64}${b / 8 % 8}${b % 8}" } }
+    "printf '$out' >&0"
+}
+
+/// Starts a script.
+priv fn begin(text: str) -> Child needs { Lines } {
+    let c = start("/bin/sh", script(text)) ?? Child { pid: -1, line: -1 }
+    assert c.pid > 1
+    c
+}
+
+/// A host that is this script, and the helper's whole life here. Gives what the helper let go of, and how long all of it took.
+priv fn with_host(text: str) -> (str, u64) needs { std.Unsafe, Lines, bloodmoon.seams.PacketClock, bloodmoon.mac.hands.MacInjector, bloodmoon.mac.hands.Noted, bloodmoon.mac.sight.Sight } {
+    for what in [SHIFT, KEY_A, LEFT] { bloodmoon.mac.hands.MacInjector.send(strike(what, true)) }
+    let _ = told()
+    let host = begin(text)
+    let began = bloodmoon.seams.PacketClock.now_us()
+    provide { SocketLine(host.line, .None) } { help() }
+    let took = bloodmoon.seams.PacketClock.now_us() - began
+    let status: i32 = 0
+    let _ = Lines.kill(host.pid, KILL)
+    let _ = Lines.reap(host.pid, mut status, 0)
+    shut(host.line)
+    (told(), took)
+}
+
+priv const ALL_DOWN: [Word; 3] = [.Down(.Key(0x38)), .Down(.Key(0x00)), .Down(.Button(.Left))]
+
+@target(os: "macos")
+test "when the pipe closes, the helper lets go of what is down" {
+    provide { std.Unsafe, Lines, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector } {
+        // Killed in the middle, without a last word.
+        let (killed, _) = with_host("${says(ALL_DOWN)}; sleep 0.3; kill -9 $$$$; sleep 60")
+        assert killed == "-Left1 -0 -56" && bloodmoon.mac.hands.Noted.down().is_empty()
+        // Ended in order, with one key let go of before.
+        let (ended, _) = with_host("${says(ALL_DOWN)}; ${says([.Up(KEY_A)])}; exit 0")
+        assert ended == "-Left1 -56 -0" || ended == "-Left1 -56"
+    }
+}
+
+@target(os: "macos")
+test "a host that hangs loses its keys before it is killed, and after that the helper ends" {
+    provide { std.Unsafe, Lines, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector } {
+        // It stops, as with a debugger, and is killed 5 seconds later. Its keys are let go of after 3, and for safety again at the end.
+        let (acts, took) = with_host("(sleep 5; kill -9 $$$$) & ${says(ALL_DOWN)}; kill -STOP $$$$; sleep 60")
+        assert acts == "-Left1 -0 -56 -Left1 -0 -56" && took >= 4_500_000
+    }
+}
+
+@target(os: "macos")
+test "the line may stay open after the host's end, and its helper still notices" {
+    provide { std.Unsafe, Lines, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector } {
+        let ends: Vec<i32> = [-1, -1]
+        assert Lines.pair(1, 1, 0, mut ends) == 0
+        // Our own end stays open, as in another program of the host's, but our parent isn't process 1, which the helper was told to look for.
+        provide { SocketLine(ends[0], .Some(1)) } { assert HostLine.hear(1000) is .Gone }
+        provide { SocketLine(ends[0], .Some(Lines.parent())) } { assert HostLine.hear(1000) is .Quiet }
+        for s in ends { shut(s) }
+    }
+}
+
+/// Asks the guard in rounds of 10 ms, for 10 seconds at most.
+priv fn until_there(wanted: bool) -> bool needs { Guard, Lines } {
+    for _ in 0..1000u64 {
+        if Guard.is_there() == wanted { return true }
+        let _ = Lines.sleep(10_000)
+    }
+    false
+}
+priv fn read_when_there(path: str, len: u64) -> Vec<u8> needs { std.sys.Fs, Lines } {
+    for _ in 0..1000u64 {
+        let text = std.sys.Fs.read_text(path) ?? ""
+        if text.len() >= len { return std.bytes.of_str(text).clone() }
+        let _ = Lines.sleep(10_000)
+    }
+    []
+}
+priv fn bytes_of(words: [Word]) -> Vec<u8> { let out: Vec<u8> = []; for w in words { out.push_bytes(w.bytes()) }; out }
+
+@target(os: "macos")
+test "a helper that is gone is replaced, and the next one hears what is down" {
+    provide { std.sys.Host, Lines, bloodmoon.sim.ManualClock } {
+        let folder = std.r#test.TempDir.new()?
+        let text = "n=1; [ -e ${folder.path()}/1 ] && n=2; printf 'B\\001' >&0; exec head -c 6 > ${folder.path()}/$$n"
+        provide { HelperGuard("/bin/sh", script(text)) } {
+            bloodmoon.sim.ClockControl.advance(1_000_000)
+            // Before it is ready nothing may go down.
+            assert !Guard.tell(.Down(SHIFT))
+            assert until_there(true)
+            for w in ALL_DOWN { assert Guard.tell(w) }
+            assert read_when_there("${folder.path()}/1", 6) == bytes_of(ALL_DOWN)
+            // It ends after those six bytes.
+            assert until_there(false) && !Guard.tell(.Down(KEY_A))
+            // Said while nobody is there, and not lost.
+            assert Guard.tell(.Up(KEY_A))
+            let _ = Lines.sleep(50_000)
+            assert !Guard.is_there()
+            bloodmoon.sim.ClockControl.advance(1_000_000)
+            assert until_there(true)
+            assert read_when_there("${folder.path()}/2", 6) == bytes_of([.Up(KEY_A), .Down(SHIFT), .Down(LEFT)])
+        }
+        std.r#test.TempDir.close(move folder)?
+    }
+}
+
+@target(os: "macos")
+test "a helper that can't start, doesn't answer or is another version's is none" {
+    provide { Lines, bloodmoon.sim.ManualClock } {
+        bloodmoon.sim.ClockControl.advance(1_000_000)
+        provide { HelperGuard("/nowhere/bloodmoon", helper_arguments("/nowhere/bloodmoon")) } { assert !Guard.is_there() && !Guard.tell(.Down(SHIFT)) && Guard.tell(.Up(SHIFT)) }
+        for text in ["printf 'B\\002' >&0; exec sleep 2", "exec sleep 2"] {
+            provide { HelperGuard("/bin/sh", script(text)) } {
+                for _ in 0..30u64 { assert !Guard.is_there() && !Guard.tell(.Down(SHIFT)); let _ = Lines.sleep(10_000) }
+            }
+        }
+    }
+}
+
+@target(os: "macos")
+test "a helper that reads nothing holds nobody up, and then nothing more goes down" {
+    provide { Lines, bloodmoon.sim.ManualClock, bloodmoon.mac.decode.HostTime } {
+        bloodmoon.sim.ClockControl.advance(1_000_000)
+        provide { HelperGuard("/bin/sh", script("printf 'B\\001' >&0; exec sleep 5")) } {
+            assert until_there(true)
+            let began = bloodmoon.mac.decode.HostTime.nanoseconds(4)
+            let taken: u64 = 0
+            while taken < 1_000_000 && Guard.tell(.Down(SHIFT)) { taken += 1 }
+            assert taken > 100 && taken < 1_000_000
+            assert bloodmoon.mac.decode.HostTime.nanoseconds(4) - began < 2_000_000_000
+            assert !Guard.tell(.Down(KEY_A)) && !Guard.is_there()
+        }
+    }
+}
+
+@target(os: "macos")
+test "the helper has a process group of its own and inherits nothing but the line" {
+    provide { std.sys.Host, Lines } {
+        let folder = std.r#test.TempDir.new()?
+        // Like the host's lock and its socket: two that a program would inherit.
+        let more: Vec<i32> = [-1, -1]
+        assert Lines.pair(1, 1, 0, mut more) == 0
+        let open = "for n in ${more[0]} ${more[1]} 3 4 5 6 7 8 9; do if { true >&$$n; } 2>/dev/null; then printf ' %s' $$n; fi; done"
+        let file = "${folder.path()}/out"
+        let c = begin("{ printf '%s %s' $$$$ $$(ps -o pgid= -p $$$$); $open; printf ' end'; } > $file.new; mv $file.new $file")
+        let said = std.text.from_utf8_lossy(read_when_there(file, 1))
+        assert said == "${c.pid} ${c.pid} end"
+        let status: i32 = 0
+        let _ = Lines.reap(c.pid, mut status, 0)
+        for s in [c.line, more[0], more[1]] { shut(s) }
+        std.r#test.TempDir.close(move folder)?
+    }
+}
+
+// ---- Events, made and not sent
+
+priv fn key(code: u16, down: bool, again: bool, flags: u64) -> bloodmoon.mac.hands.Act { .Key(bloodmoon.keys.MacKey { code, down, again, flags }) }
+/// Type, flags, clicks, button, code and repeat.
+priv fn seen(source: Option<Thing>, act: bloodmoon.mac.hands.Act) -> Vec<(u32, u64, i64, i64, i64, i64)> needs { Keys } {
+    let out: Vec<(u32, u64, i64, i64, i64, i64)> = []
+    for e in made(source, act) {
+        out.push((Keys.kind(e), Keys.flags(e), Keys.get(e, CLICKS), Keys.get(e, 3), Keys.get(e, 9), Keys.get(e, AGAIN)))
+        Keys.release(e)
+    }
+    out
+}
+
+@target(os: "macos")
+test "each act is the system's own event, and it isn't sent" {
+    provide { Keys } {
+        let s = open_source()
+        assert s is .Some(_) && Keys.held_back(s) == 0.0
+        // 10 and 11 are keys, and 12 is a change of the flags.
+        let a = seen(s, key(0, true, false, 0x20002))
+        assert a.len() == 1 && a[0].0 == 10 && a[0].1 == 0x20002 && a[0].4 == 0 && a[0].5 == 0
+        let b = seen(s, key(0x7B, true, true, 0xA00000))
+        assert b[0].0 == 10 && b[0].1 == 0xA00000 && b[0].4 == 0x7B && b[0].5 == 1
+        assert seen(s, key(0, false, false, 0))[0].0 == 11
+        for code in 0x36..=0x3Eu64 { if code != 0x39 { for down in [true, false] { assert seen(s, key(code.to_u16(), down, false, 0))[0].0 == 12 && is_modifier(code.to_u16()) } } }
+
+        let kinds: Vec<(bloodmoon.wire.Button, u32, u32, u32)> = [(.Left, 1, 2, 6), (.Right, 3, 4, 7), (.Middle, 25, 26, 27), (.Back, 25, 26, 27), (.Forward, 25, 26, 27)]
+        for k in kinds {
+            let down = seen(s, .Button { button: k.0, down: true, x: 5.25, y: 6.5, clicks: 2, flags: 0x100008 })
+            let up = seen(s, .Button { button: k.0, down: false, x: 5.25, y: 6.5, clicks: 2, flags: 0 })
+            let drag = seen(s, .Move { x: 1.0, y: 2.0, held: .Some(k.0), flags: 0 })
+            assert down[0].0 == k.1 && down[0].1 == 0x100008 && down[0].2 == 2 && down[0].3 == button_number(k.0).to_i64()
+            assert up[0].0 == k.2 && up[0].2 == 2 && up[0].3 == button_number(k.0).to_i64() && drag[0].0 == k.3 && drag[0].3 == button_number(k.0).to_i64()
+        }
+        let move_ = made(s, .Move { x: -1000.25, y: 20.5, held: .None, flags: 0 })
+        assert Keys.kind(move_[0]) == 5 && Keys.place(move_[0]) == Point { x: -1000.25, y: 20.5 }
+        // Fields 96 and 97 are points: the first wheel, which is up and down, and the second.
+        let wheel = made(s, .Scroll { across: -7, down: 40, flags: 0 })
+        assert Keys.kind(wheel[0]) == 22 && Keys.get(wheel[0], 96) == 40 && Keys.get(wheel[0], 97) == -7 && Keys.get(wheel[0], 88) == 1
+        for e in [move_[0], wheel[0]] { Keys.release(e) }
+        close_source(s)
+    }
+}
+
+@target(os: "macos")
+test "a text goes down and up with its own characters and without flags" {
+    provide { Keys } {
+        let s = open_source()
+        // One of four bytes, two units each, so that the cut after 20 would be in the middle of one.
+        for text in ["ß", "e\u{301}", "x\u{1F468}\u{200D}\u{1F469}\u{1F467}\u{1F468}\u{1F469}\u{1F467}\u{1F468}\u{1F469}\u{1F467}\u{1F468}\u{1F469}\u{1F467}"] {
+            let whole: Vec<u16> = []
+            let events = made(s, .Text(text.clone()))
+            for i in 0..events.len() {
+                let units: Vec<u16> = [0u16; 40].to_vec()
+                let count: u64 = 0
+                Keys.text(events[i], 40, mut count, mut units)
+                assert Keys.kind(events[i]) == (if i % 2 == 0 { 10u32 } else { 11u32 }) && Keys.flags(events[i]) == 0 && count <= MOST_UNITS
+                // A half of a character is never first.
+                assert units[0] < 0xDC00 || units[0] >= 0xE000
+                if i % 2 == 0 { for u in units[..count] { whole.push(u) } }
+                Keys.release(events[i])
+            }
+            assert whole == std.utf16.utf8_to_utf16(text)
+        }
+        close_source(s)
+    }
+}

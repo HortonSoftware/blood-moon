@@ -104,8 +104,8 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | `mac/encode` | VideoToolbox and the layer `MacSource` | system | declared, K |
 | `pkg/keys` | `to_mac`, `MacTyping` | pure | built |
 | `mac/hands` | `MacHands` and a noted injector | pure | built |
-| `mac/sight` | Whether the screen may be seen and keys pressed now. Reading the signs is pure | pure, and asking is system | the pure part built, asking L |
-| `mac/inject` | The real injector and the helper, alone, so that no test can press a key by mistake | system | L |
+| `mac/sight` | Whether the screen may be seen and keys pressed now. Reading the signs is pure | pure, and asking is system | built. A real lock was never tried |
+| `mac/inject` | The real injector and the helper, alone, so that no test can press a key by mistake | system | built. The helper was tried with real processes (`mac/injectproof`), and no real key was ever pressed |
 | `pkg/sim` | `ClipSource`: a recorded clip as a screen | pure | built |
 | `mac/share` | The first program | joins | N1 |
 | `mac/host` | The host as launchd starts it. Built: the files, why it ends (`Life`, `End`), and the window's side (`Switch`). Missing: the program, `Agent` with SMAppService, `OwnerKeep` with the Keychain | joins | R |
@@ -121,12 +121,12 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | `SystemScreens: Screens`, `ScreenCapture(bell): Capture` | `bloodmoon.mac.capture` | J |
 | `SystemPointer: PointerDesk needs { Screens, .. }` | `bloodmoon.mac.capture` | M |
 | `VideoToolbox(bell): Encoder`, `MacSource(bell): HostSource` | `bloodmoon.mac.encode` | K |
-| `SystemSight(me: u32): Sight` | `bloodmoon.mac.sight` | L |
-| `RealMacInjector: MacInjector needs { Screens, .. }` | `bloodmoon.mac.inject` | L |
+| `SystemSession`, and on it `SystemSight(me: u32, news: u64): Sight` | `bloodmoon.mac.sight` | L |
+| `RealMacInjector: MacInjector needs { Screens, Guard, Front, PacketClock, .. }`, which is `SystemPress`, the only layer that presses, and `CarefulInjector`. Beside it `HelperGuard(program, arguments): Guard` and `FrontNews(front: u64): Front`. For the helper's process: `be_helper(host)` | `bloodmoon.mac.inject` | L |
 
 - **One bell** for socket, door, capture and encoder: a semaphore of `mac/threads` that the program makes and ends. Layers only ring it.
 - **One thread** calls `Screens`, `Capture`, `PointerDesk`, `Encoder`, `Sight`, `MacInjector` and everything above them: the one that runs `serve_with`. None of them may wait for the system there, but for opening and closing the encoder.
-- **The first thread** has to bring news to `SystemSight` (the lock's notifications) and to `RealMacInjector` (the program in front). Each package has a `watch()` for that, called there once before the main run loop begins. Until `watch` has been called, `SystemSight` says no.
+- **The first thread** has to bring news to `SystemSight` (the lock's notifications) and to `RealMacInjector` (the program in front). Each package has a `watch(news)` for that, called there once before the main run loop begins. The program makes the news before (`new_news()`, `new_front()`) and gives the same number to the layer. Until `watch` has been called, `SystemSight` says no.
 
 What both hosts' sources do alike is in `pkg/source`: `Turn`, `Pace`, `History`.
 
@@ -344,6 +344,10 @@ pub layer NotedMacInjector: MacInjector, Noted
 ```
 
 - **The real injector** gets American key codes, so it puts them through `plain_code` in `send`, `is_down` and `is_held_here`. `is_down` must give `.None`, and not false, if the session's state doesn't show events from our source (0.5): else each release counts as done at once, also while the Mac is locked.
+- So it says `false` only after the state once showed one of ours of the same kind (ordinary key, modifier, button) down, which no finger held and which wasn't there before.
+- **Nothing goes down that the helper hasn't heard of.** `may_type` is no until a helper is there and ready. One that is gone is replaced, at most once a second, and the next one hears what is down. The line has two bytes a word: see `mac/inject/words.blood`.
+- **While something is down the host says each second that it lives.** After 3 seconds without a word the helper lets go, and once more when the host is gone. For that the program has to go on calling `HandsCare.settle` in every round.
+- After the host's end the helper goes on until each key was let go of while the Mac was open, for 2 seconds after that at most, and for 12 hours in a Mac that stays locked. It also sends the end of modifiers and buttons again that the host had let go of, where nobody can say whether that arrived.
 - `Sight`, `may_type` and `screen` are asked at every event and every move, so the real ones answer from memory or at once. `screen` is `Screens.find`.
 
 `HandsCare` is as in `win/input/input.blood:23`, with counts of its own: `owed` is what the switch needs for "a key may be down". The program calls `settle` in every round, from `Keeper.should_stop` (`win/share/share.blood:84`).
@@ -594,7 +598,7 @@ person's stop in the menu bar. **When the permission to press keys is taken away
 | The person stops it in the menu bar | The same as switching off: the host writes `off`, so it stays off after the next sign-in. When it can't be written: section 2 |
 | Switch off, update | Goodbye, `release_all`, then the end with the code of section 2 |
 | SIGTERM: sign-out, switched off under Login Items, or "Quit & Reopen" | The same. The handler only sets a flag and rings the bell. launchd sends SIGKILL after a while, and then the helper lets go |
-| The host hangs when it is switched off, or is killed | The helper lets go |
+| The host hangs, or is killed | The helper lets go: after 3 seconds without a word, or at once |
 | This Mac belongs to another Tailscale account | The session ends, the port is shut, the switch asks |
 | Tailscale stops | The address is gone. 10 seconds of grace, `release_all` |
 | A release isn't seen to work | It stays owed and is tried again: section 3 |

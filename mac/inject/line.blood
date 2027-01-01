@@ -1,0 +1,268 @@
+/// The line between host and helper: two sockets that belong together, and nobody else can open it. The system closes an end when its process is gone,
+/// however that ended.
+namespace bloodmoon.mac.inject
+
+pub shareable extern service Lines {
+    fn pair(family: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"
+    fn option(s: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt"
+    fn control(s: i32, command: i32, ...arg: i32) -> i32 = "fcntl"
+    fn send(s: i32, bytes: [u8], flags: i32) -> i64 = "send"
+    fn receive(s: i32, mut into: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    /// One entry: the socket in the low half, and what to wait for above it.
+    fn poll(@ptr mut entry: [u64], count: u32, ms: i32) -> i32 = "poll"
+    fn close(s: i32) -> i32 = "close"
+    fn kill(pid: i32, signal: i32) -> i32 = "kill"
+    fn reap(pid: i32, mut status: i32, options: i32) -> i32 = "waitpid"
+    fn parent() -> i32 = "getppid"
+    fn me() -> i32 = "getpid"
+    fn sleep(us: u32) -> i32 = "usleep"
+
+    fn start(mut pid: i32, path: std.ffi.CStr, mut actions: u64, mut how: u64, @ptr arguments: [u64], @ptr environment: [u64]) -> i32 = "posix_spawn"
+    fn how_new(mut how: u64) -> i32 = "posix_spawnattr_init"
+    fn how_end(mut how: u64) -> i32 = "posix_spawnattr_destroy"
+    fn how_flags(mut how: u64, flags: i16) -> i32 = "posix_spawnattr_setflags"
+    fn how_group(mut how: u64, group: i32) -> i32 = "posix_spawnattr_setpgroup"
+    fn how_signals(mut how: u64, mut usual: u32) -> i32 = "posix_spawnattr_setsigdefault"
+    fn how_mask(mut how: u64, mut blocked: u32) -> i32 = "posix_spawnattr_setsigmask"
+    fn actions_new(mut actions: u64) -> i32 = "posix_spawn_file_actions_init"
+    fn actions_end(mut actions: u64) -> i32 = "posix_spawn_file_actions_destroy"
+    fn actions_copy(mut actions: u64, from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    fn actions_open(mut actions: u64, as_number: i32, path: std.ffi.CStr, flags: i32, mode: u16) -> i32 = "posix_spawn_file_actions_addopen"
+
+    @c_symbol("kCFRunLoopDefaultMode") fn default_mode() -> std.ffi.Ptr<u64>
+    fn run_loop(mode: u64, seconds: f64, one: bool) -> i32 = "CFRunLoopRunInMode"
+}
+
+/// `MSG_DONTWAIT`
+priv const NEVER_WAIT: i32 = 0x80
+/// The errors `EAGAIN` and `EINTR`.
+priv const NOTHING_YET: i32 = 35
+priv const INTERRUPTED: i32 = 4
+priv const KILL: i32 = 9
+
+/// A process of ours and our end of the line to it.
+@derive(Copy)
+priv struct Child { pid: i32, line: i32 }
+
+/// Starts `program`, whose standard input is the other end of a new line. `.None` when that can't be done.
+///
+/// - It gets **a process group of its own**: when a job dies, launchd kills the rest of its group, and the helper is there for just that moment.
+/// - It inherits nothing else. The lock on `running` and the host's socket have to go with the host, and not stay with its helper.
+fn start(program: str, arguments: [str]) -> Option<Child> needs { Lines } {
+    let ends: Vec<i32> = [-1, -1]
+    if Lines.pair(1, 1, 0, mut ends) != 0 { return .None }
+    let (ours, theirs) = (ends[0], ends[1])
+    defer shut(theirs)
+    // Another thread of the host may start a program just now, for example Tailscale's, which would then hold an end too. So the helper also looks for its parent.
+    let _ = Lines.control(ours, 2, 1)
+    let _ = Lines.control(theirs, 2, 1)
+    // `O_NONBLOCK`. `MSG_DONTWAIT` alone isn't enough: with a full line `send` waited all the same, until the helper was gone (measured on macOS 27.2.1).
+    if Lines.control(ours, 4, 4) != 0 { shut(ours); return .None }
+    // A helper that is gone must not end the host with SIGPIPE.
+    let on: Vec<u8> = [1, 0, 0, 0]
+    let _ = Lines.option(ours, 0xffff, 0x1022, on, 4)
+    let pid: i32 = 0
+    let code = launch(program, arguments, theirs, mut pid)
+    if code != 0 { shut(ours); return .None }
+    .Some(Child { pid, line: ours })
+}
+priv fn shut(s: i32) needs { Lines } { let _ = Lines.close(s) }
+
+/// `posix_spawn`, with 0 when it worked.
+priv fn launch(program: str, arguments: [str], input: i32, mut pid: i32) -> i32 needs { Lines } {
+    let how: u64 = 0
+    let actions: u64 = 0
+    if Lines.how_new(mut how) != 0 { return -1 }
+    if Lines.actions_new(mut actions) != 0 { let _ = Lines.how_end(mut how); return -1 }
+    // `SETPGROUP`, `SETSIGDEF`, `SETSIGMASK` and `CLOEXEC_DEFAULT`, from `sys/spawn.h`.
+    let code = Lines.how_flags(mut how, 0x400E)
+    if code == 0 { code = Lines.how_group(mut how, 0) }
+    // The host may ignore or block signals.
+    let every: u32 = 0xFFFF_FFFF
+    if code == 0 { code = Lines.how_signals(mut how, mut every) }
+    let none: u32 = 0
+    if code == 0 { code = Lines.how_mask(mut how, mut none) }
+    if code == 0 { code = Lines.actions_copy(mut actions, input, 0) }
+    for as_number in 1..=2i32 { if code == 0 { code = Lines.actions_open(mut actions, as_number, c"/dev/null", 1, 0) } }
+    if code == 0 { code = start_with(program, arguments, mut actions, mut how, mut pid) }
+    let _ = Lines.actions_end(mut actions)
+    let _ = Lines.how_end(mut how)
+    code
+}
+
+priv fn start_with(program: str, arguments: [str], mut actions: u64, mut how: u64, mut pid: i32) -> i32 needs { Lines } {
+    provide { std.mem.Arena } {
+        let pointers: Vec<u64> = []
+        for a in arguments {
+            let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(a)
+            let .Ok(text) = made else { return -1 }
+            pointers.push(text.as_ptr())
+        }
+        pointers.push(0)
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(program)
+        let .Ok(path) = made else { return -1 }
+        // No environment: the helper needs none of the host's.
+        let nothing: Vec<u64> = [0]
+        Lines.start(mut pid, path, mut actions, mut how, pointers, nothing)
+    }
+}
+
+// ---- The helper's end
+
+/// The word that makes the app's program the helper. The host's process number comes after it.
+pub const HELPER_WORD: str = "helper"
+/// What `HelperGuard` starts `program` with.
+pub fn helper_arguments(program: str) -> Vec<str> needs { Lines } { [program.clone(), HELPER_WORD.clone(), "${Lines.me()}"] }
+
+priv struct Ear { half: Vec<u8>, broken: bool }
+priv fn new_ear() -> Ear { Ear { half: [], broken: false } }
+
+/// Cuts words out of what came. After the first one that isn't any, nothing more counts.
+fn Ear.take(mut e: Ear, came: [u8]) -> Vec<Word> {
+    let out: Vec<Word> = []
+    if e.broken { return out }
+    e.half.push_bytes(came)
+    let i: u64 = 0
+    while i + 2 <= e.half.len() {
+        let .Some(w) = word_from(e.half[i], e.half[i + 1]) else { e.broken = true; break }
+        out.push(w)
+        i += 2
+    }
+    let left = e.half[i..].to_vec()
+    e.half = left
+    out
+}
+
+/// `line` is 0 for a helper that `HelperGuard` started. `host` is the process that has to live, where it is this one's parent.
+pub layer SocketLine(line: i32, host: Option<i32>): HostLine needs { Lines, std.Unsafe } {
+    let ear: std.sync.Shared<std.sync.Mutex<Ear>> = std.sync.Shared.new_mutex<Ear>(new_ear())
+    fn greet() { let _ = Lines.send(line, HELLO, NEVER_WAIT) }
+    fn hear(wait_us: u64) -> Heard {
+        if std.sync.Shared.with_mutex<Ear, bool>(ear, { mut e => e.broken }) { return .Gone }
+        if wait_readable(line, wait_us) {
+            let into: Vec<u8> = []
+            into.resize_u8(512, 0)
+            let got = try Lines.receive(line, mut into, NEVER_WAIT)
+            match got {
+                .Ok(n) => {
+                    if n <= 0 { return .Gone }
+                    let words = std.sync.Shared.with_mutex<Ear, Vec<Word>>(ear, { mut e => e.take(into[..n.to_u64()]) })
+                    if !words.is_empty() { return .Words(move words) }
+                }
+                .Err(e) => if e.code != NOTHING_YET && e.code != INTERRUPTED { return .Gone }
+            }
+        }
+        // Another program may hold the host's end too, and then the line stays open.
+        if host is .Some(h) { if Lines.parent() != h { return .Gone } }
+        .Quiet
+    }
+    fn rest(us: u64) {
+        // `kCFRunLoopRunTimedOut`: it had something to listen to for the whole time. Else it came back at once.
+        if Lines.run_loop(Lines.default_mode().read(), us.to_f64() / 1_000_000.0, false) != 3 { let _ = Lines.sleep(us.to_u32()) }
+    }
+}
+
+priv fn wait_readable(line: i32, wait_us: u64) -> bool needs { Lines } {
+    // A `pollfd`: the socket, `POLLIN`, and the answer.
+    let entry: Vec<u64> = [line.to_u32().to_u64() | (1u64 << 32)]
+    Lines.poll(mut entry, 1, (std.num.min(wait_us, 60_000_000) / 1000).to_i32()) > 0
+}
+
+// ---- The host's end
+
+/// The host's side of the helper.
+pub service Guard {
+    /// Whether a helper is there that lets go of everything when this process is gone. It starts one when there is none, at most once a second. Call it in
+    /// every round: that also tells the helper that the host still lives.
+    fn is_there() -> bool;
+    /// False when the helper doesn't know of it. Then nothing may go down. An end is remembered for the next helper.
+    fn tell(word: Word) -> bool;
+}
+
+/// How often a living host says so while something is down.
+priv const SAY_US: u64 = 1_000_000
+/// How long a helper may take until it is ready, and how long until the next one is tried.
+priv const READY_US: u64 = 5_000_000
+priv const NEXT_US: u64 = 1_000_000
+
+priv struct Keeper { child: Option<Child>, ready: bool, began_us: u64, next_us: u64, said_us: u64, got: Vec<u8>, ledger: Ledger, over: Vec<i32> }
+priv fn new_keeper() -> Keeper { Keeper { child: .None, ready: false, began_us: 0, next_us: 0, said_us: 0, got: [], ledger: Ledger.new(), over: [] } }
+
+/// Starts `program` with `arguments` as the helper: see `helper_arguments`. None of its calls waits for the helper. When it ends, the line is closed, and
+/// then the helper looks once more and ends too.
+pub layer HelperGuard(program: str, arguments: Vec<str>): Guard needs { Lines, bloodmoon.seams.PacketClock } {
+    let keeper: std.sync.Shared<std.sync.Mutex<Keeper>> = std.sync.Shared.new_mutex<Keeper>(new_keeper())
+    defer end_line(keeper)
+    fn is_there() -> bool {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<Keeper, bool>(keeper, { mut k => k.look(program, arguments, now) })
+    }
+    fn tell(word: Word) -> bool {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        std.sync.Shared.with_mutex<Keeper, bool>(keeper, { mut k => k.tell(word, now) })
+    }
+}
+priv fn end_line(keeper: std.sync.Shared<std.sync.Mutex<Keeper>>) needs { Lines } { std.sync.Shared.with_mutex<Keeper, ()>(keeper, { mut k => k.lose() }) }
+
+/// This helper doesn't count any more. It isn't killed: it lets go of what it knows, and then it ends.
+priv fn Keeper.lose(mut k: Keeper) needs { Lines } {
+    if k.child is .Some(c) {
+        shut(c.line)
+        k.over.push(c.pid)
+    }
+    k.child = .None
+    k.ready = false
+    k.got.clear()
+}
+
+priv fn Keeper.look(mut k: Keeper, program: str, arguments: [str], now: u64) -> bool needs { Lines } {
+    // `WNOHANG`. Else each one that ended would stay in the system's list until the host ends.
+    let status: i32 = 0
+    k.over.retain({ pid => Lines.reap(pid, mut status, 1) == 0 })
+    if k.child is .None {
+        if now < k.next_us { return false }
+        k.next_us = now + NEXT_US
+        k.child = start(program, arguments)
+        k.began_us = now
+    }
+    let .Some(c) = k.child else { return false }
+    let into: Vec<u8> = []
+    into.resize_u8(16, 0)
+    match try Lines.receive(c.line, mut into, NEVER_WAIT) {
+        .Ok(n) => {
+            if n <= 0 { k.lose(); return false }
+            k.got.push_bytes(into[..n.to_u64()])
+        }
+        .Err(e) => if e.code != NOTHING_YET && e.code != INTERRUPTED { k.lose(); return false }
+    }
+    if !k.ready {
+        if k.got.len() < HELLO.len() {
+            if now - k.began_us >= READY_US { k.lose() }
+            return false
+        }
+        // Another version's helper would not understand us.
+        if k.got[0] != HELLO[0] || k.got[1] != HELLO[1] { k.lose(); return false }
+        k.ready = true
+        for w in k.ledger.words() { if !k.say(w, now) { return false } }
+    }
+    if !k.ledger.held.is_empty() && now - k.said_us >= SAY_US { return k.say(.Here, now) }
+    true
+}
+
+priv fn Keeper.tell(mut k: Keeper, word: Word, now: u64) -> bool needs { Lines } {
+    let is_end = word is .Up(_)
+    // Written down first, so that an end reaches the next helper also when this one is just going.
+    if is_end { k.ledger.hear(word) }
+    if !k.ready || !k.say(word, now) { return is_end }
+    k.ledger.hear(word)
+    true
+}
+
+/// A helper that doesn't take a whole word at once isn't one: the line has room for thousands.
+priv fn Keeper.say(mut k: Keeper, word: Word, now: u64) -> bool needs { Lines } {
+    let .Some(c) = k.child else { return false }
+    let bytes = word.bytes()
+    if Lines.send(c.line, bytes, NEVER_WAIT) != bytes.len().to_i64() { k.lose(); return false }
+    k.said_us = now
+    true
+}

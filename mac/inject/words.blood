@@ -1,0 +1,75 @@
+/// What the host tells its helper, and what the helper remembers of it. Nothing here touches the system.
+namespace bloodmoon.mac.inject
+
+/// One thing that the host says. Two bytes each: what it is, and which key or button.
+@derive(Copy, Eq, Show)
+pub enum Word {
+    /// It is about to go down. Said before it is pressed.
+    Down(bloodmoon.mac.hands.Hold),
+    /// It was let go of. Said after that.
+    Up(bloodmoon.mac.hands.Hold),
+    /// Nothing new, and the host is still there.
+    Here,
+}
+
+/// What the helper says first. The app may have been exchanged since the host began, and then another version's helper starts: the second byte rises with
+/// each change of `Word`.
+pub const HELLO: [u8; 2] = [0x42, 1]
+
+priv const KEY_DOWN: u8 = 1
+priv const KEY_UP: u8 = 2
+priv const BUTTON_DOWN: u8 = 3
+priv const BUTTON_UP: u8 = 4
+priv const HERE: u8 = 5
+
+/// As the system counts them.
+pub fn button_number(b: bloodmoon.wire.Button) -> u32 { match b { .Left => 0, .Right => 1, .Middle => 2, .Back => 3, .Forward => 4 } }
+priv fn button_from(number: u8) -> Option<bloodmoon.wire.Button> { match number { 0 => .Some(.Left), 1 => .Some(.Right), 2 => .Some(.Middle), 3 => .Some(.Back), 4 => .Some(.Forward), _ => .None } }
+
+pub fn Word.bytes(w: Word) -> Vec<u8> {
+    match w {
+        .Down(.Key(code)) => [KEY_DOWN, code.to_u8()]
+        .Up(.Key(code)) => [KEY_UP, code.to_u8()]
+        .Down(.Button(b)) => [BUTTON_DOWN, button_number(b).to_u8()]
+        .Up(.Button(b)) => [BUTTON_UP, button_number(b).to_u8()]
+        .Here => [HERE, 0]
+    }
+}
+
+/// `.None` for what no host of this version says.
+pub fn word_from(kind: u8, which: u8) -> Option<Word> {
+    match kind {
+        KEY_DOWN => if which < 128 { .Some(.Down(.Key(which.to_u16()))) } else { .None }
+        KEY_UP => if which < 128 { .Some(.Up(.Key(which.to_u16()))) } else { .None }
+        BUTTON_DOWN => if button_from(which) is .Some(b) { .Some(.Down(.Button(b))) } else { .None }
+        BUTTON_UP => if button_from(which) is .Some(b) { .Some(.Up(.Button(b))) } else { .None }
+        HERE => if which == 0 { .Some(.Here) } else { .None }
+        _ => .None
+    }
+}
+
+/// A key that changes what the others mean, and stays so until somebody lets go of it. Caps Lock is never pressed.
+pub fn is_modifier(code: u16) -> bool { code >= 0x36 && code <= 0x3E && code != 0x39 }
+
+/// What was heard. `held` may be down. `was` was let go of by the host, but Apple's call doesn't say whether that arrived.
+pub struct Ledger { pub held: Vec<bloodmoon.mac.hands.Hold>, pub was: Vec<bloodmoon.mac.hands.Hold> }
+pub fn Ledger.new() -> Ledger { Ledger { held: [], was: [] } }
+pub fn Ledger.hear(mut l: Ledger, w: Word) {
+    match w {
+        .Down(what) => {
+            l.was.retain({ h => h != what })
+            if !l.held.contains(what) { l.held.push(what) }
+        }
+        .Up(what) => {
+            l.held.retain({ h => h != what })
+            if !l.was.contains(what) { l.was.push(what) }
+        }
+        .Here => ()
+    }
+}
+/// The words after which another ledger says the same.
+pub fn Ledger.words(l: Ledger) -> Vec<Word> {
+    let out: Vec<Word> = [Word.Up(h) for h in l.was]
+    for h in l.held { out.push(.Down(h)) }
+    out
+}
