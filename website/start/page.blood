@@ -7,7 +7,7 @@ priv const NEWEST: str = "https://github.com/HortonSoftware/blood-moon/releases/
 
 fn page(wasm: str, mut v: web.View<()>) {
     ink(mut v)
-    v.link("#what", web.Attrs { class: "skip" }) { v => v.text("Skip to what it is") }
+    v.link("#what", class: "skip") { v => v.text("Skip to what it is") }
     v.header(class: "top") { v =>
         v.nav(class: "corner", label: "Links") { v =>
             v.link("#today") { v => v.text("what works today") }
@@ -15,14 +15,16 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.link(SOURCE) { v => v.text("source") }
         }
         v.div(class: "sky") { v =>
-            part(mut v, "img", [("src", "moon.png"), ("class", "still"), ("alt", "A huge moon, printed in red dots. The shadow of the Earth lies over most of it. About a third is still white."), ("width", "${moon.SIZE}"), ("height", "${moon.SIZE}"), ("fetchpriority", "high")])
+            let size = moon.SIZE.to_u32()
+            v.sized_img("moon.png", "A huge moon, printed in red dots. The shadow of the Earth lies over most of it. About a third is still white.", size, size, priority: true, class: "still")
             // It starts when it is seen. With reduced motion the style sheet takes it away, so nothing is loaded for it.
             v.mount(site.app(), web.MountOptions { src: wasm, boot: .Visible, class: "live" })
             v.h1(class: "name w") { v => v.el("picture") { v =>
-                part(mut v, "source", [("media", "(min-width: 1256px)"), ("srcset", "name-wide.png")])
-                part(mut v, "source", [("media", "(min-width: 1008px) and (min-height: 950px)"), ("srcset", "name-middle.png")])
-                part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "name-low.png")])
-                part(mut v, "img", [("src", "name-phone.png"), ("alt", "Blood Moon"), ("fetchpriority", "high")])
+                other(mut v, "(min-width: 1256px)", "name-wide", press.name(press.WIDE), 1)
+                other(mut v, "(min-width: 1008px) and (min-height: 950px)", "name-middle", press.name(press.MIDDLE), 1)
+                other(mut v, "(min-width: 1008px)", "name-low", press.name(press.LOW), 1)
+                let p = press.name(press.PHONE)
+                v.sized_img("name-phone.png", "Blood Moon", p.wide.to_u32(), p.high.to_u32(), priority: true)
             } }
         }
         v.div(class: "words") { v =>
@@ -59,10 +61,10 @@ fn page(wasm: str, mut v: web.View<()>) {
                         v.p(class: "more") { v => v.text("it shares its screen, and shows your other PCs. needs Windows 11 and an administrator to install it. to be shared it needs an NVIDIA graphics card; without one it can only look.") }
                     }
                 }
-                v.el("ol", web.Attrs { class: "steps" }) { v =>
+                v.el("ol", class: "steps") { v =>
                     v.li { v => v.span { v =>
                         v.text("install ")
-                        v.link("https://tailscale.com/download", web.Attrs { class: "go" }) { v => v.text("Tailscale") }
+                        v.link("https://tailscale.com/download", class: "go") { v => v.text("Tailscale") }
                         v.text(" on both, and sign in to the same account.")
                     } }
                     v.li { v => v.span { v => v.text("run the setup on the PC.") } }
@@ -77,13 +79,13 @@ fn page(wasm: str, mut v: web.View<()>) {
                     v.text(" nobody outside has checked its security. it relies on Tailscale to keep strangers out.")
                 }
                 v.p(class: "more") { v =>
-                    v.link("$NEWEST/download/SHA256SUMS.txt", web.Attrs { class: "go" }) { v => v.text("SHA-256 sums") }
+                    v.link("$NEWEST/download/SHA256SUMS.txt", class: "go") { v => v.text("SHA-256 sums") }
                     v.text(", ")
-                    v.link(NEWEST, web.Attrs { class: "go" }) { v => v.text("what is new") }
+                    v.link(NEWEST, class: "go") { v => v.text("what is new") }
                     v.text(", ")
-                    v.link(SOURCE, web.Attrs { class: "go" }) { v => v.text("source") }
+                    v.link(SOURCE, class: "go") { v => v.text("source") }
                     v.text(" under the ")
-                    v.link("$SOURCE/blob/main/LICENSE", web.Attrs { class: "go" }) { v => v.text("MIT licence") }
+                    v.link("$SOURCE/blob/main/LICENSE", class: "go") { v => v.text("MIT licence") }
                     v.text(".")
                 }
             }
@@ -158,7 +160,7 @@ fn page(wasm: str, mut v: web.View<()>) {
                 v.p(class: "more") { v => v.text("a few small pieces of Blood's own window library are in other languages.") }
                 v.p(class: "more") { v =>
                     v.text("this page is Blood too, but for the small loader that starts it. the moon, the letters and the keys were drawn by a program, dot by dot. ")
-                    v.link("https://blood-lang.org/", web.Attrs { class: "go" }) { v => v.text("blood-lang.org") }
+                    v.link("https://blood-lang.org/", class: "go") { v => v.text("blood-lang.org") }
                 }
             }
         }
@@ -175,13 +177,13 @@ fn page(wasm: str, mut v: web.View<()>) {
         }
     }
     v.p(class: "rim") { v => v.link("#download") { v => v.el("picture") { v =>
-        part(mut v, "source", [("media", "(min-width: 1256px)"), ("srcset", "rim-wide.png"), ("width", "${press.RIM_WIDE.wide * 2}"), ("height", "${press.RIM_WIDE.high * 2}")])
-        part(mut v, "source", [("media", "(min-width: 1008px)"), ("srcset", "rim-middle.png"), ("width", "${press.RIM_MIDDLE.wide * 2}"), ("height", "${press.RIM_MIDDLE.high * 2}")])
-        part(mut v, "img", [("src", "rim-phone.png"), ("alt", "Download Blood Moon"), ("width", "${press.RIM_PHONE.wide}"), ("height", "${press.RIM_PHONE.high}")])
+        other(mut v, "(min-width: 1256px)", "rim-wide", press.rim(press.RIM_WIDE), 2)
+        other(mut v, "(min-width: 1008px)", "rim-middle", press.rim(press.RIM_MIDDLE), 2)
+        picture(mut v, "rim-phone", "", press.rim(press.RIM_PHONE), 1, "Download Blood Moon")
     } } }
     v.footer { v =>
         v.p { v => v.text("unofficial. not connected with Anomaly, the makers of Blood.") }
-        v.p { v => v.link("licences.txt", web.Attrs { class: "go" }) { v => v.text("fonts and licences") } }
+        v.p { v => v.link("licences.txt", class: "go") { v => v.text("fonts and licences") } }
     }
 }
 
@@ -199,27 +201,31 @@ priv const STAND: [(u64, str, str); 8] = [
 
 priv fn stamp(mut v: web.View<()>, words: str) { v.span(class: "stamp") { v => v.text(words) } }
 /// A link on a plate of red ink.
-priv fn plate(mut v: web.View<()>, to: str, words: str) { v.link(to, web.Attrs { class: "stamp plate" }) { v => v.text(words) } }
+priv fn plate(mut v: web.View<()>, to: str, words: str) { v.link(to, class: "stamp plate") { v => v.text(words) } }
 /// Red words, for what is not there yet.
 priv fn hot(mut v: web.View<()>, words: str) { v.span(class: "hot") { v => v.text(words) } }
 
 /// A picture of press/ in two forms: one for a wide window, and "-phone" for a narrower one.
 priv fn both(mut v: web.View<()>, name: str, class: str, wide: press.Picture, narrow: press.Picture, alt: str) {
     v.el("picture") { v =>
-        part(mut v, "source", [("media", "(max-width: 1255px)"), ("srcset", "$name-phone.png"), ("width", "${narrow.wide * 2}"), ("height", "${narrow.high * 2}")])
+        other(mut v, "(max-width: 1255px)", "$name-phone", narrow, 2)
         picture(mut v, name, class, wide, 2, alt)
     }
 }
 
 /// A picture of press/, with as many pixels for each of its dots.
 priv fn picture(mut v: web.View<()>, name: str, class: str, p: press.Picture, dot: u64, alt: str) {
-    part(mut v, "img", [("src", "$name.png"), ("class", class.clone()), ("alt", alt.clone()), ("width", "${p.wide * dot}"), ("height", "${p.high * dot}")])
+    v.sized_img("$name.png", alt, (p.wide * dot).to_u32(), (p.high * dot).to_u32(), class: class)
+}
+/// The one that a `<picture>` shows instead, in a window like this.
+priv fn other(mut v: web.View<()>, window: str, name: str, p: press.Picture, dot: u64) {
+    part(mut v, "source", [("media", window.clone()), ("srcset", "$name.png"), ("width", "${p.wide * dot}"), ("height", "${p.high * dot}")])
 }
 priv fn part(mut v: web.View<()>, tag: str, all: [(str, str)]) { v.el(tag) { v => for (k, x) in all { v.attr(k, x) } } }
 
 /// The filter that makes a plain red plate look printed by hand: its edge wanders, and the ink has small holes.
 priv fn ink(mut v: web.View<()>) {
-    v.el("svg", web.Attrs { class: "inks", decorative: true }) { v => v.el("filter", web.Attrs { id: "ink" }) { v =>
+    v.el("svg", class: "inks", decorative: true) { v => v.el("filter", id: "ink") { v =>
         for (k, x) in [("x", "-10%"), ("y", "-50%"), ("width", "120%"), ("height", "200%"), ("color-interpolation-filters", "sRGB")] { v.attr(k, x) }
         part(mut v, "feTurbulence", [("type", "fractalNoise"), ("baseFrequency", "0.075"), ("numOctaves", "2"), ("seed", "7"), ("result", "edge")])
         part(mut v, "feDisplacementMap", [("in", "SourceGraphic"), ("in2", "edge"), ("scale", "4.5"), ("xChannelSelector", "R"), ("yChannelSelector", "G"), ("result", "shape")])

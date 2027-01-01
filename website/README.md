@@ -42,6 +42,10 @@ put `BLOOD_CC=/usr/bin/clang` before the command.
 The build compiles `page.wasm` without SIMD by itself: with it, Blood 0.0.30 gets some loops over small whole numbers wrong in WebAssembly
 ([issue 4424](https://github.com/anomalyco/blood/issues/4424)).
 
+Before it writes `index.html` the build checks the page: every file it names is there, links within it lead somewhere, every picture has
+its words and its size, nothing is in it that its own policy would block, and `page.wasm` has not grown past a limit (`WASM_MOST` in
+`start/main.blood`). If something is wrong it says what, fails, and leaves the old `index.html`.
+
 Before a commit:
 
 ```sh
