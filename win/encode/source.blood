@@ -234,7 +234,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
     .None
 }
 
-priv fn status_from(code: u32) -> bloodmoon.wire.HostStatus { match code { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, _ => .NoEncoder } }
+priv fn status_from(code: u32) -> bloodmoon.wire.HostStatus { match code { 1 => .Showing, 2 => .Locked, 3 => .Starting, 5 => .LockScreen, 6 => .LockedHere, _ => .NoEncoder } }
 
 /// Copies a block into Blood's memory and frees it.
 priv fn take_block(at: u64, len: u64) -> Vec<u8> needs { bloodmoon.win.capture.Win } {

@@ -84,7 +84,8 @@ priv fn Hands.apply(mut h: Hands, event: bloodmoon.wire.InputEvent, g: Option<Gr
         }
         .Text(text) => text_strokes(text)
         .CapsLock(on) => if on == caps { [] } else { [caps_stroke(true), caps_stroke(false)] }
-        .ReleaseAll => []
+        // Only a Mac exchanges keys.
+        .ReleaseAll | .Keys(_) => []
     }
 }
 
@@ -134,7 +135,7 @@ priv fn Hands.release(mut h: Hands) -> Vec<Stroke> {
             .Key { usage, .. } => if bloodmoon.keys.to_windows(usage) is .Some(key) { out.push(key_stroke(key, false)) }
             .Pad { key, .. } => out.push(pad_stroke(key, false))
             .Button { button, .. } => out.push(button_stroke(button, false, h.swapped))
-            .Text(_) | .CapsLock(_) | .ReleaseAll => ()
+            .Text(_) | .CapsLock(_) | .ReleaseAll | .Keys(_) => ()
         }
     }
     h.counts.left_down += out.len()

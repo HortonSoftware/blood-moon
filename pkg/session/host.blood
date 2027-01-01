@@ -683,7 +683,7 @@ priv fn guest_control(mut h: Host, b: bloodmoon.wire.ControlBatch, now_us: u64) 
             .Wish(w) => h.guest.wish_next = .Some(w)
             // Whether there is such a screen is looked up when it is carried out.
             .Show(number) => h.guest.screen_next = .Some(number)
-            .Stream(_) | .Status(_) | .Use(_) | .Screens(_) => ()
+            .Stream(_) | .Status(_) | .Use(_) | .Screens(_) | .Computer(_) => ()
         }
     }
     wish_turn(mut h, now_us)

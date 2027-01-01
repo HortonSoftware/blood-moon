@@ -52,7 +52,7 @@ packet, item and frame numbers go on. The address may have changed.
 
 **Versions:** `Hello`, `Refused` and `Welcome` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
 for every later packet, in both directions; a packet of the session with another version is refused. Releases 0.1.0 and 0.2.0
-speak 1 and 2. Version 3 (0.3.0) adds `HostStatus.LockScreen`, and version 4 the screens. Any further change is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
+speak 1 and 2. Version 3 (0.3.0) adds `HostStatus.LockScreen`, version 4 the screens, and version 5 `Control.Computer`, `HostStatus.LockedHere` and `InputEvent.Keys`. Any further change is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
 then repeated for ever, and nothing after it gets through.
 
 ### Picture settings, from version 2 on

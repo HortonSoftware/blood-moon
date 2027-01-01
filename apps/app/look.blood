@@ -66,6 +66,7 @@ priv fn status_word(s: State) -> str {
         .Showing | .LockScreen => ""
         // Before version 3 a computer that was locked had no picture. Now it is one that somebody else uses.
         .Locked => if s.version < 3 { "Locked" } else { "Someone else is using it" }
+        .LockedHere => "Locked"
         .Starting => "Starting"
         .NoEncoder => "No encoder"
     }

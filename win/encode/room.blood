@@ -355,4 +355,4 @@ pub fn Desk.tell_again(mut d: Desk) {
     d.status_now = d.sight
     d.status = d.sight
 }
-priv fn status_code(s: bloodmoon.wire.HostStatus) -> u32 { match s { .Showing => 1, .Locked => 2, .Starting => 3, .NoEncoder => 4, .LockScreen => 5 } }
+priv fn status_code(s: bloodmoon.wire.HostStatus) -> u32 { match s { .Showing => 1, .Locked => 2, .Starting => 3, .NoEncoder => 4, .LockScreen => 5, .LockedHere => 6 } }

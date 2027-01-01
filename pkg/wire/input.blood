@@ -25,6 +25,13 @@ pub enum Button {
     Forward,
 }
 
+/// How the keys that follow are meant: as on a PC's keyboard, with Ctrl for shortcuts, or as on a Mac's, where Command is Command.
+@derive(Copy, Eq, Show)
+pub enum KeyStyle {
+    Pc,
+    Mac,
+}
+
 /// The most bytes in one `InputEvent.Text`.
 pub const MAX_TEXT: u64 = 256
 
@@ -44,6 +51,8 @@ pub enum InputEvent {
     CapsLock(bool),
     /// Let go of every key and button.
     ReleaseAll,
+    /// From version 5 on, and only to a host that said it is a Mac. `Pc` until something else is said.
+    Keys(KeyStyle),
 }
 
 /// Items `first`, `first + 1` and so on.
@@ -61,11 +70,12 @@ priv fn check_text(s: str) fails { WireError } {
     for b in std.bytes.of_str(s) { need(b >= 0x20 && b != 0x7F, .Text)? }
 }
 
-priv fn InputEvent.check(e: InputEvent) fails { WireError } {
+priv fn InputEvent.check(e: InputEvent, version: u8) fails { WireError } {
     match e {
         .Key { usage, .. } => need(is_key_usage(usage), .Key)?
         .Pad { key, .. } => if key is .Digit(d) { need(d <= 9, .Key)? }
         .Text(s) => check_text(s)?
+        .Keys(_) => need(version >= 5, .Tag)?
         .Button { .. } | .CapsLock(_) | .ReleaseAll => ()
     }
 }
@@ -97,6 +107,11 @@ priv fn take_input_event(mut r: std.bytes.Reader, version: u8) -> InputEvent fai
         }
         5 => .CapsLock(take_flag(mut r)?)
         6 => .ReleaseAll
+        7 if version >= 5 => .Keys(match take_u8(mut r)? {
+            1 => .Pc
+            2 => .Mac
+            _ => fail .Value { field: .Style }
+        })
         _ => fail .Value { field: .Tag }
     }
 }
@@ -122,6 +137,7 @@ priv fn put_input_event(e: InputEvent, mut out: Vec<u8>, version: u8) {
         }
         .CapsLock(on) => { out.push(5); put_flag(mut out, on) }
         .ReleaseAll => out.push(6)
+        .Keys(style) => { out.push(7); out.push(match style { .Pc => 1u8, .Mac => 2u8 }) }
     }
 }
 
@@ -132,7 +148,7 @@ priv fn take_input_batch(mut r: std.bytes.Reader, version: u8) -> InputBatch fai
     let items: Vec<InputEvent> = []
     for _ in 0..count {
         let e = take_input_event(mut r, version)?
-        e.check()?
+        e.check(version)?
         items.push(move e)
     }
     InputBatch { first, items }
@@ -142,7 +158,7 @@ priv fn put_input_batch(m: InputBatch, mut out: Vec<u8>, version: u8) fails { Wi
     out.push_u32_le(m.first)
     out.push(m.items.len().to_u8())
     for e in m.items {
-        e.check()?
+        e.check(version)?
         put_input_event(e, mut out, version)
     }
 }

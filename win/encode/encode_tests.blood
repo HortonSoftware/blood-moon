@@ -104,6 +104,8 @@ test "a status is told once" {
     assert d.status == 0
     d.tell(.Showing)
     assert d.status == 1
+    // Each one comes out as it went in.
+    for s in [bloodmoon.wire.HostStatus.Showing, .Locked, .Starting, .NoEncoder, .LockScreen, .LockedHere] { assert status_from(status_code(s)) == s }
 }
 
 test "no picture is larger than its share of the bitrate" {

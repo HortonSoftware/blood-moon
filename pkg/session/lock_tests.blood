@@ -48,6 +48,28 @@ test "one session goes from the lock screen to the desktop, with viewers and hos
     }
 }
 
+test "nothing of version 5 goes to an older viewer or to an older host, and the session goes on" {
+    for old in [1u8, 2, 3, 4, 0] {
+        let w = world(5)
+        w.old = old
+        let _ = sit(mut w, "mac", GOOD, 5)
+        run(mut w, 1_000_000)
+        assert w.seats[0].viewer.version() == (if old == 0 { bloodmoon.wire.VERSION } else { old })
+        for now in [bloodmoon.wire.HostStatus.LockedHere, .Showing] { w.host.status(now); run(mut w, 100_000) }
+        assert told(w.seats[0]) == (match old { 1 | 2 => [.Locked, .Showing], 3 | 4 => [.Starting, .Showing], _ => [.LockedHere, .Showing] })
+        // A host that doesn't know the keys' style never hears of it, and the key behind it arrives.
+        if old != 0 {
+            let now = w.now
+            assert !w.seats[0].viewer.input(.Keys(.Mac), now)
+        }
+        assert press(mut w, 0, 4, true)
+        run(mut w, 500_000)
+        assert w.applied == [.Key { usage: 4, down: true }]
+        assert count_viewer(w.seats[0], .Connected { resumed: false }) == 1 && count_viewer(w.seats[0], .Lost) == 0
+        assert w.host.numbers().bad_packets == 0 && w.seats[0].viewer.numbers().bad_packets == 0
+    }
+}
+
 test "a program from before the lock screen still hears why there is no picture" {
     for old in [1u8, 2] {
         let w = world(3)

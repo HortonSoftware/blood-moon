@@ -359,7 +359,7 @@ priv fn Screen.forget_shape(mut s: Screen) needs { Metal } {
 }
 
 pub fn Screen.tell(mut s: Screen, now: bloodmoon.wire.HostStatus) needs { std.Unsafe, Metal } {
-    let number: u32 = match now { .Showing | .LockScreen => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3 }
+    let number: u32 = match now { .Showing | .LockScreen => 0, .Locked => 1, .Starting => 2, .NoEncoder => 3, .LockedHere => 4 }
     if s.target is .Layer { board, .. } { Board.change(board) { mut b => b.status = number } }
     let flows = now is .Showing | .LockScreen
     if !flows {

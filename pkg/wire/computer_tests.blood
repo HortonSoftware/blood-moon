@@ -1,0 +1,38 @@
+/// What version 5 brought, and that older versions stay exactly as they were.
+namespace bloodmoon.wire
+
+test "only version 5 knows what computer it is, the keys' style, and a lock that can't be shown" {
+    // What our writer makes of each one.
+    assert one(.Host, 5, .Computer(.Windows))? == [1, 0, 0, 0, 1, 9, 1]
+    assert one(.Host, 5, .Computer(.Mac))? == [1, 0, 0, 0, 1, 9, 2]
+    assert one(.Host, 5, .Status(.LockedHere))? == [1, 0, 0, 0, 1, 2, 6]
+    assert body(.Viewer, 5, .Input(InputBatch { first: 1, items: [.Keys(.Pc), .Keys(.Mac)] }))? == [1, 0, 0, 0, 2, 7, 1, 7, 2]
+    for (from, kind, code, which, field) in [(Side.Host, 32u8, 9u8, 1u8, Field.Tag), (.Host, 32, 9, 2, .Tag), (.Host, 32, 2, 6, .Reason), (.Viewer, 33, 7, 1, .Tag), (.Viewer, 33, 7, 2, .Tag)] {
+        let packet = item(kind, [code, which])
+        packet[2] = 5
+        let out: Vec<u8> = []
+        write(mut out, from, parse(packet, from)?)?
+        assert out == packet
+        // A value that nobody has.
+        let wrong = packet.clone()
+        wrong[HEADER_LEN + 6] = 9
+        assert refusal(wrong, from) is .Some(.Value { .. })
+        for version in 1..5u8 {
+            // Our own writer refuses it in an older version, and our reader too.
+            assert (try write(mut out, from, Packet { version, ..parse(packet, from)? })) == .Err(.Value { field }) && out.is_empty()
+            let past = packet.clone()
+            past[2] = version
+            assert refusal(past, from) == value(field)
+        }
+    }
+    // Only the host says what it is.
+    assert (try one(.Viewer, 5, .Computer(.Mac))) is .Err(_)
+}
+
+test "an older viewer hears of a lock that can't be shown in words that it knows" {
+    for (version, want) in [(1u8, HostStatus.Locked), (2, .Locked), (3, .Starting), (4, .Starting), (5, .LockedHere)] {
+        assert HostStatus.LockedHere.said_to(version) == want
+        assert (try one(.Host, version, .Status(want))) is .Ok(_)
+        for same in [HostStatus.Showing, .Locked, .Starting, .NoEncoder] { assert same.said_to(version) == same }
+    }
+}
