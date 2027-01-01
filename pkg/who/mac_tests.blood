@@ -10,7 +10,7 @@ priv enum Says { Truth, Fault(NoAnswer) }
 
 /// Tailscale's program, and how it ends.
 @derive(Copy, Eq)
-priv struct Program { signed: bool, exit: std.sys.Exit, timed_out: bool = false }
+priv struct Program { signed: bool, exit: std.sys.Exit, timed_out: bool = false, signed_for: u64 = std.u64.MAX }
 
 @derive(Eq)
 priv struct Mac {
@@ -23,13 +23,18 @@ priv struct Mac {
     prefs: str,
     /// Each of these happens once, when so many questions have been answered.
     later: Vec<(u64, Change)>,
+    /// How long each answer takes, and each look at a signature.
+    answer_ms: u64 = 0,
+    signature_ms: u64 = 0,
+    /// It answers late instead of giving up in time.
+    stubborn: bool = false,
 }
 
 @derive(Eq)
 priv enum Change { Port(u16, str), Status(str), Prefs(str), NoSocket }
 
 @derive(Eq)
-priv struct Stage { mac: Mac, asked: Vec<str>, answered: u64 }
+priv struct Stage { mac: Mac, asked: Vec<str>, answered: u64, now_ms: u64 = 1_000, looks: u64 = 0 }
 
 priv fn stage_of(mac: Mac) -> std.sync.Shared<std.sync.Mutex<Stage>> {
     std.sync.Shared.new_mutex<Stage>(Stage { mac: mac.clone(), asked: [], answered: 0 })
@@ -37,7 +42,7 @@ priv fn stage_of(mac: Mac) -> std.sync.Shared<std.sync.Mutex<Stage>> {
 
 priv service Seen { fn asked() -> Vec<str>; }
 
-priv layer Pretended(move mac: Mac): MacFiles, MacEnds, Signed, std.sys.Process, Seen {
+priv layer Pretended(move mac: Mac): MacFiles, MacEnds, Signed, std.sys.Process, std.sys.Clock, Seen {
     let stage: std.sync.Shared<std.sync.Mutex<Stage>> = stage_of(mac)
     fn asked() -> Vec<str> { std.sync.Shared.with_mutex<Stage, Vec<str>>(stage, { mut s => s.asked.clone() }) }
     fn read(path: str) -> Thing fails { NoAnswer } {
@@ -51,16 +56,24 @@ priv layer Pretended(move mac: Mac): MacFiles, MacEnds, Signed, std.sys.Process,
             .Err(why) => fail why
         }
     }
-    fn ask(at: End, request: [u8]) -> Reply fails { NoAnswer } {
+    fn now() -> u64 { std.sync.Shared.with_mutex<Stage, u64>(stage, { mut s => s.now_ms * 1_000_000 }) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) {}
+    fn ask(at: End, request: [u8], ms: u64) -> Reply fails { NoAnswer } {
         let text = std.text.from_utf8_slice(request) catch { std.Malformed { .. } => fail .NotAsked }
-        let got = std.sync.Shared.with_mutex<Stage, Result<Reply, NoAnswer>>(stage, { mut s => listen(mut s, at, text) })
+        let got = std.sync.Shared.with_mutex<Stage, Result<Reply, NoAnswer>>(stage, { mut s => listen(mut s, at, text, ms) })
         match move got {
             .Ok(r) => r
             .Err(why) => fail why
         }
     }
     fn is_tailscale(path: str) -> bool {
-        std.sync.Shared.with_mutex<Stage, bool>(stage, { mut s => path == MAC_TOOL && s.mac.program is .Some(p) && p.signed })
+        std.sync.Shared.with_mutex<Stage, bool>(stage, { mut s =>
+            s.now_ms += s.mac.signature_ms
+            s.looks += 1
+            path == MAC_TOOL && s.mac.program is .Some(p) && p.signed && s.looks <= p.signed_for
+        })
     }
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let got = std.sync.Shared.with_mutex<Stage, Option<std.sys.Output>>(stage, { mut s => run_program(mut s, cmd) })
@@ -74,7 +87,14 @@ priv layer Pretended(move mac: Mac): MacFiles, MacEnds, Signed, std.sys.Process,
     fn exit(_code: u8) {}
 }
 
-priv fn listen(mut s: Stage, at: End, text: str) -> Result<Reply, NoAnswer> {
+/// Time goes by until the answer. False when it would come too late.
+priv fn takes(mut s: Stage, ms: u64) -> bool {
+    let all = s.mac.answer_ms <= ms || s.mac.stubborn
+    s.now_ms += if all { s.mac.answer_ms } else { ms }
+    all
+}
+
+priv fn listen(mut s: Stage, at: End, text: str, ms: u64) -> Result<Reply, NoAnswer> {
     let service: Option<Service> = match at {
         .Path(p) => if p == MAC_SOCKET { s.mac.socket } else { .None }
         .Port(n) => {
@@ -84,6 +104,7 @@ priv fn listen(mut s: Stage, at: End, text: str) -> Result<Reply, NoAnswer> {
         }
     }
     let .Some(found) = move service else { return .Err(.Missing) }
+    if !takes(mut s, ms) { return .Err(.TooSlow) }
     if found.says is .Fault(why) { return .Err(why) }
     let words = text.split(" ")
     let place = match at { .Path(_) => "socket", .Port(n) => "${n}" }
@@ -104,11 +125,12 @@ priv fn run_program(mut s: Stage, cmd: std.sys.Command) -> Option<std.sys.Output
     let .Some(p) = s.mac.program.clone() else { return .None }
     // The app's own program is a command line only with the first word, and whoever started us has no say in the rest.
     let env: Option<Vec<str>> = .Some(["TAILSCALE_BE_CLI=1", "PATH=/usr/bin:/bin"])
-    if cmd.program != MAC_TOOL || cmd.env != env || cmd.timeout_ns != 1_000_000_000 { return .None }
+    if cmd.program != MAC_TOOL || cmd.env != env || cmd.timeout_ns == 0 || cmd.timeout_ns > 1_000_000_000 { return .None }
+    let late = !takes(mut s, cmd.timeout_ns / 1_000_000)
     s.asked.push("tool ${std.text.join(cmd.args, " ")}")
     let out = if cmd.args[0] == "status" { s.mac.status.clone() } else if cmd.args[0] == "whois" { s.mac.whois.clone() } else { s.mac.prefs.clone() }
     step(mut s)
-    .Some(std.sys.Output { status: p.exit, stdout: out, stderr: "", timed_out: p.timed_out })
+    .Some(std.sys.Output { status: p.exit, stdout: out, stderr: "", timed_out: late || p.timed_out })
 }
 
 /// One question is answered, and what was to happen after it happens.
@@ -169,7 +191,11 @@ priv fn with_tool() -> Mac {
 priv fn ours() -> Owner { Owner { user: 11, control: MAC_SERVER.clone() } }
 
 /// No programs at all. `knock` may put its own in their place only where some are there already.
-priv layer NoProgram: std.sys.Process {
+priv layer NoProgram: std.sys.Process, std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) {}
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.IoError { kind: .NotFound, path: cmd.program.clone() } }
     fn self_path() -> str fails { std.sys.IoError } { fail std.sys.IoError { kind: .NotFound, path: "" } }
     fn pid() -> u32 { 1 }
@@ -179,14 +205,14 @@ priv layer NoProgram: std.sys.Process {
 }
 
 /// What the laptop hears at this Mac, and what Tailscale was asked for it.
-priv fn knock(mac: Mac, owner: Owner) -> (bloodmoon.seams.Admission, Vec<str>) needs { std.sys.Process } fails { std.Malformed } {
+priv fn knock(mac: Mac, owner: Owner) -> (bloodmoon.seams.Admission, Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { std.Malformed } {
     let ip = at("100.64.0.2")?
     provide { Pretended(mac.clone()), MacApi, FixedBlocks([]), OwnedDoor(Owner { user: owner.user, control: owner.control.clone() }) } {
         let said = bloodmoon.seams.Door.admit(ip)
         (said, Seen.asked())
     }
 }
-priv fn verdict(mac: Mac) -> bloodmoon.seams.Admission needs { std.sys.Process } fails { std.Malformed } { knock(mac, ours())?.0 }
+priv fn verdict(mac: Mac) -> bloodmoon.seams.Admission needs { std.sys.Process, std.sys.Clock } fails { std.Malformed } { knock(mac, ours())?.0 }
 priv fn yes() -> bloodmoon.seams.Admission { .Allowed { device: ANY_ID.clone() } }
 
 /// The port's Mac, with one thing in the file system changed.
@@ -468,5 +494,73 @@ test "only the four questions reach Tailscale" {
                 }
             }
         }
+    }
+}
+
+test "a round that takes longer than two seconds is a no" {
+    provide { NoProgram } {
+        for mac in [with_socket(), with_port(), with_tool()] {
+            let m = mac.clone()
+            // Four answers, and with the program eight looks at its signature, which take as long as they take.
+            m.answer_ms = 499
+            assert verdict(m)? == yes()
+            m.answer_ms = 501
+            assert verdict(m)? == .Refused(.Unknown)
+            // The last answer says yes, but too late.
+            m.stubborn = true
+            assert verdict(m)? == .Refused(.Unknown)
+            m.answer_ms = 500
+            assert verdict(m)? == .Refused(.Unknown)
+            m.answer_ms = 499
+            assert verdict(m)? == yes()
+            // One answer may take a second, also when the round has more left.
+            let slow = mac.clone()
+            slow.answer_ms = 1001
+            let (said, asked) = knock(slow, ours())?
+            assert said == .Refused(.Unknown) && asked.len() <= 1
+        }
+        let m = with_tool()
+        m.answer_ms = 250
+        m.signature_ms = 124
+        assert verdict(m)? == yes()
+        m.signature_ms = 126
+        assert verdict(m)? == .Refused(.Unknown)
+        // When the time is up with the signature alone, nobody is asked any more.
+        m.signature_ms = 2000
+        let (said, asked) = knock(m, ours())?
+        assert said == .Refused(.Unknown) && asked.is_empty()
+        // A late round isn't the next one's fault, and a round that began too late can't be gone on with.
+        let n = with_port()
+        n.answer_ms = 600
+        provide { Pretended(n) } {
+            provide { MacApi } {
+                for _i in 0..3u64 {
+                    assert LocalApi.get("/localapi/v0/status?peers=false")?.len() > 0
+                    assert LocalApi.get("/localapi/v0/prefs")?.len() > 0
+                    assert LocalApi.get("/localapi/v0/prefs")?.len() > 0
+                    assert (try LocalApi.get("/localapi/v0/prefs")) == .Err(.TooSlow)
+                    assert (try LocalApi.get("/localapi/v0/prefs")) == .Err(.TooSlow)
+                }
+            }
+        }
+    }
+}
+
+test "a program that isn't Tailscale's isn't asked" {
+    provide { NoProgram } {
+        let m = with_tool()
+        m.program = .Some(Program { signed: false, exit: .Code { code: 0 } })
+        let (said, asked) = knock(m, ours())?
+        assert said == .Refused(.Unknown) && asked.is_empty()
+        // Another one took its place, before an answer or while it was given: two looks for each answer, and each counts.
+        for looks in 0..8u64 {
+            let n = with_tool()
+            n.program = .Some(Program { signed: true, exit: .Code { code: 0 }, signed_for: looks })
+            let (said, asked) = knock(n, ours())?
+            assert said == .Refused(.Unknown) && asked.len() == (looks + 1) / 2
+        }
+        let n = with_tool()
+        n.program = .Some(Program { signed: true, exit: .Code { code: 0 }, signed_for: 8 })
+        assert verdict(n)? == yes()
     }
 }

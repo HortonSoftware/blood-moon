@@ -50,7 +50,8 @@ priv fn ask_control() -> Option<str> needs { LocalApi } {
     if is_control(control) { .Some(control) } else { .None }
 }
 
-/// Tailscale always has one once it has run. An empty one says nothing, so it counts as no answer.
+/// An empty one means Tailscale's usual server, unless whoever manages this computer set another one, which `prefs` needn't say yet. Tailscale writes the
+/// true one down as soon as it has heard from the server (`ipn/ipnlocal/local.go`), so a computer that runs has one. Until then it counts as no answer.
 priv fn is_control(text: str) -> bool {
     if text.len() > 256 || !(text.starts_with("https://") || text.starts_with("http://")) { return false }
     for b in std.bytes.of_str(text) { if b <= 32 || b >= 127 { return false } }

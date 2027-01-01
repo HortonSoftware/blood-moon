@@ -93,6 +93,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/setup` | `bloodmoon.win.setup` | The one file to download: installs, updates, removes, blocks a device | done |
 | `win/pack` | `bloodmoon.win.pack` | Not shipped: puts the icon and the files into the programs for Windows | done |
 | `win/standin`, `win/standenc` | `bloodmoon.win.standin`, `bloodmoon.win.standenc` | Not shipped: Tailscale, a viewer and NVIDIA's encoder for the test machine of [LOCKSCREEN.md](LOCKSCREEN.md) | done |
+| `mac/provewho` | `bloodmoon.mac.provewho` | Not shipped: asks the real Tailscale of this Mac who is calling, and measures | done |
 | `apps/soak`, `win/soak`, `apps/far` | `bloodmoon.*soak`, `bloodmoon.far` | Loops that look for growing memory | done |
 | `win/decode`, `win/show` | `bloodmoon.win.*` | The viewer's side on Windows | done |
 | `mac/decode`, `mac/show`, `mac/input` | `bloodmoon.mac.*` | The viewer's side on the Mac | done |
