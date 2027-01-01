@@ -20,6 +20,8 @@ pub struct Out {
     height: u32,
     screen_width: u32,
     screen_height: u32,
+    /// The number of the screen.
+    on: u32,
     rate: u32,
     frame: u32,
     base: u32,
@@ -73,6 +75,11 @@ pub struct Desk {
     /// The most pictures a second and the most lines, or 0.
     most_rate: u32,
     lines: u32,
+    /// The screen to show, and how often the person has asked for one: see `Wanted`.
+    screen: u32,
+    asks: u32,
+    /// It outlives a start, or a new wish for the picture during a question would count as an answer to it. `stop` ends it.
+    pick: bloodmoon.seams.ScreenPick,
     content: u32,
     test_rate: u32,
     stop: u32,
@@ -102,6 +109,8 @@ pub struct Desk {
     guard: u64,
     sight: u32,
     place_new: u32,
+    /// The screen of the place.
+    place_on: u32,
     place_shape: u32,
     place_x: i32,
     place_y: i32,
@@ -115,12 +124,28 @@ pub struct Desk {
     shape_height: u32,
     shape_hot_x: u32,
     shape_hot_y: u32,
+    /// The screens, for the caller when `screens_new` isn't 0.
+    screens_new: u32,
+    screen_count: u32,
+    left_out: u32,
+    screens: [ScreenCell; 16],
+    /// Which graphics cards can encode, as far as that was tried.
+    cards: [Card; 4],
     first: u64,
     count: u64,
     frames: u32,
     counts: Counts,
     queue: [Out; 8],
 }
+
+/// A `ScreenInfo`.
+@derive(Copy, Eq) @repr(C)
+priv struct ScreenCell { number: u32, label: u32, left: i32, top: i32, width: u32, height: u32, is_main: u32 }
+priv const NO_CELL: ScreenCell = ScreenCell { number: 0, label: 0, left: 0, top: 0, width: 0, height: 0, is_main: 0 }
+
+/// `can` is 0 for a place without a card, 1 for a card that can't encode, and 2 for one that can.
+@derive(Copy, Eq) @repr(C)
+priv struct Card { number: u64, can: u32 }
 
 /// Addresses of the shared memory, its lock and its events.
 @derive(Copy) @repr(C)
@@ -199,6 +224,45 @@ pub fn Desk.pop(mut d: Desk) -> Option<Out> {
 /// What may be seen, when the next thing in the queue is a stream: the viewer hears it before the picture. 0 for nothing to say.
 pub fn Desk.status_first(mut d: Desk) -> u32 {
     if d.guard == 0 || d.count == 0 || d.queue[d.first].is_frame != 0 { 0 } else { std.mem.replace(mut d.status, 0) }
+}
+
+/// Puts the screens in front of the caller, once for each change. One that was wished for and is gone is wished for no more. An empty list is no
+/// news: Windows is changing something then.
+pub fn Desk.list(mut d: Desk, l: bloodmoon.wire.ScreenList) -> bool {
+    if !l.is_right() { return false }
+    if !l.has(d.screen.to_u16()) { d.screen = 0 }
+    if d.screen_count != 0 && d.listed() == l { return false }
+    d.screen_count = l.screens.len().to_u32()
+    d.left_out = l.left_out.to_u32()
+    for i in 0..l.screens.len() {
+        let s = l.screens[i]
+        d.screens[i] = ScreenCell {
+            number: s.number.to_u32(), label: s.label.to_u32(), left: s.left, top: s.top, width: s.size.width, height: s.size.height, is_main: if s.is_main { 1 } else { 0 },
+        }
+    }
+    d.screens_new = 1
+    true
+}
+pub fn Desk.listed(d: Desk) -> bloodmoon.wire.ScreenList {
+    let screens: Vec<bloodmoon.wire.ScreenInfo> = []
+    for i in 0..d.screen_count.to_u64() {
+        let c = d.screens[i]
+        screens.push(bloodmoon.wire.ScreenInfo {
+            number: c.number.to_u16(), label: c.label.to_u16(), left: c.left, top: c.top, size: bloodmoon.picture.Size { width: c.width, height: c.height }, is_main: c.is_main != 0,
+        })
+    }
+    bloodmoon.wire.ScreenList { screens, left_out: d.left_out.to_u8() }
+}
+
+/// The picture comes from the screen `on` now. The pointer isn't there until Windows says so.
+pub fn Desk.show_on(mut d: Desk, on: u16) -> bool {
+    if d.place_on == on.to_u32() { return false }
+    d.place_on = on.to_u32()
+    d.place_shape = 0
+    d.place_x = 0
+    d.place_y = 0
+    d.place_new = 1
+    true
 }
 
 /// A texture that nobody uses, now in use.

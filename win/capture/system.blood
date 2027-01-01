@@ -27,6 +27,11 @@ pub shareable extern service Win {
     fn set_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
     fn open_input_desktop(flags: u32, inherit: i32, access: u32) -> u64 = "OpenInputDesktop";
     fn close_desktop(desktop: u64) -> i32 = "CloseDesktop";
+    fn set_awareness(context: u64) -> u64 = "SetThreadDpiAwarenessContext";
+    fn display_device(name: u64, which: u32, into: u64, flags: u32) -> i32 = "EnumDisplayDevicesW";
+    fn front_window() -> u64 = "GetForegroundWindow";
+    fn monitor_of(window: u64, otherwise: u32) -> u64 = "MonitorFromWindow";
+    fn monitor_facts(monitor: u64, into: u64) -> i32 = "GetMonitorInfoW";
     fn copy_out(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
     fn copy_in(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy";
     fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy";

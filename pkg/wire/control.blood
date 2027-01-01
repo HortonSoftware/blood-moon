@@ -58,6 +58,8 @@ pub struct StreamConfig {
     /// The most pictures a second.
     pub rate: u16,
     pub color: bloodmoon.picture.Color,
+    /// Which of the host's screens it shows, as in `ScreenList`. 0 when the host doesn't say, and always 0 before version 4.
+    pub on: u16 = 0,
 }
 
 /// What the host's screen is doing, when it isn't simply showing.
@@ -90,7 +92,7 @@ pub enum ByeWhy {
 }
 
 /// One item of the control stream.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Control {
     /// Host only.
     Stream(StreamConfig),
@@ -104,6 +106,10 @@ pub enum Control {
     Wish(PictureWish),
     /// Host only, from version 2 on: its answer, also each time that the stream changes by itself.
     Use(PictureUse),
+    /// Host only, from version 4 on: when a session begins, and each time that something about the screens changes.
+    Screens(ScreenList),
+    /// Viewer only, from version 4 on: show the screen with this number. The newest counts, and one that isn't in the list is ignored.
+    Show(u16),
 }
 
 /// Items `first`, `first + 1` and so on.
@@ -132,6 +138,8 @@ priv fn Control.check(c: Control, from: Side, version: u8) fails { WireError } {
         .Bye(why) => need(from == .Host || why is .Closed | .Stopping, .Reason)?
         .Wish(w) => { need(from == .Viewer && version >= 2, .Tag)?; check_wish(w)? }
         .Use(u) => { need(from == .Host && version >= 2, .Tag)?; check_use(u)? }
+        .Screens(l) => { need(from == .Host && version >= 4, .Tag)?; check_screens(l)? }
+        .Show(number) => { need(from == .Viewer && version >= 4, .Tag)?; need(number != 0, .Screen)? }
     }
 }
 priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { WireError } {
@@ -142,7 +150,7 @@ priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { Wi
             let size = take_size(mut r)?
             let rate = take_u16(mut r)?
             let color = take_color(mut r)?
-            .Stream(StreamConfig { config, codec, size, screen: if version >= 2 { take_size(mut r)? } else { size }, rate, color })
+            .Stream(StreamConfig { config, codec, size, screen: if version >= 2 { take_size(mut r)? } else { size }, rate, color, on: take_on(mut r, version)? })
         }
         2 => .Status(match take_u8(mut r)? {
             1 => .Showing
@@ -163,6 +171,8 @@ priv fn take_control(mut r: std.bytes.Reader, version: u8) -> Control fails { Wi
         // An older program doesn't know these, so in version 1 they mean nothing.
         5 if version >= 2 => .Wish(take_wish(mut r)?)
         6 if version >= 2 => .Use(take_use(mut r)?)
+        7 if version >= 4 => .Screens(take_screens(mut r)?)
+        8 if version >= 4 => .Show(take_u16(mut r)?)
         _ => fail .Value { field: .Tag }
     }
 }
@@ -176,6 +186,7 @@ priv fn put_control(c: Control, mut out: Vec<u8>, version: u8) {
             out.push_u16_le(s.rate)
             put_color(mut out, s.color)
             if version >= 2 { put_size(mut out, s.screen) }
+            put_on(mut out, s.on, version)
         }
         .Status(s) => {
             out.push(2)
@@ -188,6 +199,8 @@ priv fn put_control(c: Control, mut out: Vec<u8>, version: u8) {
         }
         .Wish(w) => { out.push(5); put_wish(w, mut out) }
         .Use(u) => { out.push(6); put_use(u, mut out) }
+        .Screens(l) => { out.push(7); put_screens(l, mut out) }
+        .Show(number) => { out.push(8); out.push_u16_le(number) }
     }
 }
 
@@ -199,7 +212,7 @@ priv fn take_control_batch(mut r: std.bytes.Reader, from: Side, version: u8) -> 
     for _ in 0..count {
         let c = take_control(mut r, version)?
         c.check(from, version)?
-        items.push(c)
+        items.push(move c)
     }
     ControlBatch { first, items }
 }

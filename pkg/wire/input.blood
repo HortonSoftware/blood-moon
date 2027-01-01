@@ -38,8 +38,8 @@ pub enum InputEvent {
     Pad { key: PadKey, down: bool },
     /// Finished characters from a phone's keyboard. No control characters: Enter and Tab are keys.
     Text(str),
-    /// A button, with the place it was used, so that a click never lands where the pointer was before.
-    Button { button: Button, down: bool, at: Spot },
+    /// A button, with the place it was used, so that a click never lands where the pointer was before. `on` is as in `Motion`.
+    Button { button: Button, down: bool, at: Spot, on: u16 = 0 },
     /// Caps Lock must be on or off from here on.
     CapsLock(bool),
     /// Let go of every key and button.
@@ -69,7 +69,7 @@ priv fn InputEvent.check(e: InputEvent) fails { WireError } {
         .Button { .. } | .CapsLock(_) | .ReleaseAll => ()
     }
 }
-priv fn take_input_event(mut r: std.bytes.Reader) -> InputEvent fails { WireError } {
+priv fn take_input_event(mut r: std.bytes.Reader, version: u8) -> InputEvent fails { WireError } {
     match take_u8(mut r)? {
         1 => .Key { usage: take_u8(mut r)?, down: take_flag(mut r)? }
         2 => {
@@ -93,14 +93,14 @@ priv fn take_input_event(mut r: std.bytes.Reader) -> InputEvent fails { WireErro
                 5 => .Forward
                 _ => fail .Value { field: .Key }
             }
-            .Button { button, down: take_flag(mut r)?, at: take_spot(mut r)? }
+            .Button { button, down: take_flag(mut r)?, at: take_spot(mut r)?, on: take_on(mut r, version)? }
         }
         5 => .CapsLock(take_flag(mut r)?)
         6 => .ReleaseAll
         _ => fail .Value { field: .Tag }
     }
 }
-priv fn put_input_event(e: InputEvent, mut out: Vec<u8>) {
+priv fn put_input_event(e: InputEvent, mut out: Vec<u8>, version: u8) {
     match e {
         .Key { usage, down } => { out.push(1); out.push(usage); put_flag(mut out, down) }
         .Pad { key, down } => {
@@ -113,36 +113,37 @@ priv fn put_input_event(e: InputEvent, mut out: Vec<u8>) {
             out.push_u16_le(s.len().to_u16())
             out.push_bytes(std.bytes.of_str(s))
         }
-        .Button { button, down, at } => {
+        .Button { button, down, at, on } => {
             out.push(4)
             out.push(match button { .Left => 1u8, .Right => 2u8, .Middle => 3u8, .Back => 4u8, .Forward => 5u8 })
             put_flag(mut out, down)
             put_spot(mut out, at)
+            put_on(mut out, on, version)
         }
         .CapsLock(on) => { out.push(5); put_flag(mut out, on) }
         .ReleaseAll => out.push(6)
     }
 }
 
-priv fn take_input_batch(mut r: std.bytes.Reader) -> InputBatch fails { WireError } {
+priv fn take_input_batch(mut r: std.bytes.Reader, version: u8) -> InputBatch fails { WireError } {
     let first = take_u32(mut r)?
     let count = take_u8(mut r)?.to_u64()
     check_batch(first, count)?
     let items: Vec<InputEvent> = []
     for _ in 0..count {
-        let e = take_input_event(mut r)?
+        let e = take_input_event(mut r, version)?
         e.check()?
         items.push(move e)
     }
     InputBatch { first, items }
 }
-priv fn put_input_batch(m: InputBatch, mut out: Vec<u8>) fails { WireError } {
+priv fn put_input_batch(m: InputBatch, mut out: Vec<u8>, version: u8) fails { WireError } {
     check_batch(m.first, m.items.len())?
     out.push_u32_le(m.first)
     out.push(m.items.len().to_u8())
     for e in m.items {
         e.check()?
-        put_input_event(e, mut out)
+        put_input_event(e, mut out, version)
     }
 }
 
@@ -166,20 +167,24 @@ pub struct Motion {
     pub scroll_x: i64,
     /// Scrolled up since the session began.
     pub scroll_y: i64,
+    /// The screen of the picture that `at` is on, as in `StreamConfig.on`. So nothing lands on another screen than the one that the person saw,
+    /// even while the host is changing over.
+    pub on: u16 = 0,
 }
 
 priv fn Motion.check(m: Motion) fails { WireError } {
     need(m.scroll_x >= -MAX_SCROLL && m.scroll_x <= MAX_SCROLL, .Scroll)?
     need(m.scroll_y >= -MAX_SCROLL && m.scroll_y <= MAX_SCROLL, .Scroll)?
 }
-priv fn take_motion(mut r: std.bytes.Reader) -> Motion fails { WireError } {
-    let m = Motion { at: take_spot(mut r)?, scroll_x: take_i64(mut r)?, scroll_y: take_i64(mut r)? }
+priv fn take_motion(mut r: std.bytes.Reader, version: u8) -> Motion fails { WireError } {
+    let m = Motion { at: take_spot(mut r)?, scroll_x: take_i64(mut r)?, scroll_y: take_i64(mut r)?, on: take_on(mut r, version)? }
     m.check()?
     m
 }
-priv fn put_motion(m: Motion, mut out: Vec<u8>) fails { WireError } {
+priv fn put_motion(m: Motion, mut out: Vec<u8>, version: u8) fails { WireError } {
     m.check()?
     put_spot(mut out, m.at)
     out.push_u64_le(m.scroll_x.to_u64())
     out.push_u64_le(m.scroll_y.to_u64())
+    put_on(mut out, m.on, version)
 }

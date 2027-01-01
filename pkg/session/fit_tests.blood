@@ -22,6 +22,7 @@ test "a simulated source and sink work through the session" (seed: u64) {
                         .Pointer(at) => host.pointer(at, now)
                         .Shape(image) => { assert host.shape(image.clone()) }
                         .Status(s) => host.status(s)
+                        .Screens(list) => { assert host.screens(list) }
                     }
                 }
             }

@@ -160,6 +160,34 @@ test "the picture's place is asked for again when the desktop changes" {
     }
 }
 
+test "a place goes to its own screen, and nowhere when that is gone" {
+    provide { NotedInjector, WinHands } {
+        let main = Area { left: 0, top: 0, width: 1000, height: 1000 }
+        let left = Area { left: -1000, ..main }
+        Noted.set_desk(Area { left: -1000, top: 0, width: 2000, height: 1000 }, main)
+        Noted.set_screens([(5, main), (9, left)])
+        let middle = bloodmoon.wire.Spot { x: 32_768, y: 32_768 }
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 0, on: 9 })
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 0, on: 5 })
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 0 })
+        let xs: Vec<i32> = [match s { .Mouse { x, .. } => x, _ => -1 } for s in Noted.take()]
+        assert xs.len() == 3 && xs[0] < 32_768 && xs[1] > 32_768 && xs[2] == xs[1]
+        // Pressed on a screen that is then pulled out: the button still comes up, without a movement.
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at: middle, on: 9 })
+        assert told() == "move +left"
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == "-left"
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at: middle, on: 5 })
+        let _ = told()
+        Noted.set_screens([(5, main)])
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: false, at: middle, on: 9 })
+        assert told() == "-left"
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at: middle, on: 9 })
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 120, on: 9 })
+        assert told() == ""
+    }
+}
+
 test "scrolling is the difference of the totals, and begins at 0 after a release" {
     provide { NotedInjector, WinHands } {
         bloodmoon.seams.HostInput.motion(motion(0, 120))

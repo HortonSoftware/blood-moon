@@ -24,13 +24,13 @@ pub struct Painter {
 priv const TILE: u32 = 128
 
 pub fn Painter.open(d: Desktop, what: TestPicture) -> Painter needs { Win, Call, std.Unsafe } fails { Fault } {
-    let pixels = sheet(what, d.size.width.to_u64(), d.size.height.to_u64())
+    let pixels = sheet(what, d.surface.width.to_u64(), d.surface.height.to_u64())
     let at = block(pixels.len())
     let area = block(BOX_SIZE)
     if at == 0 || area == 0 { fail Fault { step: .Memory, code: 0 } }
     defer give_back(at)
     let _ = Win.copy_in(at, pixels, pixels.len())
-    Painter { what, size: d.size, sheet: make_texture(d.device, d.size, at, 0, BIND_RENDER_TARGET)?, area, turn: 0 }
+    Painter { what, size: d.surface, sheet: make_texture(d.device, d.surface, at, 0, BIND_RENDER_TARGET)?, area, turn: 0 }
 }
 
 pub fn Painter.close(p: Painter) needs { Win, Call, std.Unsafe } {

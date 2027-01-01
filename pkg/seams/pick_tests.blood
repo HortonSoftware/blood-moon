@@ -1,0 +1,31 @@
+namespace bloodmoon.seams
+
+priv fn at(number: u16, is_main: bool) -> bloodmoon.wire.ScreenInfo {
+    bloodmoon.wire.ScreenInfo { number, label: number, left: 0, top: 0, size: bloodmoon.picture.Size { width: 800, height: 600 }, is_main }
+}
+priv fn want(screen: u16, asks: u32) -> Wanted {
+    Wanted { codecs: bloodmoon.wire.CodecSet.new(), largest: bloodmoon.picture.Size { width: 800, height: 600 }, bits_per_second: 0, screen, asks }
+}
+
+test "the chosen screen is shown, and the main one without a choice or when it is gone" {
+    let l = bloodmoon.wire.ScreenList { screens: [at(5, false), at(6, true), at(7, false)] }
+    let p = ScreenPick.new()
+    assert p.choose(l, want(0, 0), .None) == 6 && p.choose(l, want(7, 1), .None) == 7 && p.choose(l, want(9, 1), .None) == 6
+    // In the middle of a change none may be the main one.
+    assert p.choose(bloodmoon.wire.ScreenList { screens: [at(5, false)] }, want(0, 0), .None) == 5
+    assert p.choose(bloodmoon.wire.ScreenList.empty(), want(5, 0), .None) == 0
+    assert want(9, 1).among(l).screen == 0 && want(7, 1).among(l).screen == 7
+}
+
+test "a question is shown where it is, and after it the chosen screen again" {
+    let l = bloodmoon.wire.ScreenList { screens: [at(5, false), at(6, true), at(7, false)] }
+    let p = ScreenPick.new()
+    let w = want(7, 1)
+    assert p.choose(l, w, .None) == 7
+    assert p.choose(l, w, .Some(5)) == 5 && p.choose(l, w, .Some(0)) == 6 && p.choose(l, w, .Some(99)) == 6
+    assert p.choose(l, w, .None) == 7
+    // Who asks for a screen meanwhile gets it, also the one from before, and only for this question.
+    assert p.choose(l, w, .Some(6)) == 6
+    assert p.choose(l, want(7, 2), .Some(6)) == 7 && p.choose(l, want(7, 2), .Some(6)) == 7
+    assert p.choose(l, want(7, 2), .None) == 7 && p.choose(l, want(7, 2), .Some(6)) == 6
+}

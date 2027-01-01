@@ -13,8 +13,8 @@
 namespace bloodmoon.wire
 
 /// The newest version this code speaks. Version 2 added `Control.Wish`, `Control.Use` and `StreamConfig.screen`, version 3
-/// `HostStatus.LockScreen`.
-pub const VERSION: u8 = 3
+/// `HostStatus.LockScreen`, version 4 `Control.Screens`, `Control.Show` and the screen that a picture, a place and a button belong to.
+pub const VERSION: u8 = 4
 /// The oldest version this code still speaks.
 pub const OLDEST_VERSION: u8 = 1
 /// The largest packet. Tailscale carries 1,280 bytes with its own headers inside.
@@ -84,6 +84,7 @@ pub enum Field {
     Text,
     Scroll,
     Shape,
+    Screen,
 }
 
 /// Every message. The number is the kind in the header.
@@ -201,10 +202,10 @@ pub fn parse(packet: [u8], from: Side) -> Packet fails { WireError } {
         18 => .Refresh(take_refresh(mut r)?)
         19 => .Report(take_report(mut r)?)
         32 => .Control(take_control_batch(mut r, from, version)?)
-        33 => .Input(take_input_batch(mut r)?)
+        33 => .Input(take_input_batch(mut r, version)?)
         34 => .Confirm(take_confirm(mut r)?)
-        48 => .Motion(take_motion(mut r)?)
-        49 => .Pointer(take_pointer_place(mut r)?)
+        48 => .Motion(take_motion(mut r, version)?)
+        49 => .Pointer(take_pointer_place(mut r, version)?)
         50 => .Shape(take_shape_part(mut r, packet)?)
         _ => fail .Kind { got: kind }
     }
@@ -238,10 +239,10 @@ pub fn write(mut out: Vec<u8>, from: Side, packet: Packet) fails { WireError } {
         .Refresh(m) => put_refresh(m, mut out)?
         .Report(m) => put_report(m, mut out)?
         .Control(m) => put_control_batch(m, mut out, from, version)?
-        .Input(m) => put_input_batch(m, mut out)?
+        .Input(m) => put_input_batch(m, mut out, version)?
         .Confirm(m) => put_confirm(m, mut out)?
-        .Motion(m) => put_motion(m, mut out)?
-        .Pointer(m) => put_pointer_place(m, mut out)?
+        .Motion(m) => put_motion(m, mut out, version)?
+        .Pointer(m) => put_pointer_place(m, mut out, version)?
         .Shape(m) => put_shape_part(m, mut out)?
     }
     if out.len() > MAX_PACKET { fail .PacketSize { len: out.len() } }

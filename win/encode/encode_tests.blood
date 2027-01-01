@@ -2,16 +2,16 @@
 namespace bloodmoon.win.encode
 
 priv const NO_OUT: Out = Out {
-    is_frame: 0, config: 1, codec: 0, width: 0, height: 0, screen_width: 0, screen_height: 0, rate: 0, frame: 0, base: 0, shown_us: 0, data: 0, len: 0,
+    is_frame: 0, config: 1, codec: 0, width: 0, height: 0, screen_width: 0, screen_height: 0, on: 0, rate: 0, frame: 0, base: 0, shown_us: 0, data: 0, len: 0,
     step: FrameTimes { shown_us: 0, captured_us: 0, taken_us: 0, submitted_us: 0, encoded_us: 0, qp: 0, repeated: 0 },
 }
 
 priv fn empty_desk() -> Desk {
     Desk {
-        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, codec: 0, most_rate: 0, lines: 0, content: 0, test_rate: 0, stop: 0, guard: 0, sight: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
+        codecs: 0, max_width: 0, max_height: 0, bits_per_second: 0, codec: 0, most_rate: 0, lines: 0, screen: 0, asks: 0, pick: bloodmoon.seams.ScreenPick.new(), content: 0, test_rate: 0, stop: 0, guard: 0, sight: 0, renew: 0, good: 0, held: 0, state: 0, step: .None,
         code: 0, over: 0, config: 0, next_frame: 0, waiting: 0, waiting_shown_us: 0, waiting_captured_us: 0, used: [0, 0, 0, 0],
-        status: 0, status_now: 1, place_new: 0, place_shape: 0, place_x: 0, place_y: 0, shape: 0, shape_number: 0, shape_last: 0, shape_blend: 0,
-        shape_width: 0, shape_height: 0, shape_hot_x: 0, shape_hot_y: 0, first: 0, count: 0, frames: 0,
+        status: 0, status_now: 1, place_new: 0, place_on: 0, place_shape: 0, place_x: 0, place_y: 0, shape: 0, shape_number: 0, shape_last: 0, shape_blend: 0,
+        shape_width: 0, shape_height: 0, shape_hot_x: 0, shape_hot_y: 0, screens_new: 0, screen_count: 0, left_out: 0, screens: [NO_CELL; 16], cards: [Card { number: 0, can: 0 }; 4], first: 0, count: 0, frames: 0,
         counts: Counts { captured: 0, replaced: 0, joined: 0, opened: 0 },
         queue: [NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT, NO_OUT],
     }
@@ -201,4 +201,41 @@ test "each stream begins with what may be seen, and a frame never waits for it" 
     let plain = empty_desk()
     plain.tell_again()
     assert plain.status == 0
+}
+
+priv fn listed(numbers: Vec<u16>) -> bloodmoon.wire.ScreenList {
+    let screens: Vec<bloodmoon.wire.ScreenInfo> = []
+    for i in 0..numbers.len() {
+        screens.push(bloodmoon.wire.ScreenInfo { number: numbers[i], label: (i + 1).to_u16(), left: -(i.to_i32()) * 1920, top: 0, size: bloodmoon.picture.Size { width: 1920, height: 1080 }, is_main: i == 0 })
+    }
+    bloodmoon.wire.ScreenList { screens, left_out: 2 }
+}
+
+test "the screens are told once for each change, and one that is gone is wished for no more" {
+    let d = empty_desk()
+    d.screen = 9
+    assert d.list(listed([5, 9])) && d.screens_new == 1 && d.listed() == listed([5, 9]) && d.screen == 9
+    assert !d.list(listed([5, 9]))
+    assert !d.list(bloodmoon.wire.ScreenList.empty()) && d.listed() == listed([5, 9])
+    assert d.list(listed([5])) && d.screen == 0 && d.listed() == listed([5])
+}
+
+test "on another screen the pointer is hidden until Windows says where it is" {
+    let d = empty_desk()
+    assert d.show_on(5) && d.place_new == 1 && d.place_on == 5
+    d.place_new = 0
+    d.place_shape = 7
+    assert !d.show_on(5) && d.place_new == 0 && d.place_shape == 7
+    assert d.show_on(9) && d.place_new == 1 && d.place_shape == 0 && d.place_on == 9
+}
+
+test "only a missing encoder counts against a card" {
+    assert verdict(.Ok(())) == .Some(2)
+    for step in [bloodmoon.win.capture.Step.Library, .NvencVersion, .NvencSession] { assert verdict(.Err(bloodmoon.win.capture.Fault { step, code: 1 })) == .Some(1) }
+    for step in [bloodmoon.win.capture.Step.Adapter, .Device, .Memory, .NvencStart] { assert verdict(.Err(bloodmoon.win.capture.Fault { step, code: 1 })) == .None }
+}
+
+test "a card that wasn't tried is taken to work" {
+    let cards = [Card { number: 7, can: 1 }, Card { number: 8, can: 2 }, Card { number: 0, can: 0 }, Card { number: 0, can: 0 }]
+    assert !can_encode(cards, 7) && can_encode(cards, 8) && can_encode(cards, 0) && can_encode(cards, 9)
 }

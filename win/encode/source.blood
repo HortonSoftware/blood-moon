@@ -51,7 +51,7 @@ pub service SourceBell {
 @derive(Copy)
 priv struct Caller { thread: u64, times: FrameTimes }
 
-/// Captures the first screen and encodes it with NVENC, on two threads made by Windows. When the screen goes away, it says
+/// Captures one screen and encodes it with NVENC, on two threads made by Windows. When the screen goes away, it says
 /// so and comes back by itself. Only one may run in a process.
 ///
 /// `guard` is the address of a `bloodmoon.win.capture.Guard`, or 0. With one, it follows the screen from desktop to desktop, shows only what
@@ -76,7 +76,11 @@ pub layer WinSource(content: Content, guard: u64): bloodmoon.seams.HostSource, S
         r.with<()>() { mut d => d.held = if on { 1 } else { 0 } }
         if !on { let _ = bloodmoon.win.capture.Win.set_event(r.work) }
     }
-    fn stop() { end(room, caller) }
+    fn stop() {
+        end(room, caller)
+        // Who comes next, or comes back later, hasn't answered the question that may be there then.
+        if room != 0 { read_room(room).with<()>() { mut d => d.pick = bloodmoon.seams.ScreenPick.new() } }
+    }
     fn bell() -> u64 { read_room(room).ready }
     fn times() -> FrameTimes { std.sync.Shared.with_mutex<Caller, FrameTimes>(caller, { mut c => c.times }) }
     fn counts() -> Counts { read_room(room).with<Counts>() { mut d => d.counts } }
@@ -121,6 +125,10 @@ priv fn begin(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wanted: 
         d.codec = if wanted.codec is .Some(c) { codec_number(c) + 1 } else { 0u32 }
         d.most_rate = wanted.rate.to_u32()
         d.lines = wanted.lines.to_u32()
+        d.screen = wanted.screen.to_u32()
+        d.asks = wanted.asks
+        d.screens_new = 0
+        d.screen_count = 0
         d.content = kind
         d.test_rate = rate
         d.stop = 0
@@ -173,6 +181,9 @@ priv fn next_event(at: u64, caller: std.sync.Shared<std.sync.Mutex<Caller>>, wai
 /// Frames and streams go first and in order. Pointer images go before the places that name them.
 priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> Option<bloodmoon.seams.SourceEvent>
     needs { bloodmoon.win.capture.Win, std.Unsafe } fails { bloodmoon.seams.SourceError } {
+    // The list goes first: a stream names a screen of it.
+    let screens = r.with<Option<bloodmoon.wire.ScreenList>>() { mut d => if std.mem.replace(mut d.screens_new, 0) != 0 { .Some(d.listed()) } else { .None } }
+    if move screens is .Some(l) { return .Some(.Screens(move l)) }
     let before = r.with<u32>() { mut d => d.status_first() }
     if before != 0 { return .Some(.Status(status_from(before))) }
     let out = r.with<Option<Out>>() { mut d => d.pop() }
@@ -185,6 +196,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
                 screen: bloodmoon.picture.Size { width: o.screen_width, height: o.screen_height },
                 rate: o.rate.to_u16(),
                 color: STREAM_COLOR,
+                on: o.on.to_u16(),
             }))
         }
         // The encoder may be waiting for this place.
@@ -212,7 +224,7 @@ priv fn take_event(r: Room, caller: std.sync.Shared<std.sync.Mutex<Caller>>) -> 
         }))
     }
     let place = r.with<(u32, bloodmoon.wire.PointerPlace)>() { mut d =>
-        (std.mem.replace(mut d.place_new, 0), bloodmoon.wire.PointerPlace { shape: d.place_shape, x: d.place_x, y: d.place_y })
+        (std.mem.replace(mut d.place_new, 0), bloodmoon.wire.PointerPlace { shape: d.place_shape, x: d.place_x, y: d.place_y, on: d.place_on.to_u16() })
     }
     if place.0 != 0 { return .Some(.Pointer(place.1)) }
     let failed = r.with<Option<bloodmoon.win.capture.Fault>>() { mut d =>

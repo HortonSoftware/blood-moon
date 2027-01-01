@@ -111,7 +111,7 @@ pub fn serve_with(mut h: bloodmoon.session.Host, nap_us: u64)
             running = begin(mut h, w)
             if !running { retry_us = now + RETRY_US }
         }
-        if running && !from_source(mut h) {
+        if running && !from_source(mut h, mut wanted) {
             running = false
             retry_us = now + RETRY_US
         }
@@ -191,7 +191,7 @@ priv fn source_failed(mut h: bloodmoon.session.Host, e: bloodmoon.seams.SourceEr
 }
 
 /// Takes everything that the source has. False when it has stopped.
-priv fn from_source(mut h: bloodmoon.session.Host) -> bool needs { bloodmoon.seams.HostSource, bloodmoon.seams.PacketClock, Keeper } {
+priv fn from_source(mut h: bloodmoon.session.Host, mut wanted: Option<bloodmoon.seams.Wanted>) -> bool needs { bloodmoon.seams.HostSource, bloodmoon.seams.PacketClock, Keeper } {
     loop {
         let next: Result<Option<bloodmoon.seams.SourceEvent>, bloodmoon.seams.SourceError> = try bloodmoon.seams.HostSource.next(0)
         match move next {
@@ -212,6 +212,7 @@ priv fn from_source(mut h: bloodmoon.session.Host) -> bool needs { bloodmoon.sea
                 // One that can't be sent is left out, and the viewer keeps drawing the last one.
                 .Shape(image) => { let _ = h.shape(move image) }
                 .Status(s) => h.status(s)
+                .Screens(list) => if h.screens(list) && wanted is .Some(w) { wanted = .Some(w.among(list)) }
             }
         }
     }

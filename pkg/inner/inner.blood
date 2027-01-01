@@ -136,11 +136,12 @@ priv fn parse_to_screen(kind: u8, body: [u8]) -> ToScreen fails { Bad } {
 
 pub fn put_to_net(mut out: Vec<u8>, m: ToNet) fails { Bad } {
     let at = begin(mut out, match m {
-        .Event(.Stream(_)) => 1, .Event(.Status(_)) => 2, .Event(.Pointer(_)) => 3, .Event(.Frame(_)) => 4, .Event(.Shape(_)) => 5, .Failed(_) => 6, .Started => 7
+        .Event(.Stream(_)) => 1, .Event(.Status(_)) => 2, .Event(.Pointer(_)) => 3, .Event(.Frame(_)) => 4, .Event(.Shape(_)) => 5, .Failed(_) => 6, .Started => 7, .Event(.Screens(_)) => 8
     })
     match m {
         .Event(.Stream(c)) => put_packet(mut out, .Host, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Stream(c)] }))?
         .Event(.Status(s)) => put_packet(mut out, .Host, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Status(s)] }))?
+        .Event(.Screens(l)) => put_packet(mut out, .Host, .Control(bloodmoon.wire.ControlBatch { first: 1, items: [.Screens(l.clone())] }))?
         .Event(.Pointer(p)) => put_packet(mut out, .Host, .Pointer(p))?
         .Event(.Frame(f)) => {
             check_frame(f)?
@@ -170,12 +171,13 @@ pub fn put_to_net(mut out: Vec<u8>, m: ToNet) fails { Bad } {
 priv fn read_to_net(kind: u8, body: [u8]) -> ToNet fails { Bad } {
     let r = std.bytes.Reader.new(body)
     match kind {
-        1 | 2 => match take_packet(body, .Host)? {
+        1 | 2 | 8 => match take_packet(body, .Host)? {
             .Control(b) => {
                 need(b.first == 1 && b.items.len() == 1)?
                 match b.items[0] {
                     .Stream(c) if kind == 1 => .Event(.Stream(c))
                     .Status(s) if kind == 2 => .Event(.Status(s))
+                    .Screens(l) if kind == 8 => .Event(.Screens(l.clone()))
                     _ => fail Bad {}
                 }
             }
@@ -244,7 +246,7 @@ priv fn take_packet(body: [u8], from: bloodmoon.wire.Side) -> bloodmoon.wire.Mes
 }
 
 priv const CODECS: [bloodmoon.wire.Codec; 3] = [.H264, .Hevc420, .Hevc444]
-priv const WANTED_LEN: u64 = 18
+priv const WANTED_LEN: u64 = 24
 
 priv fn put_wanted(mut out: Vec<u8>, w: bloodmoon.seams.Wanted) fails { Bad } {
     need(w.largest.is_usable())?
@@ -257,6 +259,8 @@ priv fn put_wanted(mut out: Vec<u8>, w: bloodmoon.seams.Wanted) fails { Bad } {
     out.push(if w.codec is .Some(c) { codec_number(c) } else { 0u8 })
     out.push_u16_le(w.rate)
     out.push_u16_le(w.lines)
+    out.push_u16_le(w.screen)
+    out.push_u32_le(w.asks)
 }
 priv fn codec_number(c: bloodmoon.wire.Codec) -> u8 { match c { .H264 => 1, .Hevc420 => 2, .Hevc444 => 3 } }
 
@@ -274,6 +278,6 @@ priv fn take_wanted(body: [u8]) -> bloodmoon.seams.Wanted fails { Bad } {
     need(first <= 3)?
     bloodmoon.seams.Wanted {
         codecs, largest, bits_per_second, codec: if first == 0 { .None } else { .Some(CODECS[(first - 1).to_u64()]) }
-        rate: r.u16_le() ?? 0, lines: r.u16_le() ?? 0,
+        rate: r.u16_le() ?? 0, lines: r.u16_le() ?? 0, screen: r.u16_le() ?? 0, asks: r.u32_le() ?? 0,
     }
 }

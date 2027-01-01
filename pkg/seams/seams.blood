@@ -79,6 +79,16 @@ pub struct Wanted {
     /// The most pixels along the picture's shorter side, or 0 for all of them. The picture's size is
     /// `screen.fit(lines, largest)`, and the stream announces both.
     pub lines: u16 = 0,
+    /// The number of the screen to show, or 0 for the main one. The source takes the main one too when there is no such screen (any more).
+    pub screen: u16 = 0,
+    /// Rises each time that the person asks for a screen. While Windows asks something, the source shows the screen where it asks. A person
+    /// who then asks for another screen gets that one, and the source knows it by this.
+    pub asks: u32 = 0,
+}
+
+/// The same wish once these are the screens: one for a screen that is gone becomes one for the main screen, and stays so when it comes back.
+pub fn Wanted.among(w: Wanted, list: bloodmoon.wire.ScreenList) -> Wanted {
+    if w.screen == 0 || list.has(w.screen) { w } else { Wanted { screen: 0, ..w } }
 }
 
 /// Why there is no picture to send.
@@ -102,6 +112,8 @@ pub enum SourceEvent {
     Pointer(bloodmoon.wire.PointerPlace),
     Shape(bloodmoon.wire.PointerImage),
     Status(bloodmoon.wire.HostStatus),
+    /// The screens that `Wanted.screen` can name. A source that says so tells them at each start, before the first `Stream`, and when they change.
+    Screens(bloodmoon.wire.ScreenList),
 }
 
 /// The host's screen as compressed frames. Capture and encoder lie behind it, and pictures stay on the card in there.
@@ -122,6 +134,7 @@ pub service HostSource {
     /// While `on`, make no more frames: what was made is still on its way out. Afterwards go on with the newest picture. Up to
     /// about two frames may still come. `start` ends it.
     fn hold(on: bool);
+    /// Nobody watches any more. A choice of screens made while Windows asked something is over with it: see `ScreenPick`.
     fn stop();
 }
 

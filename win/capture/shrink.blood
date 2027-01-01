@@ -1,22 +1,23 @@
-/// The screen as a smaller picture, made on the card. One triangle and one shader.
+/// The screen as a smaller picture, and one that is turned the right way, made on the card. One triangle and one shader.
 namespace bloodmoon.win.capture
 
-/// Direct3D compiles this for each pair of sizes. Every pixel is the mean of the part of the screen that it stands for. A sample
+/// Direct3D compiles this for each pair of sizes and each turn. Every pixel is the mean of the part of the screen that it stands for. A sample
 /// between four pixels is their mean already, so half the size needs one sample.
 /// Without a sampler of ours Direct3D has one that smooths and stops at the edges, which is what this needs.
 priv const SHRINK: str = r#"
 Texture2D<float4> screen : register(t0);
 SamplerState smooth : register(s0);
 float4 corner(uint n : SV_VertexID) : SV_Position { return float4(float((n << 1) & 2) * 2 - 1, 1 - float(n & 2) * 2, 0, 1); }
+float2 turn(float2 at) { return TURN; }
 float4 pixel(float4 at : SV_Position) : SV_Target {
     float3 sum = 0;
     [unroll] for (int y = 0; y < TAPS; y++) [unroll] for (int x = 0; x < TAPS; x++)
-        sum += screen.SampleLevel(smooth, (at.xy - 0.5 + (float2(x, y) + 0.5) / TAPS) / SIZE, 0).rgb;
+        sum += screen.SampleLevel(smooth, turn((at.xy - 0.5 + (float2(x, y) + 0.5) / TAPS) / SIZE), 0).rgb;
     return float4(sum / (TAPS * TAPS), 1);
 }
 "#
 
-/// What it needs on the card. `stage` is the whole screen, before it is made smaller. All zero when nothing is made smaller.
+/// What it needs on the card. `stage` is the whole screen as Windows gives it. All zero when it can go right into the slot.
 @derive(Copy)
 priv struct Shrink { stage: u64, view: u64, corner: u64, pixel: u64 }
 priv const NO_SHRINK: Shrink = Shrink { stage: 0, view: 0, corner: 0, pixel: 0 }
@@ -28,18 +29,24 @@ priv fn taps(from: bloodmoon.picture.Size, to: bloodmoon.picture.Size) -> u32 {
     std.num.clamp(std.num.max(wide, high), 1, 8)
 }
 
-priv fn shrink_text(from: bloodmoon.picture.Size, to: bloodmoon.picture.Size) -> str {
-    "#define TAPS ${taps(from, to)}\n#define SIZE float2(${to.width}, ${to.height})\n${SHRINK}"
+/// Where a place of the desktop lies on the surface that Windows gives, both from 0 to 1. As Microsoft's sample for Desktop Duplication places
+/// its rectangles, read the other way round.
+priv fn turn_text(t: Turned) -> str {
+    match t { .Not => "at", .By90 => "float2(at.y, 1 - at.x)", .By180 => "1 - at", .By270 => "float2(1 - at.y, at.x)" }
 }
 
-/// From now on the slots of this screen hold pictures of `size`. Call it once, before `Desktop.slot`.
+priv fn shrink_text(from: bloodmoon.picture.Size, to: bloodmoon.picture.Size, turned: Turned) -> str {
+    "#define TURN ${turn_text(turned)}\n#define TAPS ${taps(from, to)}\n#define SIZE float2(${to.width}, ${to.height})\n${SHRINK}"
+}
+
+/// From now on the slots of this screen hold pictures of `size`, turned the right way. Call it once, before `Desktop.slot`.
 pub fn Desktop.make_smaller(mut d: Desktop, size: bloodmoon.picture.Size) needs { Win, Call, std.Unsafe } fails { Fault } {
-    if size == d.size { return }
+    if size == d.size && d.turned == .Not { return }
     let s = NO_SHRINK
     errdefer close_shrink(s)
-    s.stage = make_texture(d.device, d.size, 0, 0, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE)?
+    s.stage = make_texture(d.device, d.surface, 0, 0, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE)?
     s.view = make_view(d.device, s.stage, DEVICE_SHADER_VIEW)?
-    let text = shrink_text(d.size, size)
+    let text = shrink_text(d.size, size, d.turned)
     s.corner = make_shader(d.device, text, "corner", "vs_4_0", DEVICE_VERTEX_SHADER)?
     s.pixel = make_shader(d.device, text, "pixel", "ps_4_0", DEVICE_PIXEL_SHADER)?
     d.shrink = s
@@ -74,7 +81,7 @@ priv fn make_shader(device: u64, text: str, name: str, target: str, slot: u64) -
     get64(out)
 }
 
-/// Where the whole screen goes, before `finish`: right into the slot when nothing is made smaller.
+/// Where the whole screen goes, before `finish`: right into the slot when it needs no work.
 pub fn Desktop.canvas(d: Desktop, slot: Slot) -> u64 { if d.shrink.stage == 0 { slot.screen } else { d.shrink.stage } }
 
 /// Makes the slot's picture out of what lies on the canvas.

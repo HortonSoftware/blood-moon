@@ -226,9 +226,9 @@ priv fn time_local(t: Timing, other_us: u64) -> Option<u64> {
 }
 
 /// The bytes of an item on the wire.
-priv fn control_cost(_c: bloodmoon.wire.Control) -> u64 { 25 }
+priv fn control_cost(c: bloodmoon.wire.Control) -> u64 { if c is .Screens(l) { l.item_len() } else { 27 } }
 priv fn input_cost(e: bloodmoon.wire.InputEvent) -> u64 {
-    match e { .Text(s) => 3 + s.len(), _ => 7 }
+    match e { .Text(s) => 3 + s.len(), _ => 9 }
 }
 
 /// Whether the wire takes this event or item, so that a bad one never blocks a stream.

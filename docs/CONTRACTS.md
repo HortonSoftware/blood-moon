@@ -52,7 +52,7 @@ packet, item and frame numbers go on. The address may have changed.
 
 **Versions:** `Hello`, `Refused` and `Welcome` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
 for every later packet, in both directions; a packet of the session with another version is refused. Releases 0.1.0 and 0.2.0
-speak 1 and 2. Version 3 adds `HostStatus.LockScreen`. Any further change is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
+speak 1 and 2. Version 3 (0.3.0) adds `HostStatus.LockScreen`, and version 4 the screens. Any further change is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
 then repeated for ever, and nothing after it gets through.
 
 ### Picture settings, from version 2 on
@@ -97,6 +97,56 @@ pictures a second was never measured, so it isn't offered. `Choice` is what the 
   loses its hands has to say `Starting` in between.
 - A PC that shuts down should end without `Bye`: the viewer then looks for it for 5 minutes. After `Bye(Stopping)` the app says "Stopped there".
 - How the host gets those pictures: [LOCKSCREEN.md](LOCKSCREEN.md).
+
+### Several screens, from version 4 on
+One screen is shown at a time, and the viewer can switch. Several at once, and changing the PC's display settings, are not part of it.
+
+| Message | From | What |
+|---|---|---|
+| `Control.Screens(ScreenList)`, item 7 | host | All screens that it can show, 1 to 16, and how many it had to leave out. At the start of a session, and again on each change |
+| `Control.Show(u16)`, item 8 | viewer | A wish for one of them |
+| `on`, two more bytes at the end of `StreamConfig`, `Button`, `Motion` and `PointerPlace` | both | The screen that this belongs to. 0: not said |
+
+- **`ScreenInfo`:** `number` stays the same while the screen is plugged in, and says nothing to a person. `label` is what people call it: "Screen 2". Then its place on
+  the desktop (left of and above the main screen it is negative), its size the way that it is turned, and whether it is the main one.
+- **A number is only looked up.** The parser refuses 0, a number that comes twice, two main screens and odd sizes and places. The host ignores a wish for,
+  and input on, a number that isn't in its own list. Nothing else about a screen ever comes from a viewer.
+- **Switching** keeps the session. The host waits at least 0.25 seconds between two changes of the stream, lets go of everything that is held, and starts
+  the source with the new screen, so it begins with a complete picture. `StreamConfig.on` says whose it is. A viewer goes on showing the old screen until then, and its clicks go to that one.
+- **Places:** `Button` and `Motion` name the screen that the person saw when they pressed. So a click made just before a switch still lands on the
+  old screen. When the new picture comes, the viewer sends `ReleaseAll`, so nothing pressed on the old one stays down. The pointer's image is hidden from the switch until the host says where it is on the new screen.
+- **The screen is gone:** the source goes to the main one, the wish for the other is forgotten, and `ScreensNow.gone` says which it was. Plugged in again, it is
+  in the list again, but isn't shown by itself.
+- **Older programs:** with version 1 to 3 on either side every byte is as before. An older viewer sees the main screen, and its input, which names none, goes to
+  the one in the picture. A newer viewer of an older host has an empty list.
+
+**For the app.** `Viewer` in `pkg/session` has all of it, and there is no new `ViewerEvent`:
+
+| Call | Gives |
+|---|---|
+| `Viewer.screen_changes() -> u32` | Rises when `screens` gives something else. Ask in every round |
+| `Viewer.screens() -> ScreensNow` | `list` (`screens`, `left_out`), `shown` in the picture now, `chosen` by the person or 0 for the main one, `gone` |
+| `Viewer.show_screen(number, now_us) -> bool` | The wish. False without a connection, with an older host, or for a number that isn't in the list |
+
+Name a screen "Screen ${label}", offer the choice only when the list has two or more, and mark `shown`. `gone` stays until the next `show_screen`, or until that screen
+is back. `chosen` differs from `shown` for a moment after a wish, and while Windows asks something elsewhere. The viewer keeps the choice through a lost connection only when the
+host resumes the session; a new one begins on the main screen.
+
+**The lock screen, the sign-in and an administrator's question** are shown where they are, and then the chosen screen comes back (`seams.ScreenPick`). Whoever
+switches meanwhile gets that screen until the question is over or the source is stopped, so a new or returning viewer sees the question first. This also goes for older viewers. Microsoft documents no screen for them, so the host asks: the monitor of
+`GetForegroundWindow` on the desktop that has the input, and the main one when there is no such window. **Not tried on a computer with two screens.**
+
+**In `WinSource`:**
+- `win/capture/screens.blood` asks DXGI for all outputs of all cards that are part of the desktop, at each start and every 2 seconds. On the AI PC, with one screen, that takes 1 ms. `number` is a hash of the monitor's
+  device path, so it survives moving, turning and a restart of the program. `label` counts from 1 in the order of `\\.\DISPLAYn`. Microsoft documents no way to ask
+  for the number that its settings show, so on some computers they may differ.
+- Capture and encoder run on the card that the screen hangs on, because Windows duplicates it only there. When the screens hang on more than one card, each card is tried once
+  with a real encoder. Screens on a card without one are left out and counted in `left_out`, not listed.
+- Windows gives a turned screen as the panel has it, so the shader that makes a picture smaller also turns it.
+  A test on the AI PC's card compares every pixel of all three turns with Microsoft's sample. No turned screen was tried.
+- `HostSource.start` gets `Wanted.screen` (0 is the main one) and `asks`, which rises with each wish. `SourceEvent.Screens` comes at each start before the first `Stream`, and on
+  each change. `Wanted.among(list)` forgets a screen that is gone.
+- `Injector.screen(on)` finds the place in real pixels. Without that screen nothing is pressed and nothing moves, but what is down is still let go of.
 
 ### The kinds of traffic
 

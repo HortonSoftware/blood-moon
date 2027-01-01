@@ -36,6 +36,19 @@ pub enum ViewerEvent {
     PictureFixed,
 }
 
+/// The host's screens, as far as it said. An older host says nothing: the list stays empty, and there is nothing to choose.
+@derive(Eq, Show)
+pub struct ScreensNow {
+    pub list: bloodmoon.wire.ScreenList,
+    /// The one in the picture: it changes with the event `Stream` just before the first picture of another screen. 0 while that isn't known.
+    pub shown: u16,
+    /// The one that the person asked for last, or 0 for the main one. It can differ from `shown`: for a moment after `show_screen`, and while
+    /// the host shows the screen where Windows asks something. After that it goes back to this one.
+    pub chosen: u16,
+    /// A screen that was shown or chosen and is no longer there, until the next `show_screen` or until it is back.
+    pub gone: Option<bloodmoon.wire.ScreenInfo>,
+}
+
 /// Where a viewer stands.
 @derive(Copy, Eq, Show)
 pub enum ViewerStage { Connecting, Connected, Reconnecting, Closing, Ended }
@@ -150,6 +163,8 @@ pub struct Viewer {
     priv scroll_seen: (i64, i64),
     priv picture: PictureIn,
     priv shapes: ShapesIn,
+    priv screens: ScreensNow,
+    priv screen_changes: u32,
     priv bad: u64,
     priv last_bad: Option<bloodmoon.wire.WireError>,
 }
@@ -185,9 +200,43 @@ pub fn Viewer.new(settings: ViewerSettings, seed: u64, now_us: u64) -> Viewer {
         scroll_seen: (0, 0),
         picture: pin_new(),
         shapes: sin_new(),
+        screens: no_screens(),
+        screen_changes: 0,
         bad: 0,
         last_bad: .None,
     }
+}
+
+priv fn no_screens() -> ScreensNow { ScreensNow { list: bloodmoon.wire.ScreenList.empty(), shown: 0, chosen: 0, gone: .None } }
+
+/// The host's screens, which one is shown, and which one was asked for.
+pub fn Viewer.screens(v: Viewer) -> ScreensNow { v.screens.clone() }
+/// Rises each time that `screens` gives something else, so an app can ask often and look only then.
+pub fn Viewer.screen_changes(v: Viewer) -> u32 { v.screen_changes }
+
+/// Asks for the screen with this number from the list. The session goes on, and so does the old picture until the new one is there. False when
+/// it can't be asked for: there is no such screen, no connection, or the host is too old.
+pub fn Viewer.show_screen(mut v: Viewer, number: u16, now_us: u64) -> bool {
+    watch(mut v, now_us)
+    if v.stage != .Connected || v.version < 4 || !v.screens.list.has(number) { return false }
+    out_push(mut v.control, .Show(number))
+    let next = ScreensNow { chosen: number, gone: .None, ..v.screens.clone() }
+    set_screens(mut v, move next)
+    true
+}
+
+priv fn set_screens(mut v: Viewer, move next: ScreensNow) {
+    if v.screens == next { return }
+    v.screens = move next
+    v.screen_changes = if v.screen_changes == std.u32.MAX { 1 } else { v.screen_changes + 1 }
+}
+
+/// The host has other screens now.
+priv fn new_list(mut v: Viewer, list: bloodmoon.wire.ScreenList) {
+    let old = v.screens.clone()
+    let gone = if old.gone is .Some(g) && !list.has(g.number) { old.gone } else { Option<bloodmoon.wire.ScreenInfo>.None }
+    for number in [old.chosen, old.shown] { if !list.has(number) { if old.list.find(number) is .Some(s) { gone = .Some(s) } } }
+    set_screens(mut v, ScreensNow { list: list.clone(), shown: old.shown, chosen: if list.has(old.chosen) { old.chosen } else { 0 }, gone })
 }
 
 pub fn Viewer.stage(v: Viewer) -> ViewerStage { v.stage }
@@ -220,22 +269,25 @@ pub fn Viewer.clock_doubt(v: Viewer) -> Option<u64> { if time_best(v.timing) is 
 /// The next thing for the app, or `.None`.
 pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_front() }
 
-/// A key, button or text. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
+/// A key, button or text. A button belongs to the screen that is shown. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
 /// while the connection is away is sent later.
 pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64) -> bool {
     watch(mut v, now_us)
     if v.stage != .Connected || v.settings.view_only { return false }
     if !can_send(.Viewer, bloodmoon.wire.VERSION, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
     if v.input.items.len() >= MAX_WAITING { lose(mut v, now_us); return false }
-    if event is .Button { at, .. } {
+    if event is .Button { button, down, at, .. } {
+        let on = v.screens.shown
         // A pointer place from before the click must not be sent after it.
-        if v.motion.value is .Some(m) { v.motion.value = .Some(bloodmoon.wire.Motion { at, ..m }) }
+        if v.motion.value is .Some(m) { v.motion.value = .Some(bloodmoon.wire.Motion { at, on, ..m }) }
+        out_push(mut v.input, .Button { button, down, at, on })
+        return true
     }
     out_push(mut v.input, event.clone())
     true
 }
 
-/// Where the pointer is, and how far it has scrolled in all since the app began to count. False as for `input`.
+/// Where the pointer is on the screen that is shown, and how far it has scrolled in all since the app began to count. False as for `input`.
 pub fn Viewer.motion(mut v: Viewer, m: bloodmoon.wire.Motion, now_us: u64) -> bool {
     watch(mut v, now_us)
     let most = bloodmoon.wire.MAX_SCROLL
@@ -245,7 +297,7 @@ pub fn Viewer.motion(mut v: Viewer, m: bloodmoon.wire.Motion, now_us: u64) -> bo
     v.scroll_seen = (m.scroll_x, m.scroll_y)
     if v.stage != .Connected || v.settings.view_only { return false }
     v.scroll = (std.num.clamp(v.scroll.0 + x, -most, most), std.num.clamp(v.scroll.1 + y, -most, most))
-    newest_set(mut v.motion, bloodmoon.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1 }, now_us)
+    newest_set(mut v.motion, bloodmoon.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1, on: v.screens.shown }, now_us)
     true
 }
 
@@ -382,7 +434,15 @@ pub fn Viewer.receive(mut v: Viewer, packet: [u8], now_us: u64) {
 priv fn hand_over(mut v: Viewer) {
     while pin_ready(mut v.picture) is .Some(ready) {
         let (stream, frame) = move ready
-        if stream is .Some(s) { v.events.push_back(.Stream(s)) }
+        if stream is .Some(s) {
+            v.events.push_back(.Stream(s))
+            if sin_show(mut v.shapes, s.on) is .Some(at) { v.events.push_back(.Pointer(at)) }
+            // The host let go of everything when it changed over. What was pressed since then, on the old picture, would come up on the new
+            // screen: a click would drag something across.
+            if v.screens.shown != 0 && v.screens.shown != s.on { out_push(mut v.input, .ReleaseAll) }
+            let next = ScreensNow { shown: s.on, ..v.screens.clone() }
+            set_screens(mut v, move next)
+        }
         v.events.push_back(.Frame(move frame))
     }
 }
@@ -417,6 +477,7 @@ priv fn welcome(mut v: Viewer, session: u64, number: u64, m: bloodmoon.wire.Welc
         v.scroll = (0, 0)
         v.picture = pin_new()
         v.shapes = sin_new()
+        set_screens(mut v, no_screens())
     }
     v.events.push_back(.Connected { resumed: same })
     if same { return }
@@ -455,7 +516,8 @@ priv fn control(mut v: Viewer, b: bloodmoon.wire.ControlBatch) {
             .Bye(why) => end(mut v, why)
             // An answer to an older wish is out of date.
             .Use(u) => if u.wish == v.wishes { v.events.push_back(.Picture(u)) }
-            .ViewOnly(_) | .Wish(_) => ()
+            .Screens(list) => new_list(mut v, list)
+            .ViewOnly(_) | .Wish(_) | .Show(_) => ()
         }
     }
 }

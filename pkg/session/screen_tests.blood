@@ -1,0 +1,331 @@
+/// Several screens on the host: the list, the switch, and what keys and the pointer do meanwhile.
+namespace bloodmoon.session
+
+priv const MAIN: u16 = 700
+priv const LEFT: u16 = 41
+priv const ABOVE: u16 = 52_000
+
+priv fn screen(number: u16, label: u16, left: i32, top: i32, width: u32, height: u32) -> bloodmoon.wire.ScreenInfo {
+    bloodmoon.wire.ScreenInfo { number, label, left, top, size: bloodmoon.picture.Size { width, height }, is_main: left == 0 && top == 0 }
+}
+/// The main one, one at its left, and a turned one above it.
+priv fn three() -> bloodmoon.wire.ScreenList {
+    bloodmoon.wire.ScreenList { screens: [screen(MAIN, 1, 0, 0, 3840, 2160), screen(LEFT, 2, -2560, 300, 2560, 1440), screen(ABOVE, 3, 400, -1920, 1080, 1920)] }
+}
+priv fn without(list: bloodmoon.wire.ScreenList, number: u16) -> bloodmoon.wire.ScreenList {
+    bloodmoon.wire.ScreenList { screens: list.screens.filter({ s => s.number != number }) }
+}
+
+/// One viewer of a host with three screens, connected.
+priv fn desk(shape: bloodmoon.sim.LinkShape, old: u8, seed: u64) -> World {
+    let w = world(seed)
+    w.old = old
+    w.layout = three()
+    let _ = sit(mut w, "mac", shape, seed)
+    for _ in 0..5u64 { run(mut w, 1_000_000); if !w.seats[0].decoded.is_empty() { break } }
+    assert w.seats[0].viewer.stage() == .Connected && !w.seats[0].decoded.is_empty()
+    w
+}
+priv fn ask(mut w: World, number: u16) -> bool { let now = w.now; w.seats[0].viewer.show_screen(number, now) }
+priv fn now_of(w: World) -> ScreensNow { w.seats[0].viewer.screens() }
+priv fn times(w: World) -> u64 { let n: u64 = 0; for e in w.log { if e is .Start(_) { n += 1 } }; n }
+priv fn click(mut w: World, down: bool, x: u16) -> bool {
+    let now = w.now
+    w.seats[0].viewer.input(.Button { button: .Left, down, at: bloodmoon.wire.Spot { x, y: 9 } }, now)
+}
+priv fn move_to(mut w: World, x: u16) -> bool {
+    let now = w.now
+    w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x, y: 9 }, scroll_x: 0, scroll_y: 0 }, now)
+}
+/// Windows changed something, and the source sees it.
+priv fn source_looks(mut w: World) { if w.wanted is .Some(x) { let next = x.among(w.layout); w.wanted = .Some(next); capture(mut w, next) } }
+
+test "a session begins on the main screen, and a switch keeps it and begins with a complete picture" (seed: u64) {
+    for shape in [GOOD, BAD] {
+        let w = desk(shape, 0, seed)
+        assert now_of(w) == ScreensNow { list: three(), shown: MAIN, chosen: 0, gone: .None }
+        let seen = w.seats[0].viewer.screen_changes()
+        let views: Vec<u16> = [MAIN]
+        for number in [LEFT, ABOVE, MAIN, ABOVE] {
+            let complete = w.screen.complete
+            assert ask(mut w, number)
+            // Until the new picture is there, the old one is called what it is.
+            assert now_of(w).shown == views[views.len() - 1] && now_of(w).chosen == number
+            run(mut w, 1_500_000)
+            views.push(number)
+            assert now_of(w).shown == number && w.seats[0].views == views && w.screen.complete > complete
+        }
+        assert w.seats[0].viewer.screen_changes() == seen + 8
+        let s = w.seats[0]
+        // `wrong` counts frames of another stream than the last, and frames whose base isn't there.
+        assert s.wrong == 0 && s.freeze_us < 900_000
+        assert count_viewer(s, .Connected { resumed: false }) == 1 && count_viewer(s, .Lost) == 0
+        assert w.host.numbers().bad_packets == 0 && s.viewer.numbers().bad_packets == 0
+        // The one that is shown is no news.
+        let before = times(w)
+        assert ask(mut w, ABOVE)
+        run(mut w, 500_000)
+        assert times(w) == before
+    }
+}
+
+test "a click lands on the screen that the person saw, also in the middle of a switch" (seed: u64) {
+    for shape in [GOOD, BAD] {
+        let w = desk(shape, 0, seed)
+        let want: Vec<(u16, u16)> = []
+        let x: u16 = 0
+        for number in [ABOVE, LEFT, MAIN] {
+            assert ask(mut w, number)
+            for _ in 0..40u64 {
+                x += 1
+                want.push((x, now_of(w).shown))
+                assert move_to(mut w, x) && click(mut w, true, x) && click(mut w, false, x)
+                run(mut w, 20_000)
+            }
+        }
+        run(mut w, 1_000_000)
+        let got: Vec<(u16, u16)> = []
+        for e in w.applied { if e is .Button { down: true, at, on, .. } { got.push((at.x, on)) } }
+        assert got == want
+        for m in w.motions { assert want[(m.at.x - 1).to_u64()].1 == m.on }
+        assert w.held.is_empty()
+    }
+}
+
+test "what is held is let go of at a switch, and its release then does nothing" {
+    let w = desk(GOOD, 0, 4)
+    assert press(mut w, 0, 0xE1, true) && click(mut w, true, 5)
+    run(mut w, 100_000)
+    assert !w.held.is_empty()
+    assert ask(mut w, LEFT)
+    run(mut w, 500_000)
+    assert w.held.is_empty()
+    assert click(mut w, false, 5) && press(mut w, 0, 0xE1, false)
+    run(mut w, 100_000)
+    assert w.held.is_empty()
+    // Scrolling goes on from there.
+    let now = w.now
+    assert w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0, scroll_y: 240 }, now)
+    run(mut w, 100_000)
+    assert w.wheel == 240
+}
+
+test "a button pressed on the old picture while the host changes over isn't dragged to the new screen" {
+    let w = desk(BAD, 0, 12)
+    assert ask(mut w, LEFT)
+    for _ in 0..2000u64 { if w.host.guest.on == LEFT { break }; run(mut w, 1000) }
+    assert w.host.guest.on == LEFT && now_of(w).shown == MAIN
+    assert click(mut w, true, 5) && press(mut w, 0, 4, true)
+    run(mut w, 1_500_000)
+    assert now_of(w).shown == LEFT && w.held.is_empty()
+    let pressed = false
+    for e in w.applied { if e is .Button { down: true, on, .. } { pressed = on == MAIN } }
+    assert pressed
+}
+
+test "what is scrolled on a screen that is gone doesn't come out on the next one" {
+    let w = desk(GOOD, 0, 13)
+    // The list is new, and the picture isn't yet.
+    assert w.host.screens(without(three(), MAIN))
+    for i in 1..=5i64 {
+        let now = w.now
+        assert w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0, scroll_y: i * 120 }, now)
+        run(mut w, 50_000)
+    }
+    assert w.motions.is_empty()
+    w.seats[0].viewer.screens.shown = LEFT
+    let now = w.now
+    assert w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0, scroll_y: 720 }, now)
+    run(mut w, 100_000)
+    assert w.wheel == 120
+}
+
+test "a new session sees the question, whatever the one before chose during it" {
+    let w = desk(GOOD, 0, 14)
+    assert ask(mut w, ABOVE)
+    run(mut w, 500_000)
+    w.question = .Some(LEFT)
+    source_looks(mut w)
+    run(mut w, 500_000)
+    assert now_of(w).shown == LEFT
+    let _ = sit(mut w, "phone", GOOD, 15)
+    run(mut w, 2_000_000)
+    assert w.seats[1].viewer.stage() == .Connected && w.seats[1].viewer.screens().shown == LEFT
+}
+
+test "a screen that is pulled out gives way to the main one, and the viewer hears which one it was" (seed: u64) {
+    for shape in [GOOD, BAD] {
+        let w = desk(shape, 0, seed)
+        assert ask(mut w, ABOVE)
+        run(mut w, 1_500_000)
+        assert press(mut w, 0, 4, true)
+        run(mut w, 300_000)
+        assert w.held.has_key(4)
+        w.layout = without(three(), ABOVE)
+        source_looks(mut w)
+        run(mut w, 1_500_000)
+        assert now_of(w) == ScreensNow { list: without(three(), ABOVE), shown: MAIN, chosen: 0, gone: three().find(ABOVE) }
+        assert w.held.is_empty() && !ask(mut w, ABOVE)
+        // Back in: it is in the list, and nobody is taken there unasked, also not by another start.
+        w.layout = three()
+        source_looks(mut w)
+        w.seats[0].viewer.set_picture(LOW)
+        run(mut w, 1_500_000)
+        assert now_of(w) == ScreensNow { list: three(), shown: MAIN, chosen: 0, gone: .None }
+        assert ask(mut w, ABOVE)
+        run(mut w, 1_500_000)
+        assert now_of(w).shown == ABOVE && w.seats[0].wrong == 0
+    }
+}
+
+test "while Windows asks something its screen is shown, and afterwards the chosen one" {
+    let w = desk(GOOD, 0, 6)
+    assert ask(mut w, LEFT)
+    run(mut w, 1_000_000)
+    w.question = .Some(MAIN)
+    source_looks(mut w)
+    run(mut w, 500_000)
+    assert now_of(w).shown == MAIN && now_of(w).chosen == LEFT
+    // Another wish for the picture changes nothing about that.
+    w.seats[0].viewer.set_picture(LOW)
+    run(mut w, 500_000)
+    assert now_of(w).shown == MAIN
+    w.question = .None
+    source_looks(mut w)
+    run(mut w, 500_000)
+    assert now_of(w).shown == LEFT
+    // Who asks for the chosen one meanwhile gets it.
+    w.question = .Some(MAIN)
+    source_looks(mut w)
+    run(mut w, 500_000)
+    assert now_of(w).shown == MAIN && ask(mut w, LEFT)
+    run(mut w, 500_000)
+    assert now_of(w).shown == LEFT
+    // The next question counts again.
+    w.question = .None
+    source_looks(mut w)
+    w.question = .Some(MAIN)
+    source_looks(mut w)
+    run(mut w, 500_000)
+    assert now_of(w).shown == MAIN
+}
+
+test "the pointer is hidden when the screen changes, and never drawn on the wrong one" {
+    let w = desk(GOOD, 0, 7)
+    let image = bloodmoon.wire.PointerImage { shape: 1, blend: .Alpha, width: 1, height: 1, hot_x: 0, hot_y: 0, data: [1, 2, 3, 255] }
+    assert w.host.shape(move image)
+    let at = w.now + AHEAD_US
+    w.host.pointer(bloodmoon.wire.PointerPlace { shape: 1, x: 10, y: 20, on: MAIN }, at)
+    run(mut w, 200_000)
+    let shown = w.seats[0].places[w.seats[0].places.len() - 1]
+    assert shown == bloodmoon.wire.PointerPlace { shape: 1, x: 10, y: 20, on: MAIN }
+    // A place on a screen that isn't shown yet waits.
+    let before = w.seats[0].places.len()
+    at = w.now + AHEAD_US
+    w.host.pointer(bloodmoon.wire.PointerPlace { shape: 1, x: 7, y: 8, on: LEFT }, at)
+    run(mut w, 200_000)
+    assert w.seats[0].places.len() == before
+    assert ask(mut w, LEFT)
+    run(mut w, 500_000)
+    assert w.seats[0].places[before..].to_vec() == [bloodmoon.wire.PointerPlace { shape: 1, x: 7, y: 8, on: LEFT }]
+    // To a screen that it isn't on.
+    assert ask(mut w, ABOVE)
+    run(mut w, 500_000)
+    assert w.seats[0].places[before + 1..].to_vec() == [bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0, on: ABOVE }]
+    at = w.now + AHEAD_US
+    w.host.pointer(bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0, on: ABOVE }, at)
+    w.host.pointer(bloodmoon.wire.PointerPlace { shape: 1, x: 3, y: 3, on: ABOVE }, at)
+    run(mut w, 200_000)
+    let last = w.seats[0].places[w.seats[0].places.len() - 1]
+    assert last == bloodmoon.wire.PointerPlace { shape: 1, x: 3, y: 3, on: ABOVE }
+}
+
+test "programs of 0.1.0, 0.2.0 and 0.3.0 see the main screen as before, and their input lands where the picture is" (seed: u64) {
+    for old in [1u8, 2, 3] {
+        for shape in [GOOD, BAD] {
+            let w = desk(shape, old, seed)
+            assert now_of(w) == no_screens() && !ask(mut w, LEFT) && !ask(mut w, 1)
+            assert click(mut w, true, 3) && click(mut w, false, 3) && move_to(mut w, 4)
+            run(mut w, 500_000)
+            // The host knows for them which one it is, also when a question takes them elsewhere.
+            w.question = .Some(LEFT)
+            source_looks(mut w)
+            run(mut w, 1_000_000)
+            assert click(mut w, true, 5) && click(mut w, false, 5)
+            run(mut w, 500_000)
+            let ons: Vec<u16> = []
+            for e in w.applied { if e is .Button { on, .. } { ons.push(on) } }
+            assert ons == [MAIN, MAIN, LEFT, LEFT]
+            let s = w.seats[0]
+            assert s.views == [0u16, 0] && s.wrong == 0 && count_viewer(s, .Lost) == 0
+            assert w.host.numbers().bad_packets == 0 && s.viewer.numbers().bad_packets == 0
+        }
+    }
+}
+
+test "a number that isn't in the host's list does nothing at all" {
+    let w = desk(GOOD, 0, 8)
+    let before = times(w)
+    for number in [1u16, 2, 3, 0xFFFF] {
+        assert !ask(mut w, number)
+        // Past our own check, as another program could.
+        out_push(mut w.seats[0].viewer.control, .Show(number))
+        w.seats[0].viewer.screens.shown = number
+        assert click(mut w, true, 1) && click(mut w, false, 1) && move_to(mut w, number)
+        run(mut w, 300_000)
+    }
+    assert times(w) == before && w.applied.is_empty() && w.motions.is_empty() && w.host.guest.screen == 0
+}
+
+test "a hundred switches in a moment start the picture a few times at most, and the last one wins" {
+    let w = desk(GOOD, 0, 9)
+    let before = times(w)
+    for i in 0..100u64 {
+        assert ask(mut w, [LEFT, ABOVE, MAIN][i % 3])
+        run(mut w, 5000)
+    }
+    assert ask(mut w, ABOVE)
+    run(mut w, 1_000_000)
+    assert times(w) - before <= 5 && now_of(w).shown == ABOVE && w.seats[0].wrong == 0
+}
+
+test "the choice outlives a break, and another session begins on the main screen" {
+    let w = desk(GOOD, 0, 10)
+    assert ask(mut w, LEFT)
+    run(mut w, 500_000)
+    set_net(mut w, 0, DEAD)
+    run(mut w, 3_000_000)
+    assert !ask(mut w, MAIN)
+    // Something changes meanwhile.
+    let moved = three()
+    moved.screens[1].top = -200
+    w.layout = move moved
+    set_net(mut w, 0, GOOD)
+    run(mut w, 2_500_000)
+    assert count_viewer(w.seats[0], .Connected { resumed: true }) == 1
+    assert now_of(w).shown == LEFT && now_of(w).chosen == LEFT && now_of(w).list.screens[1].top == -200
+    w.host = Host.new(HostSettings { codecs: codecs(), bits_per_second: 40_000_000 }, 999)
+    w.screen.on = false
+    run(mut w, 5_000_000)
+    assert count_viewer(w.seats[0], .Connected { resumed: false }) == 2
+    assert now_of(w).shown == MAIN && now_of(w).chosen == 0
+}
+
+test "the longest list goes along with everything else that has to be told" {
+    let w = desk(GOOD, 0, 11)
+    let screens: Vec<bloodmoon.wire.ScreenInfo> = []
+    for i in 0..bloodmoon.wire.MAX_SCREENS { screens.push(screen((i + 1).to_u16(), i.to_u16(), i.to_i32() * 100, 0, 1920, 1080)) }
+    let long = bloodmoon.wire.ScreenList { screens, left_out: 3 }
+    for i in 0..8u8 {
+        for _ in 0..20u64 { w.host.status(.LockScreen); w.host.status(.Showing) }
+        assert w.host.screens(bloodmoon.wire.ScreenList { left_out: i, ..long.clone() })
+    }
+    run(mut w, 1_000_000)
+    assert now_of(w).list == bloodmoon.wire.ScreenList { left_out: 7, ..long.clone() }
+    // One more than fits is no list, and nothing breaks.
+    let more = long.clone()
+    more.screens.push(screen(99, 1, 5, 5, 100, 100))
+    assert !w.host.screens(more) && !w.host.screens(bloodmoon.wire.ScreenList.empty())
+    run(mut w, 500_000)
+    assert w.seats[0].viewer.stage() == .Connected && w.host.numbers().bad_packets == 0 && w.seats[0].viewer.numbers().bad_packets == 0
+}

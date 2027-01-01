@@ -11,8 +11,9 @@ pub service Injector {
     fn send(strokes: [Stroke]) -> u64;
     /// All screens together, in real pixels.
     fn desk() -> Area;
-    /// The screen in the picture, in real pixels. It takes a few milliseconds, so ask only when `desk` has changed.
-    fn screen() -> Area;
+    /// The screen with this number, in real pixels, or the main one for 0. `.None` when there is none. It takes a few milliseconds, so ask only
+    /// when `desk` or the number has changed.
+    fn screen(on: u16) -> Option<Area>;
     /// Whether Windows exchanges the left and the right button.
     fn is_swapped() -> bool;
     fn caps_is_on() -> bool;
@@ -46,7 +47,8 @@ priv const MOST_SCROLL: i64 = 12_000
 priv struct Hands {
     held: bloodmoon.keys.Held,
     scrolled: (i64, i64),
-    ground: Option<Ground>,
+    /// Where the screen with this number lies. A viewer looks at one for a long time.
+    ground: Option<(u16, Ground)>,
     swapped: bool,
     /// Releases that Windows didn't take. They come before anything else.
     owed: Vec<Stroke>,
@@ -61,6 +63,8 @@ priv fn new_hands() -> Hands {
 priv fn Hands.apply(mut h: Hands, event: bloodmoon.wire.InputEvent, g: Option<Ground>, caps: bool) -> Vec<Stroke> {
     if event is .ReleaseAll { return h.release() }
     h.counts.events += 1
+    // Its screen is gone, so there is no right place for it. What is down already is still let go of, below.
+    if event is .Button { down: true, .. } && g is .None { return [] }
     // The end of something that isn't down.
     if !h.held.note(event) { return [] }
     match event {
@@ -72,7 +76,7 @@ priv fn Hands.apply(mut h: Hands, event: bloodmoon.wire.InputEvent, g: Option<Gr
             }
         }
         .Pad { key, down } => if down { h.pad_down(key) } else { [pad_stroke(key, false)] }
-        .Button { button, down, at } => {
+        .Button { button, down, at, .. } => {
             let out: Vec<Stroke> = []
             if g is .Some(ground) { out.push(ground.move_to(at)) }
             out.push(button_stroke(button, down, h.swapped))
@@ -105,12 +109,14 @@ priv fn Hands.pad_down(h: Hands, key: bloodmoon.wire.PadKey) -> Vec<Stroke> {
 priv fn pad_stroke(key: bloodmoon.wire.PadKey, down: bool) -> Stroke { key_stroke(.Meaning(bloodmoon.keys.pad_to_windows(key)), down) }
 priv fn caps_stroke(down: bool) -> Stroke { key_stroke(.Meaning(VK_CAPS.to_u8()), down) }
 
-priv fn Hands.motion(mut h: Hands, m: bloodmoon.wire.Motion, g: Ground) -> Vec<Stroke> {
+/// Without a ground its screen is gone: the pointer stays, and what was scrolled there is over.
+priv fn Hands.motion(mut h: Hands, m: bloodmoon.wire.Motion, g: Option<Ground>) -> Vec<Stroke> {
     h.counts.moves += 1
     let x = std.num.clamp(m.scroll_x - h.scrolled.0, -MOST_SCROLL, MOST_SCROLL)
     let y = std.num.clamp(m.scroll_y - h.scrolled.1, -MOST_SCROLL, MOST_SCROLL)
     h.scrolled = (m.scroll_x, m.scroll_y)
-    let out: Vec<Stroke> = [g.move_to(m.at)]
+    let .Some(ground) = g else { return [] }
+    let out: Vec<Stroke> = [ground.move_to(m.at)]
     if y != 0 { out.push(mouse(y.to_i32().to_u32(), WHEEL)) }
     if x != 0 { out.push(mouse(x.to_i32().to_u32(), WHEEL_SIDEWAYS)) }
     out
@@ -147,7 +153,7 @@ pub layer WinHands: bloodmoon.seams.HostInput, HandsCare needs { Injector } {
     defer let_go(hands)
     fn apply(event: bloodmoon.wire.InputEvent) {
         let is_button = event is .Button { .. }
-        let g: Option<Ground> = if is_button { .Some(ground(hands)) } else { .None }
+        let g: Option<Ground> = if event is .Button { on, .. } { ground(hands, on) } else { .None }
         let swapped = is_button && Injector.is_swapped()
         let caps = event is .CapsLock(_) && Injector.caps_is_on()
         give(hands, std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h =>
@@ -156,7 +162,7 @@ pub layer WinHands: bloodmoon.seams.HostInput, HandsCare needs { Injector } {
         }))
     }
     fn motion(m: bloodmoon.wire.Motion) {
-        let g = ground(hands)
+        let g = ground(hands, m.on)
         give(hands, std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h => h.motion(m, g) }))
     }
     fn release_all() { let_go(hands) }
@@ -168,14 +174,15 @@ priv fn let_go(hands: std.sync.Shared<std.sync.Mutex<Hands>>) needs { Injector }
     give(hands, std.sync.Shared.with_mutex<Hands, Vec<Stroke>>(hands, { mut h => h.release() }))
 }
 
-/// Where the picture lies now. The screen is looked for again when the desktop has changed.
-priv fn ground(hands: std.sync.Shared<std.sync.Mutex<Hands>>) -> Ground needs { Injector } {
+/// Where the screen `on` lies now, if it is there. It is looked for again when the desktop has changed, and after everything was let go of.
+priv fn ground(hands: std.sync.Shared<std.sync.Mutex<Hands>>, on: u16) -> Option<Ground> needs { Injector } {
     let desk = Injector.desk()
-    let known = std.sync.Shared.with_mutex<Hands, Option<Ground>>(hands, { mut h => h.ground })
-    if known is .Some(g) { if g.desk == desk { return g } }
-    let g = Ground { screen: Injector.screen(), desk }
-    std.sync.Shared.with_mutex<Hands, ()>(hands, { mut h => h.ground = .Some(g) })
-    g
+    let known = std.sync.Shared.with_mutex<Hands, Option<(u16, Ground)>>(hands, { mut h => h.ground })
+    if known is .Some(k) { if k.0 == on && k.1.desk == desk { return .Some(k.1) } }
+    let .Some(screen) = Injector.screen(on) else { return .None }
+    let g = Ground { screen, desk }
+    std.sync.Shared.with_mutex<Hands, ()>(hands, { mut h => h.ground = .Some((on, g)) })
+    .Some(g)
 }
 
 /// Tells Windows: first what it still owes us, then `strokes`.
@@ -193,17 +200,20 @@ pub service Noted {
     fn take() -> Vec<Stroke>;
     /// From now on it takes at most this many strokes in one call, as Windows does while the lock screen is up.
     fn allow(strokes: u64);
+    /// `screen` is the main one.
     fn set_desk(desk: Area, screen: Area);
+    /// The other screens, by number.
+    fn set_screens(all: Vec<(u16, Area)>);
     fn set_swapped(on: bool);
     fn is_caps_on() -> bool;
 }
 
 pub const MOST_NOTED: u64 = 4096
 
-priv struct Pad { strokes: Vec<Stroke>, allowed: u64, desk: Area, screen: Area, swapped: bool, caps: bool }
+priv struct Pad { strokes: Vec<Stroke>, allowed: u64, desk: Area, screen: Area, others: Vec<(u16, Area)>, swapped: bool, caps: bool }
 priv fn new_pad() -> Pad {
     let screen = Area { left: 0, top: 0, width: 3840, height: 2160 }
-    Pad { strokes: [], allowed: std.u64.MAX, desk: screen, screen, swapped: false, caps: false }
+    Pad { strokes: [], allowed: std.u64.MAX, desk: screen, screen, others: [], swapped: false, caps: false }
 }
 
 /// The stand-in: it writes the strokes down and presses nothing. It has one 4K screen until told otherwise.
@@ -211,7 +221,13 @@ pub layer NotedInjector: Injector, Noted {
     let pad: std.sync.Shared<std.sync.Mutex<Pad>> = std.sync.Shared.new_mutex<Pad>(new_pad())
     fn send(strokes: [Stroke]) -> u64 { std.sync.Shared.with_mutex<Pad, u64>(pad, { mut p => note(mut p, strokes) }) }
     fn desk() -> Area { std.sync.Shared.with_mutex<Pad, Area>(pad, { mut p => p.desk }) }
-    fn screen() -> Area { std.sync.Shared.with_mutex<Pad, Area>(pad, { mut p => p.screen }) }
+    fn screen(on: u16) -> Option<Area> {
+        std.sync.Shared.with_mutex<Pad, Option<Area>>(pad, { mut p =>
+            if on == 0 { return .Some(p.screen) }
+            for o in p.others { if o.0 == on { return .Some(o.1) } }
+            .None
+        })
+    }
     fn is_swapped() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.swapped }) }
     fn caps_is_on() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.caps }) }
     fn take() -> Vec<Stroke> { std.sync.Shared.with_mutex<Pad, Vec<Stroke>>(pad, { mut p => std.mem.take(mut p.strokes) }) }
@@ -222,6 +238,7 @@ pub layer NotedInjector: Injector, Noted {
             p.screen = screen
         })
     }
+    fn set_screens(all: Vec<(u16, Area)>) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.others = all.clone() }) }
     fn set_swapped(on: bool) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.swapped = on }) }
     fn is_caps_on() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.caps }) }
 }

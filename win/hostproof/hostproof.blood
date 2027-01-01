@@ -95,7 +95,7 @@ fn wire_trouble(f: bloodmoon.wire.Frame, mut packet: Vec<u8>, mut number: u64) -
     ""
 }
 
-fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.encode.SourceMeter, bloodmoon.win.capture.Win, Own, std.sys.Fs } fails { bloodmoon.seams.SourceError, std.sys.IoError } {
+fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.encode.SourceMeter, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe, Own, std.sys.Fs } fails { bloodmoon.seams.SourceError, std.sys.IoError } {
     let before_us = bloodmoon.win.capture.now_us()
     bloodmoon.seams.HostSource.start(bloodmoon.seams.Wanted {
         codecs: bloodmoon.wire.CodecSet.new().with(o.codec), largest: bloodmoon.picture.Size { width: 8192, height: 8192 }, bits_per_second: o.bits, codec: .Some(o.codec), lines: o.lines, rate: o.rate,
@@ -123,6 +123,7 @@ fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.en
     let second_half: u64 = 0
     let qp: u64 = 0
     let facts = ""
+    let screens = ""
     let streams: u64 = 0
     let shapes: u64 = 0
     let places: u64 = 0
@@ -164,6 +165,7 @@ fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.en
             .Some(.Shape(_)) => shapes += 1
             .Some(.Pointer(_)) => places += 1
             .Some(.Status(_)) => statuses += 1
+            .Some(.Screens(l)) => screens = "${screens}screens, ${l.left_out} left out: ${l.screens}\n"
             .Some(.Frame(f)) => {
                 let got_us = bloodmoon.win.capture.now_us()
                 let t = bloodmoon.win.encode.SourceMeter.times()
@@ -213,7 +215,13 @@ fn measure(o: Order) -> str needs { bloodmoon.seams.HostSource, bloodmoon.win.en
     bloodmoon.seams.HostSource.stop()
     if o.video.len() > 0 { std.sys.Fs.write(o.video, film)? }
     per_second.sort()
-    let out = "${facts}\nopened in ${ms(begin_us - before_us)} ms, times opened ${counts.opened}, last fault ${fault}\n"
+    let looks: Vec<u64> = []
+    for _ in 0..20u64 {
+        let from_us = bloodmoon.win.capture.now_us()
+        let _ = bloodmoon.win.capture.find_screens()
+        looks.push(gap(bloodmoon.win.capture.now_us(), from_us))
+    }
+    let out = "${screens}${line("asked Windows for its screens", looks)}${facts}\nopened in ${ms(begin_us - before_us)} ms, times opened ${counts.opened}, last fault ${fault}\n"
     out.push("frames ${frames} in ${ms(wall)} ms = ${frames * 100_000_000 / wall} hundredths a second; new ${total.len()}, repeated ${again.len()}, complete ${complete.len()}\n")
     out.push("frames in each whole second, slowest first: ${std.text.join([std.text.show(x) for x in per_second], " ")}\n")
     out.push("captured ${counts.captured}, replaced before encoding ${counts.replaced}, joined by Windows ${counts.joined}\n")

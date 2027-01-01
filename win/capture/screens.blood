@@ -1,0 +1,225 @@
+/// The screens of this computer: which there are, where they lie on the desktop, and which of them can be shown.
+namespace bloodmoon.win.capture
+
+/// One screen, with what it takes to open it again.
+@derive(Copy, Eq, Show)
+pub struct ScreenAt {
+    pub info: bloodmoon.wire.ScreenInfo,
+    /// The graphics card that it hangs on, by Windows' own number for it, which is never used twice while Windows runs.
+    pub card: u64,
+    /// Where DXGI has them, as long as nothing changes.
+    card_at: u32,
+    output_at: u32,
+    /// The number in `\\.\DISPLAY7`.
+    display: u32,
+    turned: Turned,
+}
+
+/// How far the desktop is turned against the panel.
+@derive(Copy, Eq, Show)
+pub enum Turned { Not, By90, By180, By270 }
+
+/// Windows' numbers: 0 and 1 both mean "not turned".
+priv fn turned_from(rotation: u32) -> Turned { match rotation { 2 => .By90, 3 => .By180, 4 => .By270, _ => .Not } }
+pub fn Turned.is_sideways(t: Turned) -> bool { t is .By90 | .By270 }
+
+/// Whether capture, once opened for one of them, is right for the other too.
+pub fn ScreenAt.opens_like(a: ScreenAt, b: ScreenAt) -> bool {
+    a.info.size == b.info.size && a.turned == b.turned && a.card == b.card && a.display == b.display
+}
+
+/// A Direct3D device on the card of this screen, for `release`.
+pub fn open_card(s: ScreenAt) -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+    let factory = open_factory()?
+    defer release(factory)
+    let .Some(adapter) = nth(factory, FACTORY_ENUM_ADAPTERS1, s.card_at.to_u64(), .Adapter)? else { fail Fault { step: .Adapter, code: 0 } }
+    defer release(adapter)
+    let (device, context) = open_device(adapter)?
+    release(context)
+    device
+}
+
+/// What Windows says about one output.
+@derive(Copy)
+priv struct Raw { path: u64, display: u32, left: i32, top: i32, right: i32, bottom: i32, rotation: u32, card: u64, card_at: u32, output_at: u32 }
+
+/// Every screen that is part of the desktop now, by its label. Empty while there is none, for example while Windows changes something.
+/// All places are in real pixels.
+pub fn find_screens() -> Vec<ScreenAt> needs { Win, Call, std.Unsafe } {
+    let before = Win.set_awareness(TRUE_PIXELS)
+    defer if before != 0 { let _ = Win.set_awareness(before) }
+    let all: Vec<Raw> = []
+    // What was found before a failure isn't the whole list, so it counts for nothing.
+    try { read_outputs(mut all)?; arrange(all) } catch { Fault { .. } => Vec<ScreenAt>.new() }
+}
+
+/// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, which is -4. Without it Windows tells smaller numbers than there are pixels.
+priv const TRUE_PIXELS: u64 = 0xFFFF_FFFF_FFFF_FFFC
+/// More cards and outputs than any computer has, so that a loop always ends.
+priv const MOST: u64 = 32
+
+priv fn read_outputs(mut all: Vec<Raw>) needs { Win, Call, std.Unsafe } fails { Fault } {
+    let scratch = block(ADAPTER_DESC1_SIZE + OUTPUT_DESC_SIZE)
+    if scratch == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(scratch)
+    // A factory that is made now knows the screens of now. An older one keeps what it saw first.
+    let factory = open_factory()?
+    defer release(factory)
+    for c in 0..MOST {
+        let .Some(adapter) = nth(factory, FACTORY_ENUM_ADAPTERS1, c, .Adapter)? else { break }
+        defer release(adapter)
+        need(Call.c2(method(adapter, ADAPTER_GET_DESC1), adapter, scratch), .Adapter)?
+        let card = get64(scratch + ADAPTER_LUID)
+        for o in 0..MOST {
+            let .Some(output) = nth(adapter, ADAPTER_ENUM_OUTPUTS, o, .Output)? else { break }
+            defer release(output)
+            let at = scratch + ADAPTER_DESC1_SIZE
+            need(Call.c2(method(output, OUTPUT_GET_DESC), output, at), .Output)?
+            if get32(at + OUTPUT_DESC_ATTACHED) == 0 { continue }
+            let place = at + OUTPUT_DESC_PLACE
+            all.push(Raw {
+                path: monitor_path(at), display: display_number(at), left: get32(place).to_i32(), top: get32(place + 4).to_i32(), right: get32(place + 8).to_i32(),
+                bottom: get32(place + 12).to_i32(), rotation: get32(at + OUTPUT_DESC_ROTATION), card, card_at: c.to_u32(), output_at: o.to_u32(),
+            })
+        }
+    }
+}
+
+priv fn open_factory() -> u64 needs { Win, Call, std.Unsafe } fails { Fault } {
+    let at = block(24)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    put_guid(at + 8, IID_FACTORY1)
+    need(Call.c2(address(c"dxgi.dll", c"CreateDXGIFactory1")?, at + 8, at), .Factory)?
+    get64(at)
+}
+
+/// The card or output with this number, or `.None` after the last one.
+priv fn nth(of: u64, slot: u64, n: u64, step: Step) -> Option<u64> needs { Win, Call, std.Unsafe } fails { Fault } {
+    let at = block(8)
+    if at == 0 { fail Fault { step: .Memory, code: 0 } }
+    defer give_back(at)
+    let code = Call.c3(method(of, slot), of, n, at)
+    if code.to_u32() == NOT_FOUND { return .None }
+    need(code, step)?
+    .Some(get64(at))
+}
+
+/// The digits at the end of the device's name, which is at `name` in Windows' two-byte letters.
+priv fn display_number(name: u64) -> u32 needs { std.Unsafe } {
+    let n: u32 = 0
+    for i in 0..32u64 {
+        let c = (get32(name + i / 2 * 4) >> (i % 2 * 16).to_u8()) & 0xFFFF
+        if c == 0 { break }
+        n = if c >= 48 && c <= 57 && n < 100_000 { n * 10 + c - 48 } else { 0 }
+    }
+    n
+}
+
+/// A number made from the path of the monitor's own device: it names the model, and the socket that it is plugged into. So it stays the same when
+/// screens are moved, turned or resized, and for the next program too. A screen without one goes by the output's name.
+priv fn monitor_path(name: u64) -> u64 needs { Win, std.Unsafe } {
+    let at = block(DISPLAY_DEVICE_SIZE)
+    if at == 0 { return hash_text(name, 32) }
+    defer give_back(at)
+    put32(at, DISPLAY_DEVICE_SIZE.to_u32())
+    // 1: EDD_GET_DEVICE_INTERFACE_NAME.
+    if Win.display_device(name, 0, at, 1) == 0 || get32(at + DISPLAY_DEVICE_ID) & 0xFFFF == 0 { return hash_text(name, 32) }
+    hash_text(at + DISPLAY_DEVICE_ID, 128)
+}
+
+/// FNV-1a over at most `most` two-byte letters.
+@overflow(wrap)
+priv fn hash_text(at: u64, most: u64) -> u64 needs { std.Unsafe } {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    for i in 0..most {
+        let c = (get32(at + i / 2 * 4) >> (i % 2 * 16).to_u8()) & 0xFFFF
+        if c == 0 { break }
+        h = (h ^ c.to_u64()) * 0x0000_0100_0000_01B3
+    }
+    h
+}
+
+/// Gives every screen its number and its label.
+///
+/// The labels go up from 1 in the order of Windows' own display names. That is how its settings count too, as far as can be seen: Microsoft
+/// documents no way to ask for the number that they show.
+priv fn arrange(raw: Vec<Raw>) -> Vec<ScreenAt> {
+    let order: Vec<(u32, u64)> = []
+    for i in 0..raw.len() { if raw[i].right > raw[i].left && raw[i].bottom > raw[i].top { order.push((raw[i].display, i)) } }
+    order.sort()
+    let sorted: Vec<Raw> = []
+    for o in order { sorted.push(raw[o.1]) }
+    let numbers = numbers_of(sorted)
+    let out: Vec<ScreenAt> = []
+    let main = false
+    for i in 0..sorted.len() {
+        let r = sorted[i]
+        // The main screen's corner is where the desktop is counted from.
+        let is_main = !main && r.left == 0 && r.top == 0
+        main = main || is_main
+        out.push(ScreenAt {
+            info: bloodmoon.wire.ScreenInfo {
+                number: numbers[i], label: (i + 1).to_u16(), left: r.left, top: r.top,
+                size: bloodmoon.picture.Size { width: (r.right - r.left).to_u32(), height: (r.bottom - r.top).to_u32() }, is_main,
+            },
+            card: r.card, card_at: r.card_at, output_at: r.output_at, display: r.display, turned: turned_from(r.rotation),
+        })
+    }
+    out
+}
+
+/// 16 bits of each path. Two that come out the same are told apart by the order of their whole paths.
+priv fn numbers_of(raw: Vec<Raw>) -> Vec<u16> {
+    let order: Vec<(u64, u32, u64)> = []
+    for i in 0..raw.len() { order.push((raw[i].path, raw[i].display, i)) }
+    order.sort()
+    let numbers: Vec<u16> = Vec.filled(raw.len(), 0u16)
+    for o in order {
+        let (p, _, i) = o
+        let n = ((p ^ (p >> 16) ^ (p >> 32) ^ (p >> 48)) & 0xFFFF).to_u16()
+        while n == 0 || numbers.contains(n) { n = if n == 0xFFFF { 1 } else { n + 1 } }
+        numbers[i] = n
+    }
+    numbers
+}
+
+/// The list for the viewer, without those that no picture or no message can hold. `can` says whether a card can encode. When all screens hang on one card it isn't asked: what is wrong with that
+/// one shows when the picture starts. When no card can, all are listed for the same reason.
+pub fn list_of(all: Vec<ScreenAt>, can: (u64) -> bool) -> bloodmoon.wire.ScreenList {
+    let good = all.filter({ s => bloodmoon.wire.ScreenList { screens: [s.info] }.is_right() })
+    if all.any({ s => s.card != all[0].card }) {
+        let able = good.filter({ s => can(s.card) })
+        if !able.is_empty() { good = able }
+    }
+    let most = std.num.min(good.len(), bloodmoon.wire.MAX_SCREENS)
+    let screens: Vec<bloodmoon.wire.ScreenInfo> = []
+    for s in good[..most] { screens.push(s.info) }
+    bloodmoon.wire.ScreenList { screens, left_out: std.num.min(all.len() - most, 255).to_u8() }
+}
+
+/// The screen on which Windows asks something, on the desktop that this thread is on: the one with the window that gets the keys. 0 when there is
+/// no such window or no such screen.
+pub fn question_screen(all: Vec<ScreenAt>) -> u16 needs { Win, std.Unsafe } {
+    let window = Win.front_window()
+    if window == 0 { return 0 }
+    let before = Win.set_awareness(TRUE_PIXELS)
+    defer if before != 0 { let _ = Win.set_awareness(before) }
+    // 0: none rather than the nearest one.
+    let monitor = Win.monitor_of(window, 0)
+    let at = block(MONITOR_INFO_SIZE)
+    if at == 0 { return 0 }
+    defer give_back(at)
+    put32(at, MONITOR_INFO_SIZE.to_u32())
+    if monitor == 0 || Win.monitor_facts(monitor, at) == 0 { return 0 }
+    // The size, then the monitor's place.
+    let left = get32(at + 4).to_i32()
+    let top = get32(at + 8).to_i32()
+    for s in all { if s.info.left == left && s.info.top == top { return s.info.number } }
+    0
+}
+
+/// `MONITORINFO` and `DISPLAY_DEVICEW`, which have only fields of 2 and 4 bytes.
+priv const MONITOR_INFO_SIZE: u64 = 40
+priv const DISPLAY_DEVICE_SIZE: u64 = 840
+priv const DISPLAY_DEVICE_ID: u64 = 328

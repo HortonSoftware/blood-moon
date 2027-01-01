@@ -135,9 +135,9 @@ priv fn prove(file: str) -> str
 
 priv fn look() -> str needs { bloodmoon.win.input.Injector, bloodmoon.win.input.User } {
     let desk = bloodmoon.win.input.Injector.desk()
-    let screen = bloodmoon.win.input.Injector.screen()
+    let screen = bloodmoon.win.input.Injector.screen(0)
     let scaled = bloodmoon.win.input.User.metric(78)
-    "all screens ${desk}, ${scaled} wide for a program that knows nothing of scaling\nthe screen in the picture ${screen}\nbuttons exchanged ${bloodmoon.win.input.Injector.is_swapped()}, Caps Lock on ${bloodmoon.win.input.Injector.caps_is_on()}, Num Lock on ${bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32())}\n"
+    "all screens ${desk}, ${scaled} wide for a program that knows nothing of scaling\nthe main screen ${screen}\nbuttons exchanged ${bloodmoon.win.input.Injector.is_swapped()}, Caps Lock on ${bloodmoon.win.input.Injector.caps_is_on()}, Num Lock on ${bloodmoon.win.input.is_locked_on(NUM_LOCK.to_u32())}\n"
 }
 
 pub fn main() -> u8 {

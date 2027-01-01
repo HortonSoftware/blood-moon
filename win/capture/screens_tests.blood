@@ -1,0 +1,149 @@
+/// Made-up layouts. What Windows itself says about real screens is tried by hand: see `docs/CONTRACTS.md`.
+namespace bloodmoon.win.capture
+
+priv const MAIN: Raw = Raw { path: 0x1111_2222_3333_4444, display: 1, left: 0, top: 0, right: 3840, bottom: 2160, rotation: 1, card: 70, card_at: 0, output_at: 0 }
+/// A portrait screen at the left and further up.
+priv const LEFT: Raw = Raw { path: 77, display: 2, left: -1080, top: -200, right: 0, bottom: 1720, rotation: 2, card: 70, card_at: 0, output_at: 1 }
+priv const ABOVE: Raw = Raw { path: 78, display: 5, left: 100, top: -1080, right: 2020, bottom: 0, rotation: 3, card: 90, card_at: 1, output_at: 0 }
+
+priv fn number_at(all: Vec<ScreenAt>, display: u32) -> u16 { for s in all { if s.display == display { return s.info.number } }; 0 }
+
+test "screens are named in Windows' order, and lie where they are" {
+    let all = arrange([ABOVE, MAIN, LEFT])
+    assert [s.info.label for s in all] == [1u16, 2, 3].to_vec() && [s.display for s in all] == [1u32, 2, 5].to_vec()
+    assert [s.info.is_main for s in all] == [true, false, false].to_vec()
+    assert all[1].info.left == -1080 && all[1].info.top == -200 && all[1].info.size == bloodmoon.picture.Size { width: 1080, height: 1920 }
+    assert [s.turned for s in all] == [Turned.Not, .By90, .By180].to_vec()
+    assert list_of(all, { _ => true }).is_right()
+    // Two that show the same: only one of them is the main one.
+    let twins = arrange([MAIN, Raw { path: 5, display: 2, output_at: 1, ..MAIN }])
+    assert twins[0].info.is_main && !twins[1].info.is_main
+}
+
+test "a screen keeps its number whatever happens around it" {
+    let all = arrange([MAIN, LEFT, ABOVE])
+    let moved = arrange([Raw { left: 3840, right: 4920, rotation: 4, display: 9, card_at: 3, output_at: 2, ..LEFT }, ABOVE])
+    assert number_at(moved, 9) == number_at(all, 2) && number_at(moved, 5) == number_at(all, 5)
+    assert number_at(all, 1) != number_at(all, 2) && number_at(all, 2) != number_at(all, 5)
+}
+
+test "numbers are never 0 and never the same" {
+    // All of these come out as the same 16 bits, some of them as 0.
+    let raw: Vec<Raw> = []
+    for i in 0..5u32 { raw.push(Raw { path: i.to_u64() * 0x0001_0001, display: i + 1, ..MAIN }) }
+    raw.push(Raw { path: 0xFFFF, display: 8, ..MAIN })
+    raw.push(Raw { path: 0xFFFF, display: 9, ..MAIN })
+    let numbers = numbers_of(raw)
+    for i in 0..numbers.len() { assert numbers[i] != 0 && !numbers[..i].to_vec().contains(numbers[i]) }
+}
+
+test "a card that can't encode is left out and counted, and one card alone isn't asked" {
+    let all = arrange([MAIN, LEFT, ABOVE])
+    let some = list_of(all, { card => card == 70 })
+    assert some.screens.len() == 2 && some.left_out == 1
+    assert list_of(all, { _ => true }).left_out == 0
+    // When none can, the picture says what is wrong.
+    assert list_of(all, { _ => false }).screens.len() == 3
+    assert list_of(arrange([MAIN, LEFT]), { _ => false }) == list_of(arrange([MAIN, LEFT]), { _ => true })
+    // More than a list holds, and one that no picture holds.
+    let many: Vec<Raw> = []
+    for i in 0..20u32 { many.push(Raw { path: i.to_u64() + 1, display: i + 1, ..LEFT }) }
+    let l = list_of(arrange(many), { _ => true })
+    assert l.screens.len() == 16 && l.left_out == 4 && l.is_right()
+    let odd = list_of(arrange([MAIN, Raw { left: 90_000, right: 91_920, ..ABOVE }]), { _ => true })
+    assert odd.screens.len() == 1 && odd.left_out == 1
+}
+
+/// Where the shader looks for the place `x`, `y` of the desktop, as `turn_text` says it.
+priv fn turn(t: Turned, x: f64, y: f64) -> (f64, f64) {
+    match t { .Not => (x, y), .By90 => (y, 1.0 - x), .By180 => (1.0 - x, 1.0 - y), .By270 => (1.0 - y, x) }
+}
+
+test "a turned screen is turned back as Microsoft's sample does it" {
+    assert turn_text(.Not) == "at" && turn_text(.By90) == "float2(at.y, 1 - at.x)" && turn_text(.By180) == "1 - at" && turn_text(.By270) == "float2(1 - at.y, at.x)"
+    // The sample goes from a place `u`, `v` of the surface to the desktop.
+    for (u, v) in [(0.0f64, 0.0f64), (0.25, 0.0), (0.0, 0.25), (0.75, 0.5)] {
+        assert turn(.By90, 1.0 - v, u) == (u, v) && turn(.By180, 1.0 - u, 1.0 - v) == (u, v) && turn(.By270, v, 1.0 - u) == (u, v)
+    }
+    let text = shrink_text(bloodmoon.picture.Size { width: 1080, height: 1920 }, bloodmoon.picture.Size { width: 1080, height: 1920 }, .By90)
+    assert text.contains("#define TURN float2(at.y, 1 - at.x)")
+}
+
+/// Also over ssh, where Windows may list none.
+@target(os: "windows")
+test "what Windows itself lists makes a list for the viewer, the same each time" {
+    provide { std.Unsafe, Win, Call } {
+        let all = find_screens()
+        if all.is_empty() { return }
+        let l = list_of(all, { _ => true })
+        assert l.is_right() && l.main() is .Some(_)
+        assert find_screens() == all
+    }
+}
+
+/// Reads the slot's picture back. For this test only: the product never brings pixels into main memory.
+priv fn read_back(d: Desktop, slot: Slot) -> Vec<u32> needs { Win, Call, std.Unsafe } fails { Fault } {
+    let t = block(80)
+    defer give_back(t)
+    put32(t + TEXTURE_WIDTH, d.picture.width)
+    put32(t + TEXTURE_HEIGHT, d.picture.height)
+    put32(t + TEXTURE_MIPS, 1)
+    put32(t + TEXTURE_ARRAY, 1)
+    put32(t + TEXTURE_FORMAT, FORMAT_BGRA8)
+    put32(t + TEXTURE_SAMPLES, 1)
+    // D3D11_USAGE_STAGING, and D3D11_CPU_ACCESS_READ.
+    put32(t + 28, 3)
+    put32(t + 36, 0x20000)
+    need(Call.c4(method(d.device, DEVICE_CREATE_TEXTURE2D), d.device, t, 0, t + 48), .Texture)?
+    let staging = get64(t + 48)
+    defer release(staging)
+    let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, staging, slot.screen)
+    // ID3D11DeviceContext::Map for reading, and Unmap. Map takes six, and the ones after them aren't looked at.
+    need(Call.c9(method(d.context, 14), d.context, staging, 0, 1, 0, t + 56, 0, 0, 0), .Texture)?
+    let out: Vec<u32> = []
+    for y in 0..d.picture.height.to_u64() { for x in 0..d.picture.width.to_u64() { out.push(get32(get64(t + 56) + y * get32(t + 64).to_u64() + x * 4)) } }
+    let _ = Call.c3(method(d.context, 15), d.context, staging, 0)
+    out
+}
+
+@target(os: "windows")
+test "the card turns a picture back, pixel by pixel" {
+    provide { std.Unsafe, Win, Call } {
+        let surface = bloodmoon.picture.Size { width: 64, height: 40 }
+        // Blue says the column on the surface, and green the row.
+        let pixels: Vec<u8> = []
+        for y in 0..40u64 { for x in 0..64u64 { pixels.push((x * 3).to_u8()); pixels.push((y * 5).to_u8()); pixels.push(9); pixels.push(255) } }
+        for turned in [Turned.By90, .By180, .By270] {
+            let d = Desktop.without_screen()?
+            defer d.close()
+            d.turned = turned
+            d.surface = surface
+            d.size = if turned.is_sideways() { bloodmoon.picture.Size { width: 40, height: 64 } } else { surface }
+            let size = d.size
+            d.make_smaller(size)?
+            let slot = d.slot()?
+            defer slot.close()
+            let at = block(pixels.len())
+            defer give_back(at)
+            let _ = Win.copy_in(at, pixels, pixels.len())
+            let sheet = make_texture(d.device, surface, at, 0, BIND_RENDER_TARGET)?
+            defer release(sheet)
+            lock_side(slot.screen_lock)?
+            defer unlock_side(slot.screen_lock)
+            let _ = Call.c3(method(d.context, CONTEXT_COPY), d.context, d.canvas(slot), sheet)
+            d.finish(slot)
+            let got = read_back(d, slot)?
+            let wide = size.width.to_u64()
+            let high = size.height.to_u64()
+            assert got.len() == wide * high
+            for y in 0..high {
+                for x in 0..wide {
+                    let (from_x, from_y) = match turned { .By90 => (y, wide - 1 - x), .By180 => (wide - 1 - x, high - 1 - y), _ => (high - 1 - y, x) }
+                    let p = got[y * wide + x]
+                    assert near(p & 0xFF, from_x * 3) && near((p >> 8u8) & 0xFF, from_y * 5)
+                }
+            }
+        }
+    }
+}
+priv fn near(got: u32, want: u64) -> bool { got.to_u64() + 1 >= want && got.to_u64() <= want + 1 }

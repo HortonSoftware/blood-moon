@@ -15,6 +15,10 @@ pub struct Tale {
     outs: u64 = 0,
     failed: u64 = 0,
     sent: u64 = 0,
+    /// The last screen that was shown, and how often another one came.
+    on: u64 = 0,
+    switches: u64 = 0,
+    missing: u64 = 0,
 }
 
 pub service Teller { fn tale() -> Tale; }
@@ -73,6 +77,13 @@ priv fn play(mut f: Far, arrived: Vec<bloodmoon.sim.Parcel>, now: u64, rounds: u
             _ => ()
         }
     }
+    let s = f.viewer.screens()
+    if s.shown != 0 && s.shown.to_u64() != f.tale.on {
+        f.tale.on = s.shown.to_u64()
+        f.tale.switches += 1
+    }
+    if s.gone is .Some(g) { f.tale.missing = g.number.to_u64() }
+    if f.tale.rounds == 700 { let _ = f.viewer.show_screen(9, now) }
     if f.tale.rounds == 500 { let _ = f.viewer.input(.Key { usage: 4, down: true }, now) }
     if f.tale.rounds + 100 == rounds { f.viewer.close(now) }
     let out: Vec<Vec<u8>> = []
@@ -116,6 +127,44 @@ layer Locked: bloodmoon.seams.HostSource {
     fn stop() { () }
 }
 
+/// Two screens, 8 and 9. The first time that 9 is shown the source fails, and the second time 9 is pulled out.
+@derive(Copy)
+priv struct Two { left: u64 = 0, on: u16 = 0, shown_9: u64 = 0, starts: u64 = 0 }
+layer TwoScreens: bloodmoon.seams.HostSource {
+    let two: std.sync.Shared<std.sync.Mutex<Two>> = std.sync.Shared.new_mutex<Two>(Two {})
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
+        std.sync.Shared.with_mutex<Two, ()>(two, { mut t =>
+            t.left = 300
+            t.on = if wanted.screen == 0 { 8 } else { wanted.screen }
+            t.starts += 1
+            if t.on == 9 { t.shown_9 += 1 }
+        })
+    }
+    fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        let t = std.sync.Shared.with_mutex<Two, Two>(two, { mut t => { let now = t; t.left = std.u64.saturating_sub(t.left, 1); now } })
+        let size = bloodmoon.picture.Size { width: 1920, height: 1080 }
+        let main = bloodmoon.wire.ScreenInfo { number: 8, label: 1, left: 0, top: 0, size, is_main: true }
+        let other = bloodmoon.wire.ScreenInfo { number: 9, label: 2, left: -1920, is_main: false, ..main }
+        match t.left {
+            300 => .Some(.Screens(bloodmoon.wire.ScreenList { screens: [main, other] }))
+            299 => .Some(.Stream(bloodmoon.wire.StreamConfig {
+                config: t.starts.to_u16(), codec: .Hevc420, size, screen: size, rate: 60, color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }, on: t.on,
+            }))
+            298 => .Some(.Frame(bloodmoon.wire.Frame { config: t.starts.to_u16(), frame: t.starts.to_u32(), base: 0, shown_us: 1, encoded_us: 2, data: bloodmoon.sim.pattern(t.starts.to_u32(), 3000) }))
+            2 => {
+                if t.on == 9 && t.shown_9 == 1 { fail .NoScreen }
+                if t.on == 9 { .Some(.Screens(bloodmoon.wire.ScreenList { screens: [main] })) } else { .None }
+            }
+            1 => { if t.on == 9 { fail .NoScreen }; .None }
+            _ => .None
+        }
+    }
+    fn build_on(_last_good: u32) { () }
+    fn set_bitrate(_bits_per_second: u32) { () }
+    fn hold(_on: bool) { () }
+    fn stop() { () }
+}
+
 /// A screen that can't be captured.
 layer NoScreen: bloodmoon.seams.HostSource {
     fn start(_wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { fail .NoScreen }
@@ -141,6 +190,16 @@ test "a viewer comes in, sees every frame, types a key and leaves" {
         assert Hands.keys() == 1
         assert Hands.releases() >= 2
         assert numbers.bad_packets == 0 && numbers.skipped == 0
+    }
+}
+
+test "a viewer switches to another screen, also past a failure, and comes back when it is pulled out" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, TwoScreens, Notes, Says(true), DoorHere, Rig(6000) } {
+        let _ = serve(settings(), 3, 1000)?
+        let t = Teller.tale()
+        assert t.connected == 1 && t.joined == 1 && t.gone == 1
+        assert t.failed == 2 && t.missing == 9 && t.on == 8 && t.switches == 3 && t.frames == 4 && t.wrong == 0
+        assert Hands.keys() == 1
     }
 }
 
