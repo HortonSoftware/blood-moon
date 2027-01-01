@@ -42,14 +42,15 @@ pub layer Reporter(j: Job): bloodmoon.view.Watcher needs { std.sys.Stdio, Showin
         if j.how >= MEASURE && news is .Stream(_) { std.sys.Stdio.eprintln("$news") }
         post(j.mail, .News { session: j.session, news: news.clone() })
     }
+    fn keys_are(style: bloodmoon.wire.KeyStyle) { bloodmoon.hands.tell_keys(j.news, style) }
 }
 
-/// What this session asks for. `h264`: this computer can show that too.
-pub fn settings(j: Job, h264: bool) -> bloodmoon.session.ViewerSettings {
+/// What this session asks for. `h264`: this computer can show that too. `keys`: what this computer's keyboard is, for a host that is a Mac.
+pub fn settings(j: Job, h264: bool, keys: bloodmoon.wire.KeyStyle) -> bloodmoon.session.ViewerSettings {
     let light = bloodmoon.wire.CodecSet.new().with(.Hevc420)
     bloodmoon.session.ViewerSettings {
         codecs: if j.how == MEASURE_420 { light } else { if h264 { light.with(.Hevc444).with(.H264) } else { light.with(.Hevc444) } }, largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
-        view_only: j.how != CONTROL,
+        view_only: j.how != CONTROL, keys,
     }
 }
 

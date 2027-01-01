@@ -357,7 +357,7 @@ test "four screens of other shapes are shown one after the other, and a click la
         })
         provide { Quiet, Cable(b), Play(b, board), bloodmoon.hands.WindowInput(j.inbox), bloodmoon.mac.show.MetalThread(.Layer { layer, board }) } {
             provide { bloodmoon.desk.Reporter(j) } {
-                let r = bloodmoon.view.watch(bloodmoon.desk.settings(j, true), std.sys.SocketAddr.localhost(1), 5, 1000)?
+                let r = bloodmoon.view.watch(asks_for(j), std.sys.SocketAddr.localhost(1), 5, 1000)?
                 assert in_bench<str>(b, { mut x => x.wrong.clone() }) == ""
                 assert in_bench<bool>(b, { mut x => x.done })
                 // Every picture of every screen was one that the decoder took.

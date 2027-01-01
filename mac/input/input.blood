@@ -94,11 +94,15 @@ pub fn Hands.only_look(mut h: Hands) { h.only_looks = true }
 /// For `bloodmoon.hands.tell_connection`.
 pub fn Hands.news(h: Hands) -> u64 { h.news }
 
-/// After the connection has come or gone, or with another screen, the host has nothing down and may not know about Caps Lock.
+/// After the connection has come or gone, or with another screen, the host has nothing down and may not know about Caps Lock. It may also take the keys
+/// in another way from now on. `take` asks this before each event, so no key is read in an old style once the new one is told.
 fn Hands.catch_up(mut h: Hands, flags: u64) {
-    let now = bloodmoon.hands.read_news(h.news)
-    if now == h.known { return () }
-    h.known = now
+    let now = bloodmoon.hands.read_all_news(h.news)
+    if now.count == h.known { return () }
+    h.known = now.count
+    // This lets go of everything by itself when it is a change.
+    let acts = h.keyboard.use_style(now.keys)
+    let _ = h.send(acts)
     h.start_over(flags)
 }
 

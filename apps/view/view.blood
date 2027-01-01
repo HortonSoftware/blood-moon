@@ -12,6 +12,9 @@ pub service Watcher {
     fn wish() -> Option<bloodmoon.wire.PictureWish> { .None }
     /// The number of the screen to show, once each time that the person picks one. Asked in every round.
     fn screen() -> Option<u16> { .None }
+    /// The host takes the keys like this from now on: see `Viewer.keys`. Told at each change, and never when `ViewerSettings.keys` is `.Pc`. Whoever
+    /// reads the keys answers with the act `.Event(.Keys(style))`, in front of the first key in that style.
+    fn keys_are(_style: bloodmoon.wire.KeyStyle) { () }
 }
 
 @derive(Eq, Show)
@@ -115,6 +118,27 @@ priv const MOST_DUDS: u64 = 6
 @derive(Copy)
 priv struct Shown { stream: Option<bloodmoon.wire.StreamConfig>, open: bool }
 
+/// How the keys are meant: as the program was told last, and as the newest acts from `ViewerInput` are.
+@derive(Copy)
+priv struct Styles { told: bloodmoon.wire.KeyStyle = .Pc, typed: bloodmoon.wire.KeyStyle = .Pc }
+
+/// The host may take the keys in another way after each packet.
+priv fn ask_keys(v: bloodmoon.session.Viewer, mut s: Styles) needs { Watcher } {
+    let now = v.keys()
+    if now == s.told { return }
+    s.told = now
+    Watcher.keys_are(now)
+}
+
+/// A key or button goes to the session. One that was pressed in another style than the host's would be another key there, so it goes nowhere. That can only
+/// happen in the moment of a change, and the host has nothing down then. An end always goes: it can't press anything.
+priv fn hand_in(mut v: bloodmoon.session.Viewer, s: Styles, e: bloodmoon.wire.InputEvent, now: u64) -> bool {
+    match e {
+        .Key { down: true, .. } | .Pad { down: true, .. } => s.typed == v.keys() && v.input(e, now)
+        _ => v.input(e, now)
+    }
+}
+
 /// Watches `host` until it is over. `nap_us` is the longest wait: it is how late a key or a finished drawing may be noticed.
 pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAddr, seed: u64, nap_us: u64) -> Record
     needs {
@@ -129,6 +153,7 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
     let round_us: u64 = 0
     let shown = Shown { stream: .None, open: false }
     let screens = v.screen_changes()
+    let styles = Styles {}
     while v.stage() != .Ended {
         let now = bloodmoon.seams.PacketClock.now_us()
         if round_us != 0 { r.rounds.gap(now, round_us) }
@@ -138,8 +163,9 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
         // One that can't be had is not asked for. The list that comes next, or came just now, says why.
         if Watcher.screen() is .Some(number) { let _ = v.show_screen(number, now) }
         while bloodmoon.seams.ViewerInput.poll() is .Some(act) {
+            if act is .Event(.Keys(style)) { styles.typed = style; continue }
             let taken = match move act {
-                .Event(e) => v.input(e, now)
+                .Event(e) => hand_in(mut v, styles, e, now)
                 .Motion(m) => v.motion(m, now)
             }
             if taken { r.acts += 1 } else { r.acts_dropped += 1 }
@@ -209,7 +235,10 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
         for i in 0..AT_ONCE {
             let got: Result<Option<std.sys.SocketAddr>, bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.receive(mut packet, if i == 0 { wait } else { 0 })
             match got {
-                .Ok(.Some(_)) => v.receive(packet, bloodmoon.seams.PacketClock.now_us())
+                .Ok(.Some(_)) => {
+                    v.receive(packet, bloodmoon.seams.PacketClock.now_us())
+                    ask_keys(v, mut styles)
+                }
                 .Ok(.None) | .Err(.NotNow) | .Err(.AddressGone) => break
                 .Err(.Closed) => fail .Closed
             }

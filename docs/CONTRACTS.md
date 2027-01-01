@@ -133,6 +133,9 @@ Name a screen "Screen ${label}", offer the choice only when the list has two or 
 is back. `chosen` differs from `shown` for a moment after a wish, and while Windows asks something elsewhere. The viewer keeps the choice through a lost connection only when the
 host resumes the session; a new one begins on the main screen.
 
+**The style of the keys, from version 5 on:** `apps/view` tells a change of `Viewer.keys()` with `Watcher.keys_are(style)`. Whoever reads the keys lets go of everything and answers with the act `.Event(.Keys(style))` in
+front of the first key in that style. Only the Mac app wishes for another style than a PC's: see [MACHOST.md](MACHOST.md), section 4.
+
 **In the app:** `apps/view` looks at `screen_changes` in every round and gives `News.Screens(ScreensNow)`. `Watcher.screen()` is the way back, like `wish()`: a number, once for each
 pick. `desk.tell_screen` puts it into the mailbox for one session, and `Act.Screen { number }` tells the program to call that.
 - `State.offer(wide)` says what the strip has: nothing (fewer than two screens, an older host, or no connection just now), a button for each, or one button with a list when they

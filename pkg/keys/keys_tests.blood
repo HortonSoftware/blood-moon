@@ -19,6 +19,7 @@ priv fn brief(acts: Vec<KeyAct>) -> str {
             .Send(.Pad { key: .Decimal, down }) => out.push("${if down { "+" } else { "-" }}p.")
             .Send(.CapsLock(on)) => out.push(if on { "caps" } else { "nocaps" })
             .Send(.ReleaseAll) => out.push("release")
+            .Send(.Keys(style)) => out.push(if style == .Mac { "mac" } else { "pc" })
             .Leave => out.push("leave")
             .FullScreen => out.push("full")
             _ => out.push("?")
@@ -216,4 +217,78 @@ priv fn note(mut down: Vec<str>, key: str, d: bool) {
     assert d || known
     if d && !known { down.push(key.clone()) }
     if !d { down.retain({ x => x != key }) }
+}
+
+/// A keyboard for a host that is a Mac.
+priv fn for_a_mac() -> MacKeyboard {
+    let k = MacKeyboard.new()
+    let _ = k.use_style(.Mac)
+    k
+}
+
+test "for a Mac, Command goes down at once and stays Command" {
+    let k = for_a_mac()
+    assert brief(k.modifier(LEFT_COMMAND, COMMAND_ON)) == "+227"
+    assert brief(k.key(C, true)) == "+6"
+    assert brief(k.key(C, true)) == "+6"
+    assert brief(k.key(C, false)) == "-6"
+    // Nothing is between two keys that a PC would want in other ways.
+    assert brief(k.key(E, true)) == "+8"
+    // The Mac may keep the key's end to itself, so it ends with Command, and before it.
+    assert brief(k.modifier(LEFT_COMMAND, 0)) == "-8 -227"
+    assert brief(k.key(E, false)) == ""
+    // Alone it is only itself, and a click changes nothing.
+    assert brief(k.modifier(RIGHT_COMMAND, RIGHT_ON)) == "+231"
+    k.used()
+    assert brief(k.modifier(RIGHT_COMMAND, 0)) == "-231"
+    // Ctrl is Ctrl beside it.
+    assert brief(k.modifier(0x3B, 0x40001)) == "+224" && brief(k.modifier(LEFT_COMMAND, 0x140009)) == "+227"
+    assert brief(k.key(C, true)) == "+6" && brief(k.modifier(LEFT_COMMAND, 0x40001)) == "-6 -227" && brief(k.modifier(0x3B, 0)) == "-224"
+    // Both Command keys: the first one up ends only itself.
+    assert brief(k.modifier(LEFT_COMMAND, COMMAND_ON)) == "+227" && brief(k.key(C, true)) == "+6"
+    assert brief(k.modifier(RIGHT_COMMAND, 0x100018)) == "+231" && brief(k.modifier(LEFT_COMMAND, RIGHT_ON)) == "-227"
+    assert brief(k.modifier(RIGHT_COMMAND, 0)) == "-6 -231"
+    // It came up unseen, as with Command-Tab.
+    let _ = k.modifier(LEFT_COMMAND, COMMAND_ON)
+    let _ = k.key(C, true)
+    assert brief(k.check(0)) == "-6 -227"
+    // The connection broke.
+    let _ = k.modifier(LEFT_COMMAND, COMMAND_ON)
+    k.host_released()
+    assert brief(k.key(C, true)) == "+227 +6" && brief(k.leave()) == "release" && brief(k.modifier(LEFT_COMMAND, 0)) == ""
+}
+
+test "for a Mac only Cmd+Q and Control+Cmd+F stay here" {
+    let k = for_a_mac()
+    let _ = k.modifier(LEFT_COMMAND, COMMAND_ON)
+    assert brief(k.key(0x0C, true)) == "leave"
+    // Nothing of a Mac is locked by it, and many programs there use it.
+    assert brief(k.key(0x25, true)) == "+15" && brief(k.key(0x25, false)) == "-15"
+    assert brief(k.key(0x03, true)) == "+9" && brief(k.key(0x03, false)) == "-9"
+    let _ = k.modifier(0x3B, 0x140009)
+    assert brief(k.key(0x03, true)) == "full" && brief(k.key(0x03, false)) == ""
+}
+
+test "the keys change their style only after everything is let go of" {
+    let k = MacKeyboard.new()
+    assert brief(k.use_style(.Pc)) == ""
+    // Command and C are down, as Ctrl and C there.
+    let _ = k.modifier(LEFT_COMMAND, COMMAND_ON)
+    assert brief(k.key(C, true)) == "+224 +6"
+    assert brief(k.use_style(.Mac)) == "release mac" && brief(k.use_style(.Mac)) == ""
+    // The finger is still on Command, and the next key is the first that says so.
+    assert brief(k.key(C, false)) == "" && brief(k.key(C, true)) == "+227 +6"
+    assert brief(k.use_style(.Pc)) == "release pc"
+    assert brief(k.key(C, true)) == "+224 +6" && brief(k.modifier(LEFT_COMMAND, 0)) == "-6 -224"
+    // One that comes up before the next key isn't a tap of the Windows key, and wasn't put down again on a Mac.
+    let _ = k.modifier(RIGHT_COMMAND, RIGHT_ON)
+    let _ = k.use_style(.Mac)
+    assert brief(k.modifier(RIGHT_COMMAND, 0)) == ""
+    let _ = k.modifier(RIGHT_COMMAND, RIGHT_ON)
+    let _ = k.use_style(.Pc)
+    assert brief(k.modifier(RIGHT_COMMAND, 0)) == ""
+    // Losing the focus doesn't change it.
+    let _ = k.use_style(.Mac)
+    let _ = k.leave()
+    assert brief(k.use_style(.Mac)) == "" && brief(k.modifier(LEFT_COMMAND, COMMAND_ON)) == "+227"
 }
