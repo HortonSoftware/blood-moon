@@ -77,6 +77,20 @@ List and picture in one window, in the same test machine, at 100 %:
   deletion at the next restart.
 - The clock icon's menu: open, who is connected, share, check for updates, quit.
 
+## After the review, January 1, 2027
+
+The repaired build, in the same test machine at 100 %, by real clicks and keys where nothing else is said:
+
+- Setup over 0.2.0 silently, and over 0.3.0 by clicks with Windows' question. Its last page says "Your other devices can open this computer now".
+- Setup while sharing is off: "Sharing is still off. You can turn it on in Blood Moon.", and it stays off.
+- The Start menu while the window is minimised: the same window comes back to the front.
+- The clock icon's menu ends with "Stop sharing until next sign-in", or "Quit until next sign-in" while sharing is off.
+- **No NVIDIA encoder there,** with its library taken away: "Install for viewing", then "You can open your other computers from here now". No service, task or firewall rule was made. Removing says "You can no
+  longer open your other computers from here", and nothing is left.
+- Setup of 0.2.0 run over 0.4.0, which isn't meant to be done, leaves a mix. Setup of 0.4.0 over that heals it.
+
+An old driver's setup page was only seen in tests.
+
 ## Not tried
 
 - The button of a found update, clicked by a person; the browser opening from it.

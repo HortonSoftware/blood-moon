@@ -69,7 +69,7 @@ The whole app (`win/app`), installed by its setup in the test machine, against a
 | The program killed with W and Shift held | The host lets go of everything about 2 s after the last key, and the Windows key opens Start here |
 | German layout: AltGr+Q, the dead key ^, Ctrl+C, the key that types Y | Each goes over once down and once up, by its place. AltGr is right Alt alone, without the Ctrl that Windows adds |
 | An update while the picture runs with W held | The window closes, the host lets go, and the new version shares again |
-| The real program, where Windows has no video decoder | "No picture" with "Try again" and "Back"; Esc leads to the list |
+| The real program, where Windows has no video decoder | "Can't decode the picture here" with "Try again" and "Back"; Esc leads to the list |
 
 **A fault found there and fixed:** leaving in full screen left the list filling the whole screen, without a title bar. Now the window goes back to its size, both by key and by "Disconnect". F11 at the list still fills the screen.
 
