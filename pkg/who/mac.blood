@@ -1,0 +1,235 @@
+/// Tailscale's local service on a Mac. It comes in three kinds: a socket in the file system, a port on 127.0.0.1 with a password in a
+/// file, and Tailscale's own program. Here is what may be asked, whom, and whose answer counts. What only the system can do is behind
+/// `MacFiles`, `MacEnds`, `Signed` and `std.sys.Process`.
+namespace bloodmoon.who
+
+@derive(Copy, Eq, Show)
+pub enum ThingKind { File, Link, Folder, Other }
+
+/// One thing in the file system. Kind, owner and rights are those of the very thing that was read.
+@derive(Eq)
+pub struct Thing {
+    pub kind: ThingKind,
+    /// The owner's user number. Root is 0.
+    pub owner: u32,
+    /// Whether its group or everybody may write to it.
+    pub others_write: bool,
+    /// What is in a file, or where a link points. Empty for a folder.
+    pub bytes: Vec<u8>,
+}
+
+pub service MacFiles {
+    /// Doesn't follow a link at the end of `path`, never waits, and takes at most `THING_LEN` bytes, else `.TooLong`. `.Missing` only when
+    /// the system says that nothing is there, and `.Denied` only when it says that we may not read it.
+    fn read(path: str) -> Thing fails { NoAnswer };
+}
+
+/// More than a port or a password ever has.
+pub const THING_LEN: u64 = 256
+
+/// Where a service listens on this Mac.
+@derive(Eq, Show)
+pub enum End {
+    /// A socket in the file system.
+    Path(str),
+    /// On 127.0.0.1.
+    Port(u16),
+}
+
+@derive(Eq)
+pub struct Reply {
+    /// Whose program is at the other end of this very connection, or `.None` when the system doesn't say.
+    pub from: Option<u32>,
+    pub bytes: Vec<u8>,
+}
+
+pub service MacEnds {
+    /// Sends `request` and gives all that comes until the other end closes, at most `REPLY_LEN` bytes, else `.TooLong`, and after at most
+    /// `ANSWER_MS`, else `.TooSlow`. `.Missing` only when nobody listens there.
+    fn ask(at: End, request: [u8]) -> Reply fails { NoAnswer };
+}
+
+/// Whether the program at `path` is signed by Tailscale's own team.
+pub service Signed { fn is_tailscale(path: str) -> bool; }
+
+pub const MAC_SOCKET: str = "/var/run/tailscaled.socket"
+pub const MAC_FOLDER: str = "/Library/Tailscale"
+/// Never the places where a program of the person's can write without being asked.
+pub const MAC_TOOL: str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+/// One of the three kinds, with all that tells it from another one of the same kind.
+@derive(Eq)
+priv enum Way { Socket, Port { port: u16, password: str }, Tool }
+
+/// The first of the three kinds that is there. Each round begins with `status?peers=false`. What is asked after it goes the same way, and has no
+/// answer when that way has changed. So two Tailscales never answer one round together. One thread uses it.
+pub layer MacApi: LocalApi needs { MacFiles, MacEnds, Signed, std.sys.Process } {
+    let round: std.sync.Shared<std.sync.Mutex<Option<Way>>> = std.sync.Shared.new_mutex<Option<Way>>(.None)
+    fn get(path: str) -> Vec<u8> fails { NoAnswer } {
+        let .Some(question) = read_path(path) else { fail .NotAsked }
+        if question == .Devices { return ask_first(question)?.1 }
+        if question == .Status {
+            std.sync.Shared.with_mutex<Option<Way>, ()>(round, { mut r => r = .None })
+            let (way, reply) = ask_first(question)?
+            std.sync.Shared.with_mutex<Option<Way>, ()>(round, { mut r => r = .Some(way.clone()) })
+            return reply
+        }
+        let .Some(way) = std.sync.Shared.with_mutex<Option<Way>, Option<Way>>(round, { mut r => r.clone() }) else { fail .Untrusted }
+        if way is .Port { .. } && find_port()? != .Some(way.clone()) { fail .Untrusted }
+        ask_way(way, question)?
+    }
+}
+
+/// All that we ever ask Tailscale.
+@derive(Copy, Eq, Show)
+priv enum Question {
+    Status,
+    /// `status` with all devices, for their names.
+    Devices,
+    Prefs,
+    Whois(std.sys.IpAddr),
+}
+
+priv const WHOIS: str = "/localapi/v0/whois?addr="
+
+/// `.None` for everything but the four, so a mistake elsewhere can't change anything in Tailscale.
+priv fn read_path(path: str) -> Option<Question> {
+    if path == "/localapi/v0/status?peers=false" { return .Some(.Status) }
+    if path == "/localapi/v0/status" { return .Some(.Devices) }
+    if path == "/localapi/v0/prefs" { return .Some(.Prefs) }
+    if !path.starts_with(WHOIS) { return .None }
+    let parsed: Result<std.sys.IpAddr, std.Malformed> = try std.sys.IpAddr.parse(path.replace(WHOIS, ""))
+    let .Ok(ip) = parsed else { return .None }
+    if path == "${WHOIS}${ip.text()}" { .Some(.Whois(ip)) } else { .None }
+}
+
+priv fn path_of(q: Question) -> str {
+    match q {
+        .Status => "/localapi/v0/status?peers=false"
+        .Devices => "/localapi/v0/status"
+        .Prefs => "/localapi/v0/prefs"
+        .Whois(ip) => "${WHOIS}${ip.text()}"
+    }
+}
+
+/// The same question for Tailscale's program.
+priv fn words_of(q: Question) -> Vec<str> {
+    match q {
+        .Status => ["status", "--json", "--peers=false"]
+        .Devices => ["status", "--json"]
+        .Prefs => ["debug", "prefs"]
+        .Whois(ip) => ["whois", "--json", ip.text()]
+    }
+}
+
+/// Goes on to the next kind only when nobody is there. Any other fault is the end of the question.
+priv fn ask_first(q: Question) -> (Way, Vec<u8>) needs { MacFiles, MacEnds, Signed, std.sys.Process } fails { NoAnswer } {
+    if ask_if_there(.Socket, q)? is .Some(reply) { return (.Socket, reply.clone()) }
+    if find_port()? is .Some(way) {
+        if ask_if_there(way, q)? is .Some(reply) { return (way.clone(), reply.clone()) }
+    }
+    (.Tool, ask_way(.Tool, q)?)
+}
+
+/// `.None` when nobody is there.
+priv fn ask_if_there(way: Way, q: Question) -> Option<Vec<u8>> needs { MacEnds, Signed, std.sys.Process } fails { NoAnswer } {
+    try { .Some(ask_way(way, q)?) } catch {
+        NoAnswer.Missing => .None
+        _ => ?
+    }
+}
+
+priv fn ask_way(way: Way, q: Question) -> Vec<u8> needs { MacEnds, Signed, std.sys.Process } fails { NoAnswer } {
+    match way {
+        .Socket => {
+            let reply = MacEnds.ask(.Path(MAC_SOCKET.clone()), request(q, ""))?
+            // Here the system always knows whose the other end is.
+            if reply.from != .Some(0) { fail .Untrusted }
+            short(reply.bytes)?
+        }
+        .Port { port, password } => {
+            let reply = MacEnds.ask(.Port(port), request(q, basic(password)))?
+            if reply.from is .Some(who) && who != 0 { fail .Untrusted }
+            short(reply.bytes)?
+        }
+        .Tool => ask_tool(q)?
+    }
+}
+
+priv fn request(q: Question, more: str) -> Vec<u8> {
+    std.bytes.of_str("GET ${path_of(q)} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n${more}\r\n")
+}
+
+/// How Tailscale wants its password: with an empty name in front.
+priv fn basic(password: str) -> str { "Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(":${password}"), .Standard)}\r\n" }
+
+priv fn short(reply: [u8]) -> Vec<u8> fails { NoAnswer } {
+    if reply.len() > REPLY_LEN { fail .TooLong }
+    let out: Vec<u8> = []
+    out.push_bytes(reply)
+    out
+}
+
+/// The port and its password, or `.None` when there is no such Tailscale, or this person may read neither password. Everything must be the system's: whoever
+/// could write here could name a port of their own, and would then decide who comes in.
+priv fn find_port() -> Option<Way> needs { MacFiles } fails { NoAnswer } {
+    let .Some(_) = system_thing(MAC_FOLDER, .Folder, false)? else { return .None }
+    let .Some(link) = system_thing("${MAC_FOLDER}/ipnport", .Link, false)? else { return .None }
+    let name: Result<str, std.Malformed> = try std.text.from_utf8_slice(link)
+    let .Ok(said) = name else { fail .Untrusted }
+    let port = std.num.parse_u64(said) ?? 0
+    if port == 0 || port > 65_535 || "${port}" != said { fail .Untrusted }
+    // The one that can only read, which newer versions have, and else the one that can change things too.
+    for file in ["sameuserproof-ro-${port}", "sameuserproof-${port}"] {
+        let .Some(bytes) = system_thing("${MAC_FOLDER}/${file}", .File, true)? else { continue }
+        let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes)
+        let .Ok(line) = text else { fail .Untrusted }
+        let password = line.trim()
+        if !is_id(std.bytes.of_str(password)) { fail .Untrusted }
+        return .Some(.Port { port: port.to_u16(), password })
+    }
+    .None
+}
+
+/// What is at `path`, if root owns it and nobody else may write to it. `.None` when nothing is there, or, with `or_denied`, when we may not read it.
+priv fn system_thing(path: str, kind: ThingKind, or_denied: bool) -> Option<Vec<u8>> needs { MacFiles } fails { NoAnswer } {
+    let read: Result<Thing, NoAnswer> = try MacFiles.read(path)
+    match move read {
+        .Ok(t) => {
+            // A link's own rights say nothing: it can't be written to, only replaced, and that is up to the folder.
+            if t.kind != kind || t.owner != 0 || (t.others_write && kind != .Link) { fail .Untrusted }
+            .Some(t.bytes.clone())
+        }
+        .Err(.Missing) => .None
+        .Err(.Denied) if or_denied => .None
+        .Err(why) => fail why
+    }
+}
+
+/// The program's answer has no HTTP around it. Only when it ended well does it get the line that `body` wants to see.
+priv fn ask_tool(q: Question) -> Vec<u8> needs { Signed, std.sys.Process } fails { NoAnswer } {
+    if !Signed.is_tailscale(MAC_TOOL) { fail .Untrusted }
+    let c = std.sys.command(MAC_TOOL)
+    for w in words_of(q) { std.sys.arg(mut c, w) }
+    // Nothing of our own surroundings goes along. The first one makes the app's program its command line.
+    let env: Vec<str> = ["TAILSCALE_BE_CLI=1", "PATH=/usr/bin:/bin"]
+    c.env = .Some(env)
+    c.stderr = .Null
+    std.sys.timeout(mut c, ANSWER_MS * 1_000_000)
+    let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
+    match move ran {
+        .Ok(o) => {
+            if o.timed_out { fail .TooSlow }
+            if o.status is .Code { code } {
+                if code != 0 { fail .Broken { code: code.to_u32() } }
+            } else { fail .Broken { code: 0 } }
+            if o.stdout.len() > REPLY_LEN { fail .TooLong }
+            std.bytes.of_str("HTTP/1.0 200 OK\r\n\r\n${o.stdout}")
+        }
+        .Err(e) => match e.kind {
+            .NotFound => fail .Missing
+            .TimedOut => fail .TooSlow
+            _ => fail .Broken { code: 0 }
+        }
+    }
+}

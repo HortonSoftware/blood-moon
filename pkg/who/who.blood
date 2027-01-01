@@ -14,6 +14,10 @@ pub enum NoAnswer {
     TooLong,
     /// The connection broke, with the system's number.
     Broken { code: u32 },
+    /// What is there can't be trusted: it isn't the system's, isn't Tailscale's, or changed between two questions.
+    Untrusted,
+    /// That isn't one of our questions, so nobody was asked.
+    NotAsked,
 }
 
 /// Tailscale's local service. A layer opens a connection for each question.
@@ -51,6 +55,11 @@ pub layer TailscaleHome: Home needs { LocalApi } {
 fn decide(caller: std.sys.IpAddr, blocked: Vec<str>) -> bloodmoon.seams.Admission needs { LocalApi } {
     if is_loopback(caller) { return .Refused(.ThisComputer) }
     let .Some(me) = ask_me() else { return .Refused(.Unknown) }
+    decide_for(caller, me, blocked)
+}
+
+/// The rest of the rule, once we know who this computer is.
+priv fn decide_for(caller: std.sys.IpAddr, me: Me, blocked: Vec<str>) -> bloodmoon.seams.Admission needs { LocalApi } {
     if me.addresses.contains(caller) { return .Refused(.ThisComputer) }
     let answer: Result<Vec<u8>, NoAnswer> = try LocalApi.get("/localapi/v0/whois?addr=${caller.text()}")
     let .Ok(reply) = answer else { return .Refused(.Unknown) }
