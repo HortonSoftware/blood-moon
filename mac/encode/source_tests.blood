@@ -1,0 +1,451 @@
+/// `MacSource` with a made-up screen, encoder, lock and clock.
+namespace bloodmoon.mac.encode
+
+/// Everything around the source.
+priv bundle Around = { bloodmoon.sim.ClockControl, Studio, Backstage, bloodmoon.seams.HostSource }
+
+/// Time goes on, the screen shows picture `n`, and the source is asked.
+priv fn show_next(n: u64) -> Vec<bloodmoon.seams.SourceEvent> needs { Around } fails { bloodmoon.seams.SourceError } {
+    bloodmoon.sim.ClockControl.advance(16_667)
+    Studio.show(n, n)
+    drain()?
+}
+priv fn rest(us: u64) -> Vec<bloodmoon.seams.SourceEvent> needs { Around } fails { bloodmoon.seams.SourceError } {
+    bloodmoon.sim.ClockControl.advance(us)
+    drain()?
+}
+
+@target(os: "macos")
+test "locked before the first picture, the viewer hears Locked and not Starting" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            assert brief(drain()?) == "screens1 HostStatus.LockedHere"
+            assert brief(rest(3_000_000)?) == "" && Studio.opened().times == 0
+            // Unlocked, the stream comes with its first picture, and never before it.
+            bloodmoon.mac.sight.SightControl.set_seen(true)
+            assert brief(rest(1000)?) == "" && Studio.opened().is_open
+            assert brief(show_next(1)?) == "stream1 1<0"
+            assert brief(show_next(2)?) == "2<1"
+
+            // It is locked while pictures are in the encoder: none of them goes out, and everything is closed and given back.
+            Backstage.set_slow(true)
+            assert brief(show_next(3)?) == ""
+            Backstage.finish(1)
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            bloodmoon.seams.HostSource.build_on(1)
+            assert brief(drain()?) == "HostStatus.LockedHere"
+            assert !Studio.opened().is_open && Studio.held().0 == 0 && Backstage.inside().0 == 0
+            Backstage.set_slow(false)
+            assert brief(show_next(4)?) == "" && brief(rest(2_000_000)?) == ""
+            bloodmoon.mac.sight.SightControl.set_seen(true)
+            assert brief(drain()?) == ""
+            assert brief(show_next(5)?) == "stream2 3<0"
+        }
+    }
+}
+
+@target(os: "macos")
+test "without the proof full colour isn't offered, also when it is wished for" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let sharp = clip("apple444")?
+        let plain = clip("apple")?
+        for (proof, want) in [(false, bloodmoon.wire.Codec.Hevc420), (true, .Hevc444)] {
+            provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(if proof { sharp } else { plain }, proof), MacSource(0) } {
+                bloodmoon.seams.HostSource.start(wish([.Hevc420, .Hevc444], .Some(.Hevc444)))?
+                let _ = drain()?
+                let got = show_next(1)?
+                assert brief(got) == "stream1 1<0" && got[0] is .Stream(c) && c.codec == want
+                // Capture has to give the pictures that this one takes.
+                assert Studio.opened().codec == want
+                // A viewer that takes nothing else gets nothing, and hears so at once.
+                let only = try bloodmoon.seams.HostSource.start(wish([.Hevc444], .Some(.Hevc444)))
+                assert only == (if proof { Result<(), bloodmoon.seams.SourceError>.Ok(()) } else { .Err(.NoCodec) })
+                assert (try bloodmoon.seams.HostSource.start(wish([.H264], .None))) == .Err(.NoCodec)
+            }
+        }
+        // Without a wish it is 4:2:0, and a wish for what the viewer can't take is none.
+        assert codecs_to_try(wish([.Hevc420, .Hevc444], .None), true) == [bloodmoon.wire.Codec.Hevc420, .Hevc444]
+        assert codecs_to_try(wish([.Hevc420], .Some(.Hevc444)), true) == [bloodmoon.wire.Codec.Hevc420]
+    }
+}
+
+@target(os: "macos")
+test "each picture is given back once, whatever became of it" (seed: u64) {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false) } {
+            let came: u64 = 0
+            provide { MacSource(0) } {
+                bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+                let random = seed * 7919 + 1
+                let shown: u64 = 0
+                let last: u32 = 0
+                let locked = false
+                for _ in 0..3000u64 {
+                    random = (random * 1_103_515_245 + 12_345) % 2_147_483_648
+                    let what = random / 65_536 % 100
+                    let more = random / 4096 % 16
+                    bloodmoon.sim.ClockControl.advance(more * 2000)
+                    if what < 55 { shown += 1; Studio.show(shown, shown) }
+                    else if what < 60 { Backstage.set_slow(more % 2 == 0) }
+                    else if what < 72 { Backstage.finish(more % 4) }
+                    else if what < 78 { bloodmoon.seams.HostSource.build_on(std.u32.saturating_sub(last, more.to_u32())) }
+                    else if what < 82 { Backstage.answer([.LeftOut(0), .LeftOut(0)]) }
+                    else if what < 84 { Backstage.answer([.LeftOut(-12903)]) }
+                    else if what < 86 { Backstage.answer([.Broken, .Broken, .Broken]) }
+                    else if what < 89 { locked = !locked; bloodmoon.mac.sight.SightControl.set_seen(!locked) }
+                    else if what < 91 { Studio.end_capture(.Failed) }
+                    else if what < 93 { bloodmoon.seams.HostSource.hold(more % 2 == 0) }
+                    else if what < 95 { Studio.set_images(more % 2 == 0) }
+                    else if what < 96 { Studio.set_screens(if more % 2 == 0 { [screen(1, SMALL), screen(2, SMALL)] } else { [bloodmoon.mac.capture.Shown { is_main: true, ..screen(2, SMALL) }] }) }
+                    else if what < 97 { bloodmoon.seams.HostSource.stop() }
+                    else { bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))? }
+                    for e in drain()? {
+                        assert !locked || !(e is .Frame(_) | .Stream(_))
+                        if e is .Frame(f) { assert f.frame == last + 1 && f.base < f.frame; last = f.frame; came += 1 }
+                    }
+                    let (held, most) = Studio.held()
+                    // One in the source, and the ones in the encoder are the encoder's own.
+                    assert held <= 1 && most <= 2 && Studio.wrong() == 0
+                    assert Backstage.inside().1 <= MOST_INSIDE.to_u64()
+                }
+                // It was really kept when the layer ends.
+                locked = false
+                bloodmoon.mac.sight.SightControl.set_seen(true)
+                bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+                Backstage.answer([])
+                let _ = drain()?
+                let _ = show_next(shown + 1)?
+                assert Studio.held().0 == 1
+            }
+            assert came > 30
+            assert Studio.held().0 == 0 && Studio.wrong() == 0 && !Studio.opened().is_open
+        }
+    }
+}
+
+@target(os: "macos")
+test "after the person's stop capture isn't opened again" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        for why in [bloodmoon.mac.capture.Why.StoppedHere, .Forbidden, .NoScreen, .Failed] {
+            let for_good = why == .StoppedHere || why == .Forbidden
+            provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+                bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+                let _ = drain()?
+                let _ = show_next(1)?
+                Studio.end_capture(why)
+                // No error, and one word about it.
+                assert brief(drain()?) == "HostStatus.Starting"
+                for _ in 0..30u64 { assert brief(rest(100_000)?) == "" }
+                assert Studio.opened().times == (if for_good { 1 } else { 2 })
+                assert brief(show_next(2)?) == (if for_good { "" } else { "stream2 2<0" })
+                // Another viewer changes nothing about it, nor a screen that is plugged in.
+                bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+                Studio.set_screens([screen(1, SMALL), screen(2, SMALL)])
+                assert brief(drain()?) == (if for_good { "screens2 HostStatus.Starting" } else { "screens2" })
+                assert Studio.opened().is_open == !for_good
+            }
+        }
+        // One that fails again and again is tried once a second.
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let said = ""
+            for _ in 0..1000u64 {
+                said.push(brief(rest(10_000)?))
+                Studio.end_capture(.Failed)
+            }
+            assert said == "screens1HostStatus.Starting" && Studio.opened().times >= 9 && Studio.opened().times <= 11
+        }
+    }
+}
+
+@target(os: "macos")
+test "a repair goes in at once, before two others are out, and with the kept picture when nothing moves" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            let _ = show_next(1)?
+            let _ = show_next(2)?
+            Backstage.set_slow(true)
+            let _ = Backstage.take_asked()
+            for n in 3..8u64 { assert brief(show_next(n)?) == "" }
+            // Two are inside, and the newer pictures wait in capture, where each takes the place of the one before.
+            assert Backstage.take_asked() == [(3u64, bloodmoon.annexb.Repair.None), (4, .None)]
+            bloodmoon.seams.HostSource.build_on(1)
+            assert Backstage.take_asked() == [(7u64, bloodmoon.annexb.Repair.Complete)]
+            // 3 and 4 went in before, so they build on what is lost and aren't sent. The repair gets their number.
+            Backstage.finish(3)
+            assert brief(drain()?) == "3<0"
+            assert Backstage.take_asked() == []
+            // The newest frame is what the next one builds on anyway.
+            bloodmoon.seams.HostSource.build_on(3)
+            assert Backstage.take_asked() == []
+            // Nothing new on the screen.
+            bloodmoon.seams.HostSource.build_on(0)
+            assert Backstage.take_asked() == [(7u64, bloodmoon.annexb.Repair.Complete)]
+            Backstage.finish(1)
+            assert brief(drain()?) == "4<0"
+        }
+    }
+}
+
+@target(os: "macos")
+test "a picture that the encoder left out is encoded again until it is out" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            let _ = show_next(1)?
+            // More often than a still picture is made sharper.
+            let out: Vec<Answer> = [.LeftOut(0) for _ in 0..20]
+            Backstage.answer(out)
+            assert brief(show_next(2)?) == ""
+            let _ = Backstage.take_asked()
+            for _ in 0..19u64 { assert brief(rest(50_000)?) == "" }
+            assert Backstage.take_asked().len() == 19
+            let last = rest(50_000)?
+            // It says when the screen showed it, and not when it was encoded.
+            assert brief(last) == "2<1" && last[0] is .Frame(f) && f.shown_us == 2 && f.encoded_us > 900_000
+
+            // Then it is made sharper, and then it rests. A repair that is left out is asked for again all the same.
+            for _ in 0..30u64 { let _ = rest(50_000)? }
+            assert Backstage.take_asked().len() == 13
+            Backstage.answer([.LeftOut(0), .LeftOut(0)])
+            bloodmoon.seams.HostSource.build_on(0)
+            assert brief(drain()?) == ""
+            // Not at once: the encoder has no room for it now.
+            assert Backstage.take_asked().len() == 1
+            assert brief(rest(17_000)?) == "" && brief(rest(17_000)?) == "15<0"
+            assert Backstage.take_asked() == [(2u64, bloodmoon.annexb.Repair.Complete), (2, .Complete)]
+        }
+    }
+}
+
+@target(os: "macos")
+test "an encoder that fails is opened again, and one that doesn't keep its word gives way to the next" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, true), MacSource(0) } {
+            // It says that it makes 4:4:4, and makes 4:2:0. None of that is sent.
+            bloodmoon.seams.HostSource.start(wish([.Hevc420, .Hevc444], .Some(.Hevc444)))?
+            let _ = drain()?
+            let first = show_next(1)?
+            assert !first.any({ e => e is .Frame(_) })
+            let second = show_next(2)?
+            assert brief(second) == "stream2 1<0" && second[0] is .Stream(c) && c.codec == .Hevc420
+            // Also for the next viewer, until the program ends.
+            bloodmoon.seams.HostSource.start(wish([.Hevc420, .Hevc444], .Some(.Hevc444)))?
+            let _ = drain()?
+            assert brief(show_next(3)?) == "stream3 2<0"
+
+            // The session is gone, as after sleep.
+            bloodmoon.sim.ClockControl.advance(5_000_000)
+            Backstage.answer([.LeftOut(-12903)])
+            assert brief(show_next(4)?) == "HostStatus.Starting"
+            assert brief(show_next(5)?) == "stream4 3<0"
+            // And again right after that: once a second is enough.
+            Backstage.answer([.LeftOut(-12903)])
+            assert brief(show_next(6)?) == "HostStatus.Starting"
+            let times = Studio.opened().times
+            assert brief(rest(500_000)?) == "" && Studio.opened().times == times
+            assert brief(rest(500_000)?) == "" && Studio.opened().times == times + 1
+
+            // No encoder is left.
+            Backstage.set_missing([.Hevc420])
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            assert (try bloodmoon.seams.HostSource.next(0)) == .Err(.NoCodec)
+            assert bloodmoon.seams.HostSource.next(0)? is .None && Studio.held().0 == 0
+        }
+    }
+}
+
+@target(os: "macos")
+test "while it is held nothing goes in, and then the newest picture does, and the bitrate stays wished for" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            let _ = show_next(1)?
+            bloodmoon.seams.HostSource.hold(true)
+            bloodmoon.seams.HostSource.build_on(0)
+            for n in 2..9u64 { assert brief(show_next(n)?) == "" }
+            let _ = Backstage.take_asked()
+            bloodmoon.seams.HostSource.hold(false)
+            assert Backstage.take_asked() == [(8u64, bloodmoon.annexb.Repair.Complete)]
+            assert brief(drain()?) == "2<0"
+            bloodmoon.seams.HostSource.set_bitrate(4_000_000)
+            assert Backstage.bitrate() == 4_000_000
+            // A new encoder begins with it too.
+            Studio.end_capture(.Failed)
+            let _ = drain()?
+            let _ = rest(1_100_000)?
+            assert Studio.opened().times == 2 && Backstage.bitrate() == 4_000_000
+        }
+    }
+}
+
+@target(os: "macos")
+test "another screen begins a new stream, and a wish for one that is gone is forgotten" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            Studio.set_screens([screen(1, SMALL), screen(2, SMALL)])
+            let w = wish([.Hevc420], .None)
+            w.screen = 2
+            bloodmoon.seams.HostSource.start(w)?
+            assert brief(drain()?) == "screens2"
+            let got = show_next(1)?
+            assert brief(got) == "stream1 1<0" && got[0] is .Stream(c) && c.on == 2 && Studio.opened().display == 102
+            // Only its place changed: the viewer hears of that, and the picture goes on.
+            let moved = screen(2, SMALL)
+            moved.left = -500.0
+            Studio.set_screens([screen(1, SMALL), moved])
+            assert brief(show_next(2)?) == "screens2 2<1"
+            // For a moment there is none at all, which is no news.
+            Studio.set_screens([])
+            assert brief(show_next(3)?) == "3<2"
+            Studio.set_screens([screen(1, SMALL)])
+            assert brief(drain()?) == "screens1" && Studio.opened().display == 101
+            assert brief(show_next(4)?) == "stream2 4<0"
+            Studio.set_screens([screen(1, SMALL), screen(2, SMALL)])
+            assert brief(show_next(5)?) == "screens2 5<4" && Studio.opened().display == 101
+        }
+    }
+}
+
+@target(os: "macos")
+test "a pointer image comes before its place, and without images the pointer is in the picture" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            Studio.move_pointer(7)
+            // Nothing about it before there is a picture, and nothing while it is locked.
+            assert brief(drain()?) == "screens1" && !Studio.opened().pointer
+            assert brief(show_next(1)?) == "stream1 1<0 shape1 pointer1"
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            Studio.move_pointer(8)
+            assert brief(drain()?) == "HostStatus.LockedHere"
+            bloodmoon.mac.sight.SightControl.set_seen(true)
+            let _ = drain()?
+            assert brief(show_next(2)?) == "stream2 2<0 pointer1"
+            // The system gives no images any more. The stream goes on, and the viewer draws none.
+            Studio.set_images(false)
+            assert brief(drain()?) == "pointer0" && Studio.opened().pointer
+            assert brief(show_next(3)?) == "3<2"
+            Studio.set_images(true)
+            Studio.move_pointer(9)
+            assert brief(show_next(4)?) == "pointer1" && !Studio.opened().pointer
+            assert brief(show_next(5)?) == "4<3"
+            // A display that sleeps, and wakes up.
+            Studio.set_blank(true)
+            assert brief(drain()?) == "HostStatus.Starting"
+            Studio.set_blank(false)
+            assert brief(drain()?) == "HostStatus.Showing"
+        }
+    }
+}
+
+priv fn at(w: u32, h: u32, lines: u16, rate: u16) -> (u32, u32) {
+    let s = capture_size(bloodmoon.picture.Size { width: w, height: h }, lines, bloodmoon.picture.Size { width: 8192, height: 8192 }, rate)
+    (s.width, s.height)
+}
+test "a screen above 4K is captured as large as the encoder manages at the wished rate" {
+    assert at(3840, 2160, 0, 60) == (3840, 2160)
+    assert at(5120, 2880, 0, 60) == (3840, 2160)
+    assert at(6016, 3384, 0, 60) == (3840, 2160)
+    // 5K takes 26 ms and 6K 38, so the first one fits in at 30 a second.
+    assert at(5120, 2880, 0, 30) == (5120, 2880)
+    assert at(6016, 3384, 0, 30) == (5430, 3054)
+    // The viewer's own limits come first, and the shape stays.
+    assert at(5120, 2880, 1440, 60) == (2560, 1440)
+    assert at(2880, 5120, 0, 60) == (2160, 3840)
+    // A Mac's own screen, and a size with an odd side.
+    assert at(3456, 2234, 0, 60) == (3456, 2234)
+    assert at(1513, 981, 0, 60) == (1512, 980)
+}
+
+@target(os: "macos")
+test "a repair that comes out broken is asked for again at once, and after three the encoder is opened again" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            let _ = show_next(1)?
+            bloodmoon.sim.ClockControl.advance(2_000_000)
+            Backstage.answer([.Broken, .Broken])
+            let _ = Backstage.take_asked()
+            bloodmoon.seams.HostSource.build_on(0)
+            // The time stands still meanwhile.
+            assert "${brief(drain()?)}${brief(drain()?)}" == "2<0"
+            assert Backstage.take_asked() == [(1u64, bloodmoon.annexb.Repair.Complete), (1, .Complete), (1, .Complete)]
+            Backstage.answer([.Broken, .Broken, .Broken])
+            bloodmoon.seams.HostSource.build_on(0)
+            assert "${brief(drain()?)}${brief(drain()?)}" == "HostStatus.Starting" && Studio.held().0 == 0
+            assert brief(show_next(2)?) == "stream2 3<0"
+        }
+    }
+}
+
+@target(os: "macos")
+test "the next viewer hears the pointer's image and place again" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(0) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            Studio.move_pointer(7)
+            let _ = drain()?
+            assert brief(show_next(1)?) == "stream1 1<0 shape1 pointer1"
+            assert brief(show_next(2)?) == "2<1"
+            // It hasn't moved since, and this viewer has nothing yet.
+            bloodmoon.seams.HostSource.stop()
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            assert brief(show_next(3)?) == "stream2 3<0 shape1 pointer1"
+        }
+    }
+}
+
+/// How long `next` waits when it may wait for 40 ms.
+priv fn waited() -> u64 needs { bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource } {
+    let begun = bloodmoon.seams.PacketClock.now_us()
+    assert (try bloodmoon.seams.HostSource.next(40_000)) == .Ok(.None)
+    bloodmoon.seams.PacketClock.now_us() - begun
+}
+
+@target(os: "macos")
+test "a wait lasts while nothing can be done: before the first picture, while it is held, and after the person's stop" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads } {
+        let frames = clip("apple")?
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        provide { bloodmoon.mac.decode.MacClock, bloodmoon.mac.sight.MadeUpSight, MadeUpScreen, MadeUpEncoder(frames, false), MacSource(bell) } {
+            bloodmoon.seams.HostSource.start(wish([.Hevc420], .None))?
+            let _ = drain()?
+            // A repair is due, and there is no picture for it.
+            bloodmoon.seams.HostSource.build_on(5)
+            assert waited() > 30_000
+            Studio.show(1, 1)
+            let _ = drain()?
+            bloodmoon.seams.HostSource.hold(true)
+            bloodmoon.seams.HostSource.build_on(0)
+            assert waited() > 30_000
+            bloodmoon.seams.HostSource.hold(false)
+            let _ = drain()?
+            Studio.end_capture(.StoppedHere)
+            let _ = drain()?
+            // Past the time for a new try, which never comes.
+            bloodmoon.mac.threads.wait_for(bell, 1_100_000)
+            assert waited() > 30_000
+        }
+        bloodmoon.mac.threads.Threads.drop_bell(bell)
+    }
+}

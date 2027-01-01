@@ -1,9 +1,19 @@
-/// Mac: pictures into HEVC with VideoToolbox, and the whole `HostSource`. So far only what the parts agree on: the layers come with piece K of `docs/MACHOST.md`.
+/// Mac: pictures into HEVC with VideoToolbox, and the whole `HostSource`.
 Package {
     name: "bloodmoon.mac.encode"
     caps: []
+    test_caps: [.Fs]
     deps: [
-        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.annexb" },
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.source" }, Dep { name: "bloodmoon.stream" },
+        Dep { name: "bloodmoon.annexb" }, Dep { name: "bloodmoon.mac.sight" }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true },
         Dep { name: "bloodmoon.mac.capture", allow_ffi: true },
     ]
+    test_deps: [Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.sim" }]
+    ffi: Ffi {
+        symbols: [
+            "bloodmoon_mac_encoded", "memcpy", "free", "calloc", "os_unfair_lock_lock", "os_unfair_lock_unlock", "dispatch_semaphore_signal", "clock_gettime_nsec_np",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "task_info", "mach_task_self_", "CF*", "kCF*", "CM*", "kCM*", "VT*", "kVT*", "CV*", "kCV*",
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"] }
+    }
 }

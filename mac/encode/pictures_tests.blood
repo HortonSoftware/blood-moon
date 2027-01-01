@@ -1,0 +1,115 @@
+/// Made-up pictures for the tests, in the system's own buffers, and how like the source a decoded one is. Nothing looks at a screen.
+namespace bloodmoon.mac.encode
+
+priv extern service Brush {
+    fn lock(buffer: u64, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    fn unlock(buffer: u64, flags: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    fn plane(buffer: u64, i: u64) -> u64 = "CVPixelBufferGetBaseAddressOfPlane"
+    fn stride(buffer: u64, i: u64) -> u64 = "CVPixelBufferGetBytesPerRowOfPlane"
+    fn whole(buffer: u64) -> u64 = "CVPixelBufferGetBaseAddress"
+    fn whole_stride(buffer: u64) -> u64 = "CVPixelBufferGetBytesPerRow"
+    fn copy_in(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn references(buffer: u64) -> i64 = "CFGetRetainCount"
+}
+
+/// What the real encoder's tests need of the system.
+priv bundle Real = { std.Unsafe, Apple, Brush }
+
+priv fn new_buffer(size: bloodmoon.picture.Size, format: u32) -> u64 needs { std.Unsafe, Apple } {
+    let kind = picture_kind(format)
+    let out: u64 = 0
+    assert Apple.buffer(0, size.width.to_u64(), size.height.to_u64(), format, kind, mut out) == 0
+    Apple.release(kind)
+    out
+}
+
+/// A soft ground with fine lines, and a box that moves 6 pixels a picture. In `420v`, where 16 to 235 are black to white.
+priv fn paint(buffer: u64, size: bloodmoon.picture.Size, t: u64) needs { Brush } {
+    assert Brush.lock(buffer, 0) == 0
+    let w = size.width.to_u64()
+    let h = size.height.to_u64()
+    let box = t * 6 % (w - w / 4)
+    let row: Vec<u8> = Vec.filled(w, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            let lines = y > h / 2 && (x + y / 4 + t) % 7 < 2
+            row[x] = if y > h / 4 && y < h / 2 && x >= box && x < box + w / 4 { 210u8 } else if lines { 30u8 } else { (40 + 150 * x / w).to_u8() }
+        }
+        let _ = Brush.copy_in(Brush.plane(buffer, 0) + y * Brush.stride(buffer, 0), row, w)
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            row[x * 2] = (90 + 60 * y / h).to_u8()
+            row[x * 2 + 1] = (160 - 50 * x / w).to_u8()
+        }
+        let _ = Brush.copy_in(Brush.plane(buffer, 1) + y * Brush.stride(buffer, 1), row, w)
+    }
+    let _ = Brush.unlock(buffer, 0)
+}
+
+/// Columns of pure red and blue, two pixels wide and one wide in turn, which 4:2:0 can't keep apart. In `BGRA`.
+priv fn paint_stripes(buffer: u64, size: bloodmoon.picture.Size) needs { Brush } {
+    assert Brush.lock(buffer, 0) == 0
+    let row: Vec<u8> = []
+    for x in 0..size.width.to_u64() { row.push_bytes(if x % 2 == 0 { b"\x00\x00\xff\xff" } else { b"\xff\x00\x00\xff" }) }
+    for y in 0..size.height.to_u64() { let _ = Brush.copy_in(Brush.whole(buffer) + y * Brush.whole_stride(buffer), row, row.len()) }
+    let _ = Brush.unlock(buffer, 0)
+}
+
+priv fn plane_row(buffer: u64, plane: u64, y: u64, n: u64) -> Vec<u8> needs { Apple, Brush } {
+    let row: Vec<u8> = Vec.filled(n, 0u8)
+    let _ = Apple.copy_out(mut row, Brush.plane(buffer, plane) + y * Brush.stride(buffer, plane), n)
+    row
+}
+
+/// The mean square of the difference in brightness, times 100, over each fourth row.
+priv fn unlike(a: u64, b: u64, size: bloodmoon.picture.Size) -> u64 needs { Apple, Brush } {
+    let _ = Brush.lock(a, 1)
+    let _ = Brush.lock(b, 1)
+    let sum: u64 = 0
+    let count: u64 = 0
+    let w = size.width.to_u64()
+    for i in 0..size.height.to_u64() / 4 {
+        let left = plane_row(a, 0, i * 4, w)
+        let right = plane_row(b, 0, i * 4, w)
+        for x in 0..w {
+            let d = left[x].to_i64() - right[x].to_i64()
+            sum += (d * d).to_u64()
+        }
+        count += w
+    }
+    let _ = Brush.unlock(a, 1)
+    let _ = Brush.unlock(b, 1)
+    sum * 100 / count
+}
+
+priv fn stream_of(codec: bloodmoon.wire.Codec, size: bloodmoon.picture.Size) -> bloodmoon.wire.StreamConfig {
+    bloodmoon.wire.StreamConfig { config: 1, codec, size, screen: size, rate: 60, color: STREAM_COLOR }
+}
+
+/// Decodes a frame as a viewer on a Mac does, and says how unlike `source` it is. `.None` when the decoder refuses it.
+priv fn seen(mut d: bloodmoon.mac.decode.Decoder, frame: bloodmoon.wire.Frame, source: u64, size: bloodmoon.picture.Size) -> Option<u64>
+    needs { Real, bloodmoon.mac.decode.Media } {
+    let .Ok(p) = move (try d.decode(frame)) else { return .None }
+    let about = p.about()
+    let .CoreVideo { buffer } = p.handle() else { bloodmoon.mac.decode.release(move p); return .None }
+    let out = unlike(buffer, source, size)
+    bloodmoon.mac.decode.release(move p)
+    if about.size == size { .Some(out) } else { .None }
+}
+
+/// Waits for `bell`, or only so long when there is none.
+priv fn nap(bell: u64, us: u64) needs { bloodmoon.mac.threads.Threads } {
+    let own = if bell == 0 { bloodmoon.mac.threads.Threads.new_bell(0) } else { bell }
+    bloodmoon.mac.threads.wait_for(own, us)
+    if bell == 0 { bloodmoon.mac.threads.Threads.drop_bell(own) }
+}
+
+/// Waits for the encoder's next answer, at most 5 seconds.
+priv fn wait_taken(bell: u64) -> Option<Coded> needs { Encoder, bloodmoon.mac.threads.Threads } {
+    for _ in 0..(if bell == 0 { 16_000u64 } else { 500 }) {
+        if Encoder.take() is .Some(c) { return .Some(move c) }
+        nap(bell, if bell == 0 { 300 } else { 10_000 })
+    }
+    .None
+}

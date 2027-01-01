@@ -148,9 +148,6 @@ priv fn door_thread(q: u64) needs { bloodmoon.mac.threads.Threads, Entry, bloodm
     }
 }
 
-/// **Nobody is asked yet, and so nobody comes in.** When `bloodmoon.who` has `SystemFiles`, `SystemEnds` and `SystemSigned`, they and `MacApi` take its place in
-/// `door_entry`, and nothing else changes here.
-priv layer NobodyAsked: bloodmoon.who.LocalApi { fn get(_path: str) -> Vec<u8> fails { bloodmoon.who.NoAnswer } { fail .Missing } }
 
 @target(os: "macos")
 @c_fn("bloodmoon_mac_door_thread")
@@ -158,7 +155,9 @@ priv fn door_entry(q: u64) -> u64 {
     provide { bloodmoon.mac.threads.Threads, Entry } {
         let (owner, path) = with_desk<(bloodmoon.who.Owner, str)>(q) { mut d => (d.owner.clone(), d.blocks.clone()) }
         provide {
-            NobodyAsked, std.sys.SystemFs, bloodmoon.who.BlockFile(path), bloodmoon.who.OwnedDoor(owner), bloodmoon.who.TailscaleHome
+            std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, bloodmoon.who.MacSys, bloodmoon.who.MacSec, bloodmoon.who.SystemFiles,
+            bloodmoon.who.SystemEnds, bloodmoon.who.SystemSignature, bloodmoon.who.SystemSigned, bloodmoon.who.MacApi,
+            bloodmoon.who.BlockFile(path), bloodmoon.who.OwnedDoor(owner), bloodmoon.who.TailscaleHome
         } { door_thread(q) }
     }
     0
