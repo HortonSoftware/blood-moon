@@ -1,0 +1,5 @@
+/// Mac: the host of a shared Mac, and the same as a program for the terminal. See `docs/MACHOST.md`.
+Package {
+    name: "bloodmoon.mac.share"
+    deps: [Dep { name: "bloodmoon.mac.host" }]
+}

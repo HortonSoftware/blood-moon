@@ -1,0 +1,13 @@
+/// The two roles of the app's program that open no window. `mac/app` calls one of them, before anything of `ui` is touched, and returns what it gives:
+///
+///     if args[0] == bloodmoon.mac.host.WORD { return bloodmoon.mac.share.be_host() }
+///     if args[0] == bloodmoon.mac.inject.HELPER_WORD { return bloodmoon.mac.share.be_helper() }
+///
+/// Both need nothing provided and read the program's own words themselves.
+namespace bloodmoon.mac.share
+
+/// The host, as launchd starts it. The code tells launchd whether to start it again: see `bloodmoon.mac.host.End`.
+pub fn be_host() -> u8 { 0 }
+
+/// The helper, as the host starts it.
+pub fn be_helper() -> u8 { 2 }

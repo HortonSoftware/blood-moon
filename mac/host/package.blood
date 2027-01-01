@@ -3,5 +3,5 @@ Package {
     name: "bloodmoon.mac.host"
     caps: []
     test_caps: [.Fs, .Env]
-    deps: [Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }]
+    deps: [Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.who", allow_ffi: true }]
 }
