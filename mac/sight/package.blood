@@ -1,6 +1,14 @@
 /// Mac: whether the screen may be seen and keys pressed now.
 Package {
     name: "bloodmoon.mac.sight"
-    caps: []
-    deps: []
+    deps: [Dep { name: "bloodmoon.seams" }]
+    test_deps: [Dep { name: "bloodmoon.sim" }]
+    ffi: Ffi {
+        symbols: [
+            "bloodmoon_mac_locked", "bloodmoon_mac_unlocked", "calloc", "getuid", "CGSessionCopyCurrentDictionary", "CFRelease", "CFGetTypeID",
+            "CFDictionaryGetValue", "CFDictionaryContainsKey", "CFBooleanGetTypeID", "CFBooleanGetValue", "CFNumberGetTypeID", "CFNumberGetValue",
+            "CFStringCreateWithCString", "CFNotificationCenterGetDistributedCenter", "CFNotificationCenterAddObserver",
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "CoreGraphics"] }
+    }
 }

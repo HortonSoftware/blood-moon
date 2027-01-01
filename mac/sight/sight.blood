@@ -1,5 +1,5 @@
 /// Mac: whether the screen may be seen and keys pressed now. Apple has no documented way to ask for a lock, so several signs have to agree: see section 9
-/// of `docs/MACHOST.md`. Here they are only read; asking the system for them comes with the program.
+/// of `docs/MACHOST.md`. Here they are only read, and `system.blood` asks the system for them.
 namespace bloodmoon.mac.sight
 
 /// What the system says about the session. `.None` for what it doesn't say.

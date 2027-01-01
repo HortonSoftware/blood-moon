@@ -1,0 +1,123 @@
+/// Asks the system for the signs. Two threads take part: the program's first one hears the lock's notifications, which only reach a main run loop, and
+/// the one that serves the viewer asks `SystemSight`. Between them lies a small piece of memory, the news.
+///
+///     let news = bloodmoon.mac.sight.new_news()       // before either of them begins
+///     bloodmoon.mac.sight.watch(news)                 // on the first thread, before its main run loop
+///     provide { SystemSession, SystemSight(me, news) }  // on the other one
+namespace bloodmoon.mac.sight
+
+/// Any CoreFoundation object.
+@derive(Copy) @repr(transparent)
+pub struct Thing { priv raw: u64 }
+
+/// None of these asks the person for anything, and none needs a permission.
+pub shareable extern service System {
+    fn new_memory(count: u64, size: u64) -> u64 = "calloc"
+    /// The person that this program runs as.
+    fn me() -> u32 = "getuid"
+    fn session() -> Option<Thing> = "CGSessionCopyCurrentDictionary"
+    fn release(o: Thing) = "CFRelease"
+    fn kind(o: Thing) -> u64 = "CFGetTypeID"
+    fn find(d: Thing, key: Thing) -> Option<Thing> = "CFDictionaryGetValue"
+    fn has(d: Thing, key: Thing) -> u8 = "CFDictionaryContainsKey"
+    fn boolean_kind() -> u64 = "CFBooleanGetTypeID"
+    fn truth(b: Thing) -> u8 = "CFBooleanGetValue"
+    fn number_kind() -> u64 = "CFNumberGetTypeID"
+    fn number(n: Thing, kind: i64, mut out: i64) -> u8 = "CFNumberGetValue"
+    fn string(allocator: Option<Thing>, text: std.ffi.CStr, encoding: u32) -> Thing = "CFStringCreateWithCString"
+    fn center() -> Thing = "CFNotificationCenterGetDistributedCenter"
+    fn observe(center: Thing, news: u64, call: std.ffi.CFn<fn(Option<Thing>, u64, Option<Thing>, Option<Thing>, Option<Thing>) -> ()>, name: Thing, object: Option<Thing>, when: i64) = "CFNotificationCenterAddObserver"
+    @c_symbol("bloodmoon_mac_locked") fn on_locked() -> std.ffi.CFn<fn(Option<Thing>, u64, Option<Thing>, Option<Thing>, Option<Thing>) -> ()>
+    @c_symbol("bloodmoon_mac_unlocked") fn on_unlocked() -> std.ffi.CFn<fn(Option<Thing>, u64, Option<Thing>, Option<Thing>, Option<Thing>) -> ()>
+}
+
+priv const UTF8: u32 = 0x0800_0100
+/// `kCFNumberSInt64Type`
+priv const INT64: i64 = 4
+/// `CFNotificationSuspensionBehaviorDeliverImmediately`
+priv const AT_ONCE: i64 = 4
+
+priv fn text(t: std.ffi.CStr) -> Thing needs { System } { System.string(.None, t, UTF8) }
+
+/// The news: two words, each written by the first thread alone. All zero at first.
+priv const WATCHED_AT: u64 = 0
+priv const LOCKED_AT: u64 = 4
+
+/// Good for as long as the program runs, because a notification may come at any time. It is never given back.
+pub fn new_news() -> u64 needs { System } { System.new_memory(1, 8) }
+priv fn put(at: u64, value: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).write(value) }
+priv fn get(at: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).read() }
+
+/// From now on `news` hears of the lock. Call it once, on the first thread, before the main run loop begins.
+pub fn watch(news: u64) needs { std.Unsafe, System } { watch_for(news, c"com.apple.screenIsLocked", c"com.apple.screenIsUnlocked") }
+
+/// The same for two other names, so that a check needs no lock and tells no other program of one.
+pub fn watch_for(news: u64, locked: std.ffi.CStr, unlocked: std.ffi.CStr) needs { std.Unsafe, System } {
+    let center = System.center()
+    // The names stay, as the observers do.
+    System.observe(center, news, System.on_locked(), text(locked), .None, AT_ONCE)
+    System.observe(center, news, System.on_unlocked(), text(unlocked), .None, AT_ONCE)
+    put(news + WATCHED_AT, 1)
+}
+
+@c_fn("bloodmoon_mac_locked")
+pub fn on_locked(_center: Option<Thing>, news: u64, _name: Option<Thing>, _object: Option<Thing>, _about: Option<Thing>) { provide { std.Unsafe } { put(news + LOCKED_AT, 1) } }
+@c_fn("bloodmoon_mac_unlocked")
+pub fn on_unlocked(_center: Option<Thing>, news: u64, _name: Option<Thing>, _object: Option<Thing>, _about: Option<Thing>) { provide { std.Unsafe } { put(news + LOCKED_AT, 0) } }
+
+/// What the system's dictionary says of this session. `told_locked` isn't in it.
+pub service Session { fn look() -> Signs; }
+
+priv fn let_go(o: Thing) needs { System } { System.release(o) }
+
+/// Measured at 0.1 ms on a busy Mac.
+pub layer SystemSession: Session needs { System } {
+    let on_console: Thing = text(c"kCGSSessionOnConsoleKey")
+    defer let_go(on_console)
+    let login_done: Thing = text(c"kCGSessionLoginDoneKey")
+    defer let_go(login_done)
+    let user: Thing = text(c"kCGSSessionUserIDKey")
+    defer let_go(user)
+    let locked: Thing = text(c"CGSSessionScreenIsLocked")
+    defer let_go(locked)
+    fn look() -> Signs {
+        let .Some(d) = System.session() else { return Signs { there: false, on_console: .None, login_done: .None, user: .None, lock_key: false, told_locked: false } }
+        defer System.release(d)
+        Signs {
+            there: true, on_console: truth(System.find(d, on_console)), login_done: truth(System.find(d, login_done)),
+            user: number(System.find(d, user)), lock_key: System.has(d, locked) != 0, told_locked: false,
+        }
+    }
+}
+
+/// `.None` for anything but a yes or a no.
+priv fn truth(o: Option<Thing>) -> Option<bool> needs { System } {
+    let .Some(b) = o else { return .None }
+    if System.kind(b) == System.boolean_kind() { .Some(System.truth(b) != 0) } else { .None }
+}
+priv fn number(o: Option<Thing>) -> Option<u32> needs { System } {
+    let .Some(n) = o else { return .None }
+    let out: i64 = -1
+    if System.kind(n) != System.number_kind() || System.number(n, INT64, mut out) == 0 || out < 0 || out > 0xFFFF_FFFF { return .None }
+    .Some(out.to_u32())
+}
+
+/// How long a yes of the dictionary counts: for the events of one packet, so that a fast mouse doesn't ask for each of its moves. A no is never kept, and
+/// the notifications are looked at each time.
+priv const ONE_BATCH_US: u64 = 4000
+
+/// The real one. `me` is `System.me()`, and `news` is what `watch` was given on the first thread. Before that it says no.
+pub layer SystemSight(me: u32, news: u64): Sight needs { Session, std.Unsafe, bloodmoon.seams.PacketClock } {
+    let yes_us: std.sync.Shared<std.sync.Mutex<Option<u64>>> = std.sync.Shared.new_mutex<Option<u64>>(.None)
+    fn may_be_seen() -> bool {
+        if get(news + WATCHED_AT) == 0 || get(news + LOCKED_AT) != 0 { return false }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let last = std.sync.Shared.with_mutex<Option<u64>, Option<u64>>(yes_us, { mut y => y })
+        if last is .Some(at) { if now >= at && now - at < ONE_BATCH_US { return true } }
+        let seen = may_be_seen(Session.look(), me)
+        // Looked at again: the notification may have come meanwhile.
+        let out = seen && get(news + LOCKED_AT) == 0
+        std.sync.Shared.with_mutex<Option<u64>, ()>(yes_us, { mut y => y = if out { .Some(now) } else { .None } })
+        out
+    }
+}
