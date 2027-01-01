@@ -1,0 +1,6 @@
+/// Mac: whether the screen may be seen and keys pressed now.
+Package {
+    name: "bloodmoon.mac.sight"
+    caps: []
+    deps: []
+}

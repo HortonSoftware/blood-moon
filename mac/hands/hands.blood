@@ -1,0 +1,381 @@
+/// Mac: what keys, buttons and pointer of the viewer are on this Mac, as `HostInput`.
+///
+/// `MacHands` decides what the Mac is told, and `MacInjector` tells it. The only injector here is `NotedMacInjector`, which presses nothing. The real one is
+/// in `mac/inject`, alone.
+///
+/// Two rules stand above the rest. Nothing is pressed, moved or typed unless the screen may be seen and keys may be pressed. And what went down is owed
+/// its end until the Mac itself says that it is up: Apple's call gives no answer, so a release may have been lost without a word.
+namespace bloodmoon.mac.hands
+
+/// One thing to tell the Mac. All flags have left and right, and Caps Lock.
+@derive(Eq, Show)
+pub enum Act {
+    Key(bloodmoon.keys.MacKey),
+    /// One visible character. It is typed without any flags, so that it is never a shortcut.
+    Text(str),
+    /// Points of the whole desktop. `held` makes it a drag.
+    Move { x: f64, y: f64, held: Option<bloodmoon.wire.Button>, flags: u64 },
+    Button { button: bloodmoon.wire.Button, down: bool, x: f64, y: f64, clicks: u8, flags: u64 },
+    /// In points, with the signs of Apple's `CGEventCreateScrollWheelEvent`: `down`, its first wheel, is positive when the viewer scrolls up, and `across`, its
+    /// second one, when the viewer scrolls to the left.
+    Scroll { across: i32, down: i32, flags: u64 },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Hold { Key(u16), Button(bloodmoon.wire.Button) }
+
+/// Where a screen lies. `left` and `top` are points of the whole desktop, the size is in pixels, and a point has `scale` of them on each side.
+@derive(Copy, Eq, Show)
+pub struct Ground { pub left: f64, pub top: f64, pub width: u32, pub height: u32, pub scale: f64 }
+
+/// The middle of the pixel at `at`, in points.
+pub fn Ground.point(g: Ground, at: bloodmoon.wire.Spot) -> (f64, f64) { (g.left + along(at.x, g.width, g.scale), g.top + along(at.y, g.height, g.scale)) }
+priv fn along(spot: u16, pixels: u32, scale: f64) -> f64 { ((spot.to_u64() * pixels.to_u64() / 65_536).to_f64() + 0.5) / scale }
+
+/// The one way into the Mac, and the few things that must be known there. Key codes are those of an American Mac keyboard: the real one puts them
+/// through `bloodmoon.keys.plain_code`, in `send` and in both questions.
+pub service MacInjector {
+    /// Apple's call gives no answer, so this has none either.
+    fn send(act: Act);
+    /// Whether the session still has it down. `.None` when nobody can say.
+    fn is_down(what: Hold) -> Option<bool>;
+    /// Whether a finger at the Mac itself holds it down.
+    fn is_held_here(what: Hold) -> bool;
+    /// Where the screen `on` lies, or the main one for 0. `.None` when there is none.
+    fn screen(on: u16) -> Option<Ground>;
+    fn double_click_us() -> u64;
+    fn terminal_in_front() -> bool;
+    fn may_type() -> bool;
+}
+
+/// For the program around it.
+pub service HandsCare {
+    /// Lets go of everything as soon as nothing may be pressed any more, and of what the Mac still has down. Call it in every round.
+    fn settle();
+    fn counts() -> HandsCounts;
+}
+
+/// Numbers only. What was typed is nobody's business.
+@derive(Copy, Eq, Show)
+pub struct HandsCounts {
+    pub events: u64 = 0,
+    /// Keys that a Mac doesn't have.
+    pub unknown: u64 = 0,
+    pub moves: u64 = 0,
+    /// Presses, text, moves and scrolling that came while nothing may be pressed.
+    pub dropped: u64 = 0,
+    pub releases: u64 = 0,
+    /// Keys and buttons that were still down at those releases.
+    pub left_down: u64 = 0,
+    /// Releases that had to be sent once more.
+    pub again: u64 = 0,
+    /// Keys and buttons that may still be down on the Mac now, although nobody holds them.
+    pub owed: u64 = 0,
+}
+
+/// A notch of a wheel is 120, and 40 points.
+priv const A_POINT: i64 = 3
+/// More than this in one step is thrown away: a hundred notches of a wheel.
+priv const MOST_SCROLL: i64 = 12_000
+/// Two clicks further apart than this, in points, are two single ones.
+priv const CLOSE: f64 = 4.0
+/// How long a release waits before it is sent once more.
+priv const AGAIN_US: u64 = 250_000
+
+@derive(Copy)
+priv struct Pressed { button: bloodmoon.wire.Button, clicks: u8 }
+@derive(Copy)
+priv struct Click { button: bloodmoon.wire.Button, x: f64, y: f64, at_us: u64, clicks: u8 }
+/// A release that was sent and that nobody has seen to work yet.
+@derive(Copy)
+priv struct Owed {
+    what: Hold,
+    /// For a button.
+    clicks: u8,
+    sent_us: u64,
+    /// It was sent while keys may be pressed, and nothing has changed since.
+    while_open: bool,
+}
+/// What the Mac says about something owed.
+@derive(Copy)
+priv struct Answer { what: Hold, is_down: Option<bool>, is_held_here: bool }
+
+priv struct Hands {
+    typing: bloodmoon.keys.MacTyping,
+    /// The first one decides which drag it is.
+    buttons: Vec<Pressed>,
+    caps: bool,
+    /// The pointer's last place, in points.
+    at: (f64, f64),
+    last: Option<Click>,
+    /// The totals of the last motion, and what was less than a point.
+    scrolled: (i64, i64),
+    rest: (i64, i64),
+    owed: Vec<Owed>,
+    /// Whether keys could be pressed when that was last looked at.
+    open: bool,
+    counts: HandsCounts,
+}
+
+priv fn new_hands() -> Hands {
+    Hands { typing: bloodmoon.keys.MacTyping.new(), buttons: [], caps: false, at: (0.0, 0.0), last: .None, scrolled: (0, 0), rest: (0, 0), owed: [], open: false, counts: HandsCounts {} }
+}
+
+priv fn Hands.caps_flag(h: Hands) -> u64 { if h.caps { bloodmoon.keys.MAC_CAPS_LOCK } else { 0 } }
+priv fn Hands.flags(h: Hands) -> u64 { h.typing.flags() | h.caps_flag() }
+
+/// Everything that goes down or up passes here or in `push_button`, so that what is owed is always right. What goes down again isn't owed any more: its end
+/// would take it away from the finger that is on it now.
+priv fn Hands.push_keys(mut h: Hands, keys: Vec<bloodmoon.keys.MacKey>, now_us: u64, mut out: Vec<Act>) {
+    for k in keys {
+        h.note(.Key(k.code), k.down, 0, now_us)
+        out.push(.Key(bloodmoon.keys.MacKey { flags: k.flags | h.caps_flag(), ..k }))
+    }
+}
+priv fn Hands.push_button(mut h: Hands, button: bloodmoon.wire.Button, down: bool, clicks: u8, now_us: u64, mut out: Vec<Act>) {
+    h.note(.Button(button), down, clicks, now_us)
+    out.push(.Button { button, down, x: h.at.0, y: h.at.1, clicks, flags: h.flags() })
+}
+priv fn Hands.note(mut h: Hands, what: Hold, down: bool, clicks: u8, now_us: u64) {
+    h.owed.retain({ o => o.what != what })
+    if !down { h.owed.push(Owed { what, clicks, sent_us: now_us, while_open: h.open }) }
+}
+
+/// Lets go of everything that is down, the last pressed first: buttons, then keys.
+priv fn Hands.let_go(mut h: Hands, now_us: u64) -> Vec<Act> {
+    let out: Vec<Act> = []
+    h.last = .None
+    while h.buttons.try_pop() is .Some(b) { h.push_button(b.button, false, b.clicks, now_us, mut out) }
+    let ups = h.typing.release()
+    h.push_keys(ups, now_us, mut out)
+    h.counts.left_down += out.len()
+    out
+}
+
+/// The viewer's side is over, or begins anew.
+priv fn Hands.release_all(mut h: Hands, now_us: u64) -> Vec<Act> {
+    h.counts.releases += 1
+    h.scrolled = (0, 0)
+    h.rest = (0, 0)
+    h.let_go(now_us)
+}
+
+/// From now on nothing may be pressed. How far the viewer's wheels have turned is kept, or the next motion would scroll all of it.
+priv fn Hands.shut(mut h: Hands, now_us: u64) -> Vec<Act> {
+    h.open = false
+    for o in mut h.owed { o.while_open = false }
+    h.let_go(now_us)
+}
+
+/// Keys may be pressed again. What is still owed goes first, whenever it was sent last.
+priv fn Hands.reopen(mut h: Hands, answers: Vec<Answer>, now_us: u64) -> Vec<Act> {
+    h.open = true
+    h.pay(answers, now_us, 0)
+}
+
+/// Sends the releases again that haven't worked and are older than `wait_us`, and forgets those that have.
+priv fn Hands.pay(mut h: Hands, answers: Vec<Answer>, now_us: u64, wait_us: u64) -> Vec<Act> {
+    let out: Vec<Act> = []
+    for a in answers {
+        let .Some(i) = h.owed.find_index({ o => o.what == a.what }) else { continue }
+        let o = h.owed[i]
+        if a.is_down == .Some(false) { let _ = h.owed.try_remove(i); continue }
+        if a.is_held_here {
+            // That finger's own end does it. But while it is locked, a finger types the password, and the programs behind the lock may hear nothing of it. So
+            // that is only known once keys may be pressed again.
+            if h.open { let _ = h.owed.try_remove(i) }
+            continue
+        }
+        if std.u64.saturating_sub(now_us, o.sent_us) < wait_us { continue }
+        if a.is_down is .None {
+            // Nobody can say. Sent while it could work, it is done; while it couldn't, it waits for the moment when it can.
+            if o.while_open { let _ = h.owed.try_remove(i); continue }
+            if !h.open { continue }
+        }
+        h.owed[i].sent_us = now_us
+        h.owed[i].while_open = h.open
+        h.counts.again += 1
+        out.push(match o.what {
+            .Key(code) => {
+                let k = h.typing.end_of(code)
+                .Key(bloodmoon.keys.MacKey { flags: k.flags | h.caps_flag(), ..k })
+            }
+            .Button(button) => .Button { button, down: false, x: h.at.0, y: h.at.1, clicks: o.clicks, flags: h.flags() }
+        })
+    }
+    out
+}
+
+/// What has to be known for an event.
+@derive(Copy)
+priv struct Facts { now_us: u64, ground: Option<Ground> = .None, terminal: bool = false, double_click_us: u64 = 0 }
+
+priv fn Hands.apply(mut h: Hands, event: bloodmoon.wire.InputEvent, f: Facts) -> Vec<Act> {
+    let out: Vec<Act> = []
+    if event is .ReleaseAll { return h.release_all(f.now_us) }
+    h.counts.events += 1
+    // These two press nothing, and what they say must not be lost.
+    if event is .CapsLock(on) { h.caps = on; return out }
+    if event is .Keys(style) {
+        let ups = h.typing.use_style(style)
+        h.push_keys(ups, f.now_us, mut out)
+        return out
+    }
+    if !h.open {
+        // Nothing is down any more, so an end has nothing to do here.
+        let is_end = match event { .Key { down, .. } | .Pad { down, .. } | .Button { down, .. } => !down, _ => false }
+        if !is_end { h.counts.dropped += 1 }
+        return out
+    }
+    match event {
+        .Key { usage, down } => {
+            if bloodmoon.keys.to_mac(usage) is .None { h.counts.unknown += 1 }
+            let keys = h.typing.key(usage, down, f.terminal)
+            h.push_keys(keys, f.now_us, mut out)
+        }
+        .Pad { key, down } => {
+            let keys = h.typing.pad(key, down)
+            h.push_keys(keys, f.now_us, mut out)
+        }
+        .Button { button, down, at, .. } => h.button(button, down, at, f, mut out)
+        .Text(text) => {
+            let from: u64 = 0
+            while from < text.len() {
+                let to = std.text.next_grapheme(text, from)
+                out.push(.Text(text[from..to].clone()))
+                from = to
+            }
+        }
+        .CapsLock(_) | .ReleaseAll | .Keys(_) => ()
+    }
+    out
+}
+
+priv fn Hands.button(mut h: Hands, button: bloodmoon.wire.Button, down: bool, at: bloodmoon.wire.Spot, f: Facts, mut out: Vec<Act>) {
+    let known = h.buttons.find_index({ b => b.button == button })
+    // The same press twice, or an end without a beginning.
+    if known.is_some() == down { return }
+    // Its screen is gone, so there is no right place for it. What is down is still let go of, where the pointer is.
+    if down && f.ground is .None { return }
+    if f.ground is .Some(g) {
+        let to = g.point(at)
+        // The motion before it may have been lost. A drag has to arrive before it ends.
+        if to != h.at { h.move_to(to, mut out) }
+    }
+    if known is .Some(i) {
+        let clicks = h.buttons[i].clicks
+        let _ = h.buttons.try_remove(i)
+        h.push_button(button, false, clicks, f.now_us, mut out)
+        return
+    }
+    let clicks: u8 = 1
+    if h.last is .Some(l) {
+        let close = std.f64.abs(h.at.0 - l.x) <= CLOSE && std.f64.abs(h.at.1 - l.y) <= CLOSE
+        if l.button == button && close && std.u64.saturating_sub(f.now_us, l.at_us) <= f.double_click_us { clicks = std.num.min<u8>(l.clicks, 254) + 1 }
+    }
+    h.last = .Some(Click { button, x: h.at.0, y: h.at.1, at_us: f.now_us, clicks })
+    let keys = h.typing.click()
+    h.push_keys(keys, f.now_us, mut out)
+    h.buttons.push(Pressed { button, clicks })
+    h.push_button(button, true, clicks, f.now_us, mut out)
+}
+
+priv fn Hands.move_to(mut h: Hands, to: (f64, f64), mut out: Vec<Act>) {
+    h.at = to
+    let held: Option<bloodmoon.wire.Button> = if h.buttons.is_empty() { .None } else { .Some(h.buttons[0].button) }
+    out.push(.Move { x: to.0, y: to.1, held, flags: h.flags() })
+}
+
+/// Without a ground its screen is gone: the pointer stays, and what was scrolled there is over. The same while nothing may be pressed.
+priv fn Hands.motion(mut h: Hands, m: bloodmoon.wire.Motion, ground: Option<Ground>) -> Vec<Act> {
+    let out: Vec<Act> = []
+    h.counts.moves += 1
+    let x = std.num.clamp(m.scroll_x - h.scrolled.0, -MOST_SCROLL, MOST_SCROLL) + h.rest.0
+    let y = std.num.clamp(m.scroll_y - h.scrolled.1, -MOST_SCROLL, MOST_SCROLL) + h.rest.1
+    h.scrolled = (m.scroll_x, m.scroll_y)
+    if !h.open { h.counts.dropped += 1; return out }
+    let .Some(g) = ground else { return out }
+    h.rest = (x % A_POINT, y % A_POINT)
+    h.move_to(g.point(m.at), mut out)
+    let across = (-(x / A_POINT)).to_i32()
+    let down = (y / A_POINT).to_i32()
+    if across != 0 || down != 0 { out.push(.Scroll { across, down, flags: h.flags() }) }
+    out
+}
+
+/// The viewer's hands on this Mac. It lets go of everything when it ends. All calls come from one thread.
+pub layer MacHands: bloodmoon.seams.HostInput, HandsCare needs { MacInjector, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock } {
+    let hands: std.sync.Shared<std.sync.Mutex<Hands>> = std.sync.Shared.new_mutex<Hands>(new_hands())
+    defer end_all(hands)
+    fn apply(event: bloodmoon.wire.InputEvent) {
+        let _ = look(hands)
+        let open = std.sync.Shared.with_mutex<Hands, bool>(hands, { mut h => h.open })
+        let f = Facts { now_us: bloodmoon.seams.PacketClock.now_us() }
+        if open {
+            match event {
+                .Button { on, down, .. } => {
+                    f.ground = ground(on)
+                    if down { f.double_click_us = MacInjector.double_click_us() }
+                }
+                .Key { down: true, .. } => f.terminal = MacInjector.terminal_in_front()
+                _ => ()
+            }
+        }
+        tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.apply(event, f) }))
+    }
+    fn motion(m: bloodmoon.wire.Motion) {
+        let _ = look(hands)
+        let g = ground(m.on)
+        tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.motion(m, g) }))
+    }
+    fn release_all() {
+        let _ = look(hands)
+        end_all(hands)
+    }
+    fn settle() {
+        // What has just been sent again is looked at in the next round.
+        if look(hands) { return }
+        let answers = ask(hands)
+        if answers.is_empty() { return }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.pay(answers, now, AGAIN_US) }))
+    }
+    fn counts() -> HandsCounts { std.sync.Shared.with_mutex<Hands, HandsCounts>(hands, { mut h => HandsCounts { owed: h.owed.len(), ..h.counts } }) }
+}
+
+priv fn end_all(hands: std.sync.Shared<std.sync.Mutex<Hands>>) needs { MacInjector, bloodmoon.seams.PacketClock } {
+    let now = bloodmoon.seams.PacketClock.now_us()
+    tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.release_all(now) }))
+}
+
+/// Looks whether keys may be pressed now, before anything else is done. When that has ended everything is let go of, and when it has come back what is owed is
+/// sent first. True when it has just come back.
+priv fn look(hands: std.sync.Shared<std.sync.Mutex<Hands>>) -> bool needs { MacInjector, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock } {
+    let open = bloodmoon.mac.sight.Sight.may_be_seen() && MacInjector.may_type()
+    let was = std.sync.Shared.with_mutex<Hands, bool>(hands, { mut h => h.open })
+    if open == was { return false }
+    let now = bloodmoon.seams.PacketClock.now_us()
+    if !open {
+        tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.shut(now) }))
+        return false
+    }
+    let answers = ask(hands)
+    tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.reopen(answers, now) }))
+    true
+}
+
+/// What the Mac says about everything that is owed.
+priv fn ask(hands: std.sync.Shared<std.sync.Mutex<Hands>>) -> Vec<Answer> needs { MacInjector } {
+    let owed = std.sync.Shared.with_mutex<Hands, Vec<Hold>>(hands, { mut h => [o.what for o in h.owed] })
+    let out: Vec<Answer> = []
+    for what in owed { out.push(Answer { what, is_down: MacInjector.is_down(what), is_held_here: MacInjector.is_held_here(what) }) }
+    out
+}
+
+/// A screen without a size or a scale isn't one.
+priv fn ground(on: u16) -> Option<Ground> needs { MacInjector } {
+    let .Some(g) = MacInjector.screen(on) else { return .None }
+    if g.scale > 0.0 && g.width > 0 && g.height > 0 { .Some(g) } else { .None }
+}
+
+priv fn tell(acts: Vec<Act>) needs { MacInjector } { for a in acts { MacInjector.send(a) } }

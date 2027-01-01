@@ -1,0 +1,9 @@
+/// Mac: what keys, buttons and pointer of the viewer are on this Mac, as `HostInput`. It decides only, and an injector tells the system.
+Package {
+    name: "bloodmoon.mac.hands"
+    caps: []
+    deps: [
+        Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.keys" }, Dep { name: "bloodmoon.mac.sight" },
+    ]
+    test_deps: [Dep { name: "bloodmoon.sim" }]
+}

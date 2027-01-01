@@ -1,0 +1,397 @@
+/// Everything here goes to the stand-in. No test presses a key.
+namespace bloodmoon.mac.hands
+
+/// What was sent since the last call, in short.
+priv fn told() -> str needs { Noted } { std.text.join([a.brief() for a in Noted.take()], " ") }
+
+priv const SHIFT: u8 = 0xE1
+priv const CONTROL: u8 = 0xE0
+priv const A: u8 = 0x04
+priv const C: u8 = 0x06
+
+priv fn key(usage: u8, down: bool) needs { bloodmoon.seams.HostInput } { bloodmoon.seams.HostInput.apply(.Key { usage, down }) }
+/// A button at a pixel of the stand-in's screen.
+priv fn button(b: bloodmoon.wire.Button, down: bool, x: u64, y: u64) needs { bloodmoon.seams.HostInput } { bloodmoon.seams.HostInput.apply(.Button { button: b, down, at: at(x, y) }) }
+priv fn click(x: u64, y: u64) needs { bloodmoon.seams.HostInput } { button(.Left, true, x, y); button(.Left, false, x, y) }
+/// As `bloodmoon.hands.spot` makes it for 3840x2160.
+priv fn at(x: u64, y: u64) -> bloodmoon.wire.Spot { bloodmoon.wire.Spot { x: ((x * 65_536 + 3839) / 3840).to_u16(), y: ((y * 65_536 + 2159) / 2160).to_u16() } }
+priv fn motion(x: i64, y: i64) needs { bloodmoon.seams.HostInput } { bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: at(0, 0), scroll_x: x, scroll_y: y }) }
+/// A round of the program, `ms` later.
+priv fn later(ms: u64) needs { bloodmoon.sim.ClockControl, HandsCare } {
+    bloodmoon.sim.ClockControl.advance(ms * 1000)
+    HandsCare.settle()
+}
+
+test "two clicks are a double click only when they are quick and close" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        click(100, 100)
+        assert told() == "move +Left1 -Left1"
+        later(400)
+        // 8 pixels are 4 points.
+        click(108, 92)
+        assert told() == "move +Left2 -Left2"
+        later(500)
+        click(108, 92)
+        assert told() == "+Left3 -Left3"
+        later(501)
+        click(108, 92)
+        assert told() == "+Left1 -Left1"
+        click(117, 92)
+        assert told() == "move +Left1 -Left1"
+        click(117, 101)
+        assert told() == "move +Left1 -Left1"
+        // Another button, and then the first one again.
+        button(.Right, true, 117, 101)
+        button(.Right, false, 117, 101)
+        click(117, 101)
+        assert told() == "+Right1 -Right1 +Left1 -Left1"
+        // A new viewer's first click isn't somebody else's second.
+        bloodmoon.seams.HostInput.release_all()
+        click(117, 101)
+        assert told() == "+Left1 -Left1"
+    }
+}
+
+test "a move with a button down is a drag" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: at(10, 20), scroll_x: 0, scroll_y: 0 })
+        // The pixels' middles, in points.
+        assert Noted.take() == [Act.Move { x: 5.25, y: 10.25, held: .None, flags: 0 }]
+        key(SHIFT, true)
+        button(.Right, true, 10, 20)
+        button(.Left, true, 10, 20)
+        let _ = Noted.take()
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: at(3839, 2159), scroll_x: 0, scroll_y: 0 })
+        assert Noted.take() == [Act.Move { x: 1919.75, y: 1079.75, held: .Some(.Right), flags: 0x20002 }]
+        // The last motion was lost: the drag arrives before it ends.
+        button(.Right, false, 0, 0)
+        assert Noted.take() == [Act.Move { x: 0.25, y: 0.25, held: .Some(.Right), flags: 0x20002 }, .Button { button: .Right, down: false, x: 0.25, y: 0.25, clicks: 1, flags: 0x20002 }]
+        motion(0, 0)
+        button(.Left, false, 0, 0)
+        motion(0, 0)
+        assert told() == "drag -Left1 move"
+    }
+}
+
+test "a place goes to its own screen, and nowhere when that is gone" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        Noted.set_screens([(7, Ground { left: -1000.0, top: 50.0, width: 1000, height: 1000, scale: 1.0 })])
+        let middle = bloodmoon.wire.Spot { x: 32_768, y: 32_768 }
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at: middle, on: 7 })
+        assert Noted.take() == [Act.Move { x: -499.5, y: 550.5, held: .None, flags: 0 }, .Button { button: .Left, down: true, x: -499.5, y: 550.5, clicks: 1, flags: 0 }]
+        // Pulled out while the button is down: it still comes up, where the pointer is.
+        Noted.set_screens([])
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: false, at: middle, on: 7 })
+        assert Noted.take() == [Act.Button { button: .Left, down: false, x: -499.5, y: 550.5, clicks: 1, flags: 0 }]
+        bloodmoon.seams.HostInput.apply(.Button { button: .Left, down: true, at: middle, on: 7 })
+        bloodmoon.seams.HostInput.motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 120, on: 7 })
+        assert told() == "" && Noted.down().is_empty()
+    }
+}
+
+test "three notches scroll 120 points, and nothing is lost in between" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        motion(0, 360)
+        assert told() == "move scroll0,120"
+        // The same way in steps that are no whole points, and back.
+        let sum: i64 = 0
+        for i in 1..=360i64 {
+            motion(0, 360 + i)
+            for a in Noted.take() { if a is .Scroll { across, down, .. } { assert across == 0; sum += down.to_i64() } }
+        }
+        assert sum == 120
+        motion(0, 0)
+        assert told() == "move scroll0,-240"
+        // Sideways is turned round.
+        motion(120, 0)
+        assert told() == "move scroll-40,0"
+        motion(121, 0)
+        bloodmoon.seams.HostInput.release_all()
+        motion(2, 0)
+        assert told() == "move move"
+        // Far more than a hand can do. It isn't kept for later.
+        motion(2, bloodmoon.wire.MAX_SCROLL)
+        motion(2, bloodmoon.wire.MAX_SCROLL)
+        assert told() == "move scroll0,4000 move"
+    }
+}
+
+test "a release stays owed until the key is seen to be up" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        key(SHIFT, true)
+        button(.Left, true, 0, 0)
+        Noted.set_deaf(true)
+        key(SHIFT, false)
+        button(.Left, false, 0, 0)
+        assert told() == "+56 move +Left1 -56 -Left1"
+        // Not at once, and then at most every 250 ms, for as long as it takes.
+        HandsCare.settle()
+        later(249)
+        assert told() == "" && HandsCare.counts().owed == 2
+        for _ in 0..40u64 {
+            later(1)
+            assert told() == "-56 -Left1"
+            later(249)
+            assert told() == ""
+        }
+        Noted.set_deaf(false)
+        later(1)
+        assert told() == "-56 -Left1" && Noted.down().is_empty() && HandsCare.counts().owed == 2
+        HandsCare.settle()
+        assert HandsCare.counts().owed == 0
+        later(10_000)
+        assert told() == ""
+    }
+}
+
+test "a key that is pressed again isn't let go of for its old release" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        key(SHIFT, true)
+        key(SHIFT, false)
+        key(SHIFT, true)
+        button(.Left, true, 0, 0)
+        button(.Left, false, 0, 0)
+        button(.Left, true, 0, 0)
+        let _ = Noted.take()
+        later(300)
+        later(300)
+        assert told() == "" && Noted.down() == [Hold.Key(0x38), .Button(.Left)]
+        // The exchange of Ctrl and Command owes and takes back in the same way.
+        bloodmoon.seams.HostInput.release_all()
+        key(CONTROL, true)
+        for _ in 0..3u64 { key(C, true); key(C, false); key(0x08, true); key(0x08, false) }
+        let _ = Noted.take()
+        later(300)
+        later(300)
+        assert told() == "" && Noted.down() == [Hold.Key(0x3B)]
+    }
+}
+
+test "a key that a finger at the Mac holds isn't owed" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        key(SHIFT, true)
+        Noted.set_fingers([.Key(0x38)])
+        Noted.set_deaf(true)
+        key(SHIFT, false)
+        assert told() == "+56 -56"
+        later(300)
+        later(300)
+        assert told() == "" && HandsCare.counts().owed == 0
+        // The same when nobody can say what is down, and when the Mac was locked in between.
+        Noted.set_answers(false)
+        key(SHIFT, true)
+        bloodmoon.mac.sight.SightControl.set_seen(false)
+        HandsCare.settle()
+        assert told() == "+56 -56"
+        bloodmoon.mac.sight.SightControl.set_seen(true)
+        HandsCare.settle()
+        assert told() == "" && HandsCare.counts().owed == 0
+    }
+}
+
+test "a finger that types the password doesn't make a release forgotten" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        Noted.set_answers(false)
+        key(SHIFT, true)
+        bloodmoon.mac.sight.SightControl.set_seen(false)
+        Noted.set_deaf(true)
+        HandsCare.settle()
+        assert told() == "+56 -56"
+        // Somebody at the Mac holds Shift for a capital, and lets go of it before the Mac is open.
+        Noted.set_fingers([.Key(0x38)])
+        later(300)
+        Noted.set_fingers([])
+        later(300)
+        assert told() == "" && HandsCare.counts().owed == 1
+        bloodmoon.mac.sight.SightControl.set_seen(true)
+        Noted.set_deaf(false)
+        HandsCare.settle()
+        assert told() == "-56"
+    }
+}
+
+/// Everything that a viewer can do, and its end.
+priv fn do_all() needs { bloodmoon.seams.HostInput } {
+    key(SHIFT, true)
+    key(A, true)
+    bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(7), down: true })
+    bloodmoon.seams.HostInput.apply(.Text("x"))
+    click(50, 50)
+    motion(0, 1200)
+    bloodmoon.seams.HostInput.apply(.Pad { key: .Digit(7), down: false })
+    key(A, false)
+    key(SHIFT, false)
+}
+
+test "nothing is pressed without the permission" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        Noted.set_may_type(false)
+        do_all()
+        later(300)
+        assert told() == "" && HandsCare.counts().dropped == 6
+        Noted.set_may_type(true)
+        // What was scrolled meanwhile is over.
+        motion(0, 1203)
+        assert told() == "move scroll0,1"
+        // It is taken away while something is down: an attempt is made at once, and again when it is back, before the first new press.
+        key(SHIFT, true)
+        Noted.set_may_type(false)
+        Noted.set_deaf(true)
+        HandsCare.settle()
+        assert told() == "+56 -56" && Noted.down() == [Hold.Key(0x38)]
+        Noted.set_may_type(true)
+        Noted.set_deaf(false)
+        key(A, true)
+        assert told() == "-56 +0" && Noted.down() == [Hold.Key(0x00)]
+    }
+}
+
+test "nothing is pressed while it is locked" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        bloodmoon.mac.sight.SightControl.set_seen(false)
+        do_all()
+        later(300)
+        assert told() == "" && HandsCare.counts().dropped == 6
+        // Caps Lock and the style press nothing, so they count all the same.
+        bloodmoon.seams.HostInput.apply(.CapsLock(true))
+        bloodmoon.seams.HostInput.apply(.Keys(.Mac))
+        bloodmoon.mac.sight.SightControl.set_seen(true)
+        key(CONTROL, true)
+        key(C, true)
+        assert Noted.take() == [Act.Key(bloodmoon.keys.MacKey { code: 0x3B, down: true, again: false, flags: 0x50001 }), .Key(bloodmoon.keys.MacKey { code: 0x08, down: true, again: false, flags: 0x50001 })]
+    }
+}
+
+test "locking lets go, and what wasn't let go of comes first after unlocking" {
+    for answers in [true, false] {
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+            Noted.set_answers(answers)
+            key(CONTROL, true)
+            key(C, true)
+            button(.Left, true, 0, 0)
+            assert told() == "+59 -59 +55 +8 move +Left1"
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            Noted.set_deaf(true)
+            // Nobody does anything: the round alone lets go, the last pressed first.
+            HandsCare.settle()
+            assert told() == "-Left1 -8 -55"
+            // The fingers go up meanwhile, and there is nothing left for them to do.
+            button(.Left, false, 0, 0)
+            key(C, false)
+            key(CONTROL, false)
+            bloodmoon.seams.HostInput.release_all()
+            assert told() == "" && Noted.down().len() == 3
+            // While it is locked it is tried again only where the Mac says that it is still down.
+            later(250)
+            assert told() == (if answers { "-Left1 -8 -55" } else { "" })
+            for _ in 0..5u64 { later(1000) }
+            let _ = told()
+            bloodmoon.mac.sight.SightControl.set_seen(true)
+            Noted.set_deaf(false)
+            key(A, true)
+            // Without answers it is not known that Control came up before, so that is sent too.
+            assert told() == (if answers { "-Left1 -8 -55 +0" } else { "-59 -Left1 -8 -55 +0" })
+            assert Noted.down() == [Hold.Key(0x00)]
+            for _ in 0..3u64 { later(250) }
+            assert told() == "" && HandsCare.counts().owed == 0
+        }
+    }
+}
+
+test "Ctrl and a click is Command and a click, and a terminal keeps Ctrl+C" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        key(CONTROL, true)
+        button(.Left, true, 0, 0)
+        assert told() == "+59 move -59 +55 +Left1"
+        bloodmoon.seams.HostInput.release_all()
+        assert told() == "-Left1 -55"
+        Noted.set_terminal(true)
+        key(CONTROL, true)
+        key(C, true)
+        key(C, false)
+        key(CONTROL, false)
+        assert told() == "+59 +8 -8 -59"
+        // A key that a Mac doesn't have.
+        key(bloodmoon.keys.NUM_LOCK, true)
+        assert told() == "" && HandsCare.counts().unknown == 1
+    }
+}
+
+test "text goes one visible character at a time" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        bloodmoon.seams.HostInput.apply(.Text("ae\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}ß"))
+        assert Noted.take() == [Act.Text("a"), .Text("e\u{301}"), .Text("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"), .Text("ß")]
+        assert Noted.down().is_empty()
+    }
+}
+
+test "everything is let go of when the hands end" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector } {
+        provide { MacHands } {
+            key(SHIFT, true)
+            button(.Left, true, 0, 0)
+            let _ = Noted.take()
+        }
+        assert told() == "-Left1 -56" && Noted.down().is_empty()
+        // While it is locked too.
+        provide { MacHands } {
+            key(SHIFT, true)
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+        }
+        assert Noted.down().is_empty()
+    }
+}
+
+/// True for what only lets go.
+priv fn is_end(a: Act) -> bool { match a { .Key(k) => !k.down, .Button { down, .. } => !down, _ => false } }
+
+/// Keys that hang on each other, and a few that don't.
+priv const KEYS: [u8; 10] = [0xE0, 0xE4, 0xE1, 0xE2, 0xE3, 0x04, 0x06, 0x08, 0x2B, 0x4D]
+
+test "whatever goes wrong, nothing stays down" {
+    let seed: u64 = 11
+    let again: u64 = 0
+    for round in 0..400u64 {
+        // In every second round nobody can say what is down. Then the Mac is deaf only when it says that it is locked or may not be told.
+        let answers = round % 2 == 0
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+            Noted.set_answers(answers)
+            let seen = true
+            let may = true
+            for _ in 0..150u64 {
+                seed = (seed * 48_271) % 2_147_483_647
+                let pick = seed / 7919
+                let down = pick % 3 != 0
+                match seed / 11 % 24 {
+                    0 => { seen = !seen; bloodmoon.mac.sight.SightControl.set_seen(seen); if !answers { Noted.set_deaf(!(seen && may)) } }
+                    1 => { may = !may; Noted.set_may_type(may); if !answers { Noted.set_deaf(!(seen && may)) } }
+                    2 => if answers { Noted.set_deaf(pick % 2 == 0) }
+                    3 => Noted.set_terminal(pick % 2 == 0)
+                    4 => Noted.set_fingers(if pick % 2 == 0 { [.Key(0x38), .Key(0x37)] } else { [] })
+                    5 => bloodmoon.seams.HostInput.release_all()
+                    6 => bloodmoon.seams.HostInput.apply(.Keys(if pick % 2 == 0 { .Mac } else { .Pc }))
+                    7 => Noted.set_screens(if pick % 3 == 0 { [] } else { [(0, Ground { left: 0.0, top: 0.0, width: 3840, height: 2160, scale: 2.0 })] })
+                    8 | 9 => button(if pick % 2 == 0 { .Left } else { .Right }, down, pick % 3840, 7)
+                    10 => motion(0, (pick % 1000).to_i64())
+                    11 => bloodmoon.seams.HostInput.apply(.Pad { key: .Digit((pick % 10).to_u8()), down })
+                    12 | 13 | 14 => later(pick % 200)
+                    _ => key(KEYS[pick % 10], down)
+                }
+                // Nothing new goes down while it may not.
+                if !(seen && may) { for a in Noted.take() { assert is_end(a) } } else { let _ = Noted.take() }
+            }
+            // The fingers at the Mac leave, everything works again, and the viewer goes.
+            bloodmoon.mac.sight.SightControl.set_seen(true)
+            Noted.set_may_type(true)
+            Noted.set_deaf(false)
+            Noted.set_fingers([])
+            bloodmoon.seams.HostInput.release_all()
+            later(250)
+            later(250)
+            assert Noted.down().is_empty()
+            assert HandsCare.counts().owed == 0
+            again += HandsCare.counts().again
+        }
+    }
+    assert again > 100
+}

@@ -1,0 +1,23 @@
+namespace bloodmoon.mac.sight
+
+priv const ME: u32 = 501
+priv fn open() -> Signs { Signs { there: true, on_console: .Some(true), login_done: .Some(true), user: .Some(ME), lock_key: false, told_locked: false } }
+
+test "only our own open session may be seen" {
+    let seen: u64 = 0
+    for there in [true, false] { for on_console in [Option<bool>.None, .Some(true), .Some(false)] { for login_done in [Option<bool>.None, .Some(true), .Some(false)] {
+        for user in [Option<u32>.None, .Some(ME), .Some(502), .Some(0)] { for lock_key in [false, true] { for told_locked in [false, true] {
+            let s = Signs { there, on_console, login_done, user, lock_key, told_locked }
+            assert may_be_seen(s, ME) == (s == open())
+            if may_be_seen(s, ME) { seen += 1 }
+        } } }
+    } } }
+    assert seen == 1
+    assert !may_be_seen(open(), 502)
+}
+
+test "what the system doesn't say counts as locked" {
+    assert may_be_seen(open(), ME)
+    assert !may_be_seen(Signs { there: false, on_console: .None, login_done: .None, user: .None, lock_key: false, told_locked: false }, ME)
+    for s in [Signs { there: false, ..open() }, Signs { on_console: .None, ..open() }, Signs { login_done: .None, ..open() }, Signs { user: .None, ..open() }] { assert !may_be_seen(s, ME) }
+}

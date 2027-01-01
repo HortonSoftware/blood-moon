@@ -1,0 +1,38 @@
+/// Mac: whether the screen may be seen and keys pressed now. Apple has no documented way to ask for a lock, so several signs have to agree: see section 9
+/// of `docs/MACHOST.md`. Here they are only read; asking the system for them comes with the program.
+namespace bloodmoon.mac.sight
+
+/// What the system says about the session. `.None` for what it doesn't say.
+@derive(Copy, Eq, Show)
+pub struct Signs {
+    /// `CGSessionCopyCurrentDictionary` gave a dictionary.
+    pub there: bool,
+    /// `kCGSessionOnConsoleKey`
+    pub on_console: Option<bool>,
+    /// `kCGSessionLoginDoneKey`
+    pub login_done: Option<bool>,
+    /// `kCGSessionUserIDKey`
+    pub user: Option<u32>,
+    /// `CGSSessionScreenIsLocked` is in the dictionary, whatever it says: people report that it is there only while locked.
+    pub lock_key: bool,
+    /// `com.apple.screenIsLocked` came, and `com.apple.screenIsUnlocked` didn't come after it.
+    pub told_locked: bool,
+}
+
+/// True only for the open session of `me`, our own person. Everything that isn't said counts against it.
+pub fn may_be_seen(s: Signs, me: u32) -> bool {
+    s.there && s.on_console == .Some(true) && s.login_done == .Some(true) && s.user == .Some(me) && !s.lock_key && !s.told_locked
+}
+
+/// Locked, another person's session, or not known: all three are `false`.
+pub service Sight { fn may_be_seen() -> bool; }
+
+/// The other side of `MadeUpSight`.
+pub service SightControl { fn set_seen(seen: bool); }
+
+/// For tests: it says what it was told last, and yes at first.
+pub layer MadeUpSight: Sight, SightControl {
+    let seen: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(true)
+    fn may_be_seen() -> bool { std.sync.Shared.with_mutex<bool, bool>(seen, { mut s => s }) }
+    fn set_seen(now: bool) { std.sync.Shared.with_mutex<bool, ()>(seen, { mut s => s = now }) }
+}
