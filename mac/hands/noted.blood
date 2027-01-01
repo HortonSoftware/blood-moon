@@ -1,0 +1,83 @@
+/// The stand-in for a Mac. It writes down what it is told and presses nothing.
+namespace bloodmoon.mac.hands
+
+/// The stand-in's side for whoever wants to know.
+pub service Noted {
+    /// What was sent since the last call, at most the first `MOST_NOTED` of it.
+    fn take() -> Vec<Act>;
+    /// What is down in the session now, as this Mac would have it: by what it was told, and by fingers of its own.
+    fn down() -> Vec<Hold>;
+    /// A deaf Mac does nothing that it is told and doesn't say so, like a real one that is locked or has taken the permission away.
+    fn set_deaf(on: bool);
+    /// Whether it can say what is down.
+    fn set_answers(on: bool);
+    /// The keys and buttons that fingers at the Mac itself hold from now on.
+    fn set_fingers(all: Vec<Hold>);
+    fn set_may_type(on: bool);
+    fn set_terminal(on: bool);
+    /// The screens by number. 0 is the main one.
+    fn set_screens(all: Vec<(u16, Ground)>);
+}
+
+pub const MOST_NOTED: u64 = 4096
+/// The stand-in's own double-click time.
+pub const NOTED_DOUBLE_CLICK_US: u64 = 500_000
+
+priv struct Pad { acts: Vec<Act>, down: Vec<Hold>, fingers: Vec<Hold>, deaf: bool, answers: bool, may_type: bool, terminal: bool, screens: Vec<(u16, Ground)> }
+priv fn new_pad() -> Pad {
+    Pad { acts: [], down: [], fingers: [], deaf: false, answers: true, may_type: true, terminal: false, screens: [(0, Ground { left: 0.0, top: 0.0, width: 3840, height: 2160, scale: 2.0 })] }
+}
+
+/// It has one screen of 3840x2160 pixels with two to a point, until told otherwise.
+pub layer NotedMacInjector: MacInjector, Noted {
+    let pad: std.sync.Shared<std.sync.Mutex<Pad>> = std.sync.Shared.new_mutex<Pad>(new_pad())
+    fn send(act: Act) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.hear(act) }) }
+    fn is_down(what: Hold) -> Option<bool> { std.sync.Shared.with_mutex<Pad, Option<bool>>(pad, { mut p => if p.answers { .Some(p.down.contains(what)) } else { .None } }) }
+    fn is_held_here(what: Hold) -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.fingers.contains(what) }) }
+    fn screen(on: u16) -> Option<Ground> {
+        std.sync.Shared.with_mutex<Pad, Option<Ground>>(pad, { mut p =>
+            for s in p.screens { if s.0 == on { return .Some(s.1) } }
+            .None
+        })
+    }
+    fn double_click_us() -> u64 { NOTED_DOUBLE_CLICK_US }
+    fn terminal_in_front() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.terminal }) }
+    fn may_type() -> bool { std.sync.Shared.with_mutex<Pad, bool>(pad, { mut p => p.may_type }) }
+    fn take() -> Vec<Act> { std.sync.Shared.with_mutex<Pad, Vec<Act>>(pad, { mut p => std.mem.take(mut p.acts) }) }
+    fn down() -> Vec<Hold> { std.sync.Shared.with_mutex<Pad, Vec<Hold>>(pad, { mut p => p.down.clone() }) }
+    fn set_deaf(on: bool) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.deaf = on }) }
+    fn set_answers(on: bool) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.answers = on }) }
+    fn set_fingers(all: Vec<Hold>) {
+        std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p =>
+            for f in p.fingers.clone() { if !all.contains(f) { p.down.retain({ d => d != f }) } }
+            for f in all { if !p.down.contains(f) { p.down.push(f) } }
+            p.fingers = all.clone()
+        })
+    }
+    fn set_may_type(on: bool) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.may_type = on }) }
+    fn set_terminal(on: bool) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.terminal = on }) }
+    fn set_screens(all: Vec<(u16, Ground)>) { std.sync.Shared.with_mutex<Pad, ()>(pad, { mut p => p.screens = all.clone() }) }
+}
+
+priv fn Pad.hear(mut p: Pad, act: Act) {
+    if p.acts.len() < MOST_NOTED { p.acts.push(act.clone()) }
+    if p.deaf { return }
+    let (what, down) = match act {
+        .Key(k) => (Hold.Key(k.code), k.down)
+        .Button { button, down, .. } => (Hold.Button(button), down)
+        _ => return
+    }
+    p.down.retain({ d => d != what })
+    if down { p.down.push(what) }
+}
+
+/// A few characters for a report: `+8`, `=8` for a repeat, `-Left2` for the end of a double click, `move`, `drag`, `scroll-40,0`, `text`.
+pub fn Act.brief(a: Act) -> str {
+    match a {
+        .Key(k) => "${if !k.down { "-" } else if k.again { "=" } else { "+" }}${k.code}"
+        .Text(_) => "text"
+        .Move { held, .. } => if held is .None { "move" } else { "drag" }
+        .Button { button, down, clicks, .. } => "${if down { "+" } else { "-" }}${match button { .Left => "Left", .Right => "Right", .Middle => "Middle", .Back => "Back", .Forward => "Forward" }}${clicks}"
+        .Scroll { across, down, .. } => "scroll${across},${down}"
+    }
+}
