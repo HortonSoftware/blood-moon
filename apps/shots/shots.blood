@@ -95,11 +95,15 @@ priv fn state(name: str) -> bloodmoon.app.State {
 priv fn with_screens(mut s: bloodmoon.app.State, name: str) {
     s.stage = .Live { lost: name.contains("reconnecting") }
     let n = std.num.parse_u64(name.split("-")[1]) ?? 1
+    // As Windows may well call them: the one at the left is its last.
+    let moved = name.contains("moved")
+    let all: Vec<bloodmoon.wire.ScreenInfo> = []
     for i in 0..n {
         let number = i.to_u16() + 1
-        s.screens.push(bloodmoon.wire.ScreenInfo { number, label: number, left: (i.to_i32() - 1) * 1920, top: 0, size: bloodmoon.picture.Size { width: 1920, height: 1080 }, is_main: i == 1 })
+        all.push(bloodmoon.wire.ScreenInfo { number, label: number, left: if moved && i + 1 == n { -3840 } else { (i.to_i32() - 1) * 1920 }, top: 0, size: bloodmoon.picture.Size { width: 1920, height: 1080 }, is_main: i == 1 })
     }
-    s.shown = if n == 1 { 1 } else { 2 }
+    let now = bloodmoon.session.ScreensNow { list: bloodmoon.wire.ScreenList { screens: all }, shown: if n == 1 { 1 } else { 2 }, chosen: 0, gone: .None }
+    let _ = bloodmoon.app.hear(mut s, .News { session: s.session, news: .Screens(now) })
     s.full = name.contains("full")
     s.top = s.full
     s.picking = name.contains("list")
@@ -110,8 +114,8 @@ priv fn with_screens(mut s: bloodmoon.app.State, name: str) {
     if name.contains("update") { s.answer = .UpToDate }
 }
 
-priv const NAMES: [str; 77] = [
-    "screens-1", "screens-2", "screens-3", "screens-6", "screens-2-click", "screens-3-first-click", "screens-16-list", "screens-6-list", "screens-6-list-click", "screens-6-list-beside-click", "screens-3-slow", "screens-3-looks", "screens-6-update", "screens-6-windows", "screens-3-full-screen", "screens-6-full-screen-list", "screens-3-reconnecting", "screens-3-in-use",
+priv const NAMES: [str; 80] = [
+    "screens-1", "screens-2", "screens-3", "screens-6", "screens-2-click", "screens-3-first-click", "screens-16-list", "screens-6-list", "screens-6-list-click", "screens-6-list-beside-click", "screens-3-slow", "screens-3-looks", "screens-3-moved", "screens-3-update", "screens-3-no-answer", "screens-6-update", "screens-6-windows", "screens-3-full-screen", "screens-6-full-screen-list", "screens-3-reconnecting", "screens-3-in-use",
     "list-windows", "list-windows-share-off", "list-windows-share-click", "list-windows-stopped", "list-windows-connected-update", "list-windows-settings", "list-windows-check-click",
     "list-menu-right-click", "list-menu-dots-click", "list-menu-remove-click", "list-silent-click", "list-add-row-click", "list-add", "list-add-copied", "list-add-removed", "list-add-back-click",
     "list-add-many", "list-removed-all", "list-update", "list-update-long-click", "list-up-to-date", "list-no-answer", "connected-update",

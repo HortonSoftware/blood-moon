@@ -114,7 +114,8 @@ One screen is shown at a time, and the viewer can switch. Several at once, and c
 - **Switching** keeps the session. The host waits at least 0.25 seconds between two changes of the stream, lets go of everything that is held, and starts
   the source with the new screen, so it begins with a complete picture. `StreamConfig.on` says whose it is. A viewer goes on showing the old screen until then, and its clicks go to that one.
 - **Places:** `Button` and `Motion` name the screen that the person saw when they pressed. So a click made just before a switch still lands on the
-  old screen. When the new picture comes, the viewer sends `ReleaseAll`, so nothing pressed on the old one stays down. The pointer's image is hidden from the switch until the host says where it is on the new screen.
+  old screen. When the new picture comes, the viewer sends `ReleaseAll`, and the app's hands send it again when they hear of the switch and when the picture in the window changes: a
+  key or button pressed between those moments would stay down otherwise. The pointer's image is hidden from the switch until the host says where it is on the new screen.
 - **The screen is gone:** the source goes to the main one, the wish for the other is forgotten, and `ScreensNow.gone` says which it was. Plugged in again, it is
   in the list again, but isn't shown by itself.
 - **Older programs:** with version 1 to 3 on either side every byte is as before. An older viewer sees the main screen, and its input, which names none, goes to
@@ -136,11 +137,14 @@ host resumes the session; a new one begins on the main screen.
 pick. `desk.tell_screen` puts it into the mailbox for one session, and `Act.Screen { number }` tells the program to call that.
 - `State.offer(wide)` says what the strip has: nothing (fewer than two screens, an older host, or no connection just now), a button for each, or one button with a list when they
   would leave the name less than 110 points. So `State.bar` needs the window's width. While the list is open, keys and pointer are this computer's, as with the settings.
-- Screens without a label, or with the same one, are counted by their place in the list.
+- The buttons stand as the screens do: from the left, and from the top where two begin at the same place. So "Screen 3" can come first.
+- Screens without a label, or with the same one, are counted in that order.
 - A click is asked for at once and the old picture goes on. After a second "Switching to Screen 2" stands at its top; the picture isn't darkened, because it is a live one. After 10
-  seconds nobody waits any more, and it can be picked again. That is mostly a question of Windows on the screen that is shown.
-- With another `shown`, `desk.Reporter` tells the hands the same as after a break: the host has nothing down any more.
-- The mouse goes by the new picture's size from the moment that its stream begins, before its first frame: `Board.picture` in both sinks.
+  seconds nobody waits any more, and it can be picked again. That is mostly a question of Windows on the screen that is shown. Only the screen that was picked last ends the wait.
+- With another `shown`, `desk.Reporter` tells the hands the same as after a break, and they let go of everything.
+- The mouse belongs to the picture that stands in the window. Both sinks put a picture's size and its screen (`Board.on`) on the board together: the Mac's when the first new one is
+  decoded and about to be drawn, Windows' when Windows has taken it. `hands.Pointer` puts that screen into `Button` and `Motion`, and `Viewer.input` and `Viewer.motion` keep it. Only
+  input that names none gets the screen that the session shows.
 - No key for it: every one that would fit, such as Ctrl+Alt+Shift with a digit, means something to programs on the other computer.
 
 **The lock screen, the sign-in and an administrator's question** are shown where they are, and then the chosen screen comes back (`seams.ScreenPick`). Whoever

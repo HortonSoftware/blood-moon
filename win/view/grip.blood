@@ -11,6 +11,8 @@ pub struct Grip {
     priv closed: bool = false,
     priv inbox: u64,
     priv news: u64,
+    /// What the picture says of itself, or 0 for none.
+    priv board: u64,
     priv heard: u64 = 0,
     /// The child window for the picture, and whether it is to be seen.
     priv pane: u64,
@@ -43,8 +45,8 @@ pub struct Grip {
     priv asks: Vec<bloodmoon.app.Msg>,
 }
 
-pub fn Grip.new(inbox: u64, news: u64, pane: u64) -> Grip {
-    Grip { inbox, news, pane, pointer: bloodmoon.hands.Pointer.new(inbox), keyboard: bloodmoon.keys.PcKeyboard.new(), asks: [] }
+pub fn Grip.new(inbox: u64, news: u64, pane: u64, board: u64 = 0) -> Grip {
+    Grip { inbox, news, board, pane, pointer: bloodmoon.hands.Pointer.new(inbox), keyboard: bloodmoon.keys.PcKeyboard.new(), asks: [] }
 }
 
 /// `ui`'s window as its messages describe it, in another shared box. `grip` is the session that has its pointer, or 0.
@@ -76,14 +78,38 @@ pub struct Wants {
 /// Works on it. The other thread holds it for a moment at most, so this tries until it is free.
 priv fn in_grip<R>(grip: u64, f: (mut Grip) -> R) -> R { loop { if std.hot.try_with_box_mut<Grip, R>(grip, f) is .Some(r) { return r } } }
 
-pub fn Grip.follow(mut g: Grip, w: Wants, picture: bloodmoon.picture.Size) {
+pub fn Grip.follow(mut g: Grip, w: Wants, picture: bloodmoon.picture.Size, on: u16 = 0) {
     g.live = w.live
     g.shown = w.screen
     g.strip = w.strip
     g.top = w.top
-    if picture.is_usable() && picture != g.picture {
+    // `picture` was read a moment ago, and the other thread may know a newer one.
+    if g.board == 0 { g.see(picture, on) } else { g.look() }
+}
+/// The picture in the window has this size, and is of this screen of the other computer.
+priv fn Grip.see(mut g: Grip, picture: bloodmoon.picture.Size, on: u16) {
+    if !picture.is_usable() { return }
+    if g.pointer.set_screen(on) { g.start_over() }
+    if picture != g.picture {
         g.picture = picture
         g.pointer.set_size(picture)
+    }
+}
+/// The same from the board. Before each thing that the pointer does, because the next picture may come at any moment.
+fn Grip.look(mut g: Grip) {
+    if g.board == 0 { return }
+    let b = bloodmoon.win.show.Board.look(g.board)
+    g.see(b.picture, b.on)
+}
+/// Forgets what is down. What was pressed after the other computer let go and before we knew of it is down there, and its end would never be told.
+/// So it lets go once more.
+priv fn Grip.start_over(mut g: Grip) {
+    g.put([.ReleaseAll])
+    g.pointer.forget()
+    g.ours = 0
+    if g.typing {
+        let events = g.keyboard.host_released()
+        g.put(move events)
     }
 }
 pub fn Grip.reframe(mut g: Grip, inside: bloodmoon.picture.Size, scale: f64, full: bool) {
@@ -245,17 +271,13 @@ pub fn Grip.end_typing(mut g: Grip) {
 /// After this long, what Windows says of Caps Lock counts, and not the key.
 priv const CAPS_US: u64 = 500_000
 
-/// What changes by itself: a break in the connection, and Caps Lock from another program.
+/// What changes by itself: the picture, a break in the connection, and Caps Lock from another program.
 pub fn Grip.settle(mut g: Grip, now_us: u64) {
+    g.look()
     let news = bloodmoon.hands.read_news(g.news)
     if news != g.heard {
         g.heard = news
-        g.pointer.forget()
-        g.ours = 0
-        if g.typing {
-            let events = g.keyboard.host_released()
-            g.put(move events)
-        }
+        g.start_over()
     }
     if g.typing && now_us > g.caps_us + CAPS_US {
         let caps = g.caps

@@ -81,7 +81,7 @@ pub fn Viewer.round(mut v: Viewer, mut s: bloodmoon.app.State) -> bool {
     let b = bloodmoon.win.show.Board.look(board)
     if bloodmoon.desk.see_picture(mut s, b.picture.is_usable(), b.old) { changed = true }
     let wants = Wants { grip, live: s.has_hands() && v.has_keys, screen: s.has_screen(), strip: s.strip().to_f64(), top: s.top || s.has_sheet() }
-    in_grip<()>(grip, { mut g => g.follow(wants, b.picture) })
+    in_grip<()>(grip, { mut g => g.follow(wants, b.picture, b.on) })
     if wants != v.wants { v.call() }
     v.wants = wants
     changed

@@ -207,7 +207,8 @@ priv fn window(o: Order, how: bloodmoon.mac.show.Opening)
     if Threads.start(mut thread, 0, Threads.watch(), job) != 0 { fail .Thread }
     let end = bloodmoon.seams.PacketClock.now_us() + o.seconds * 1_000_000
     while !w.is_closed() && !is_over(job) && bloodmoon.seams.PacketClock.now_us() < end {
-        hands.round(mut w, bloodmoon.mac.show.Board.look(board).picture(), 0.05)
+        let b = bloodmoon.mac.show.Board.look(board)
+        hands.round(mut w, b.picture(), 0.05, b.on.to_u16())
     }
     // Tells the session's thread to end in order.
     bloodmoon.mac.show.Board.change(board) { mut b => b.closed = 1 }

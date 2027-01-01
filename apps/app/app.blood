@@ -349,6 +349,11 @@ pub fn State.answer_text(s: State) -> str {
     }
 }
 
+/// The same in a few letters, for a strip without room for it.
+pub fn State.short_answer(s: State) -> str {
+    match s.answer { .Nothing => "", .UpToDate => "Up to date", .NoAnswer => "No answer", .Newer => "New version" }
+}
+
 /// There is something to choose: at least two screens, and a connection to ask on.
 pub fn State.offers_screens(s: State) -> bool { s.is_live() && s.screens.len() >= 2 }
 
@@ -368,8 +373,14 @@ priv fn pick_screen(mut s: State, number: u16) -> Option<Act> {
 
 /// The other computer's screens changed, or the one in the picture did.
 priv fn screens_are(mut s: State, now: bloodmoon.session.ScreensNow) {
-    if now.shown != s.shown { s.going = .None }
+    // Only the one that is waited for ends the wait: after a quick second choice the first may still come.
+    if s.going == .Some(now.shown) { s.going = .None }
     s.screens = now.list.screens.clone()
+    // As they stand, from the left, so that the left button is the left screen whatever Windows calls it.
+    s.screens.sort_by({ (a: bloodmoon.wire.ScreenInfo, b: bloodmoon.wire.ScreenInfo) -> Ordering =>
+        let first = a.left.cmp(b.left)
+        if first == .Equal { a.top.cmp(b.top) } else { first }
+    })
     s.shown = now.shown
     s.chosen = now.chosen
     if s.screens.len() < 2 { s.picking = false }

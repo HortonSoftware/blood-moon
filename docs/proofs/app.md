@@ -97,10 +97,13 @@ measurements of that minute (8:43 PM) may be disturbed. `check.sh` now stops whe
 
 - `mac/app/screens_tests.blood`: a made-up computer with four screens (3840x2160, a turned one of 1440x2560 at its left, 2560x1088 above it, 1600x1200 at its right) against the
   Mac app's own parts: session, decoder, pane, mouse, mailbox and state. The real host's session answers; the network is memory, the pictures are small clips, and the window is never shown.
-  It picks each screen and clicks: the click arrives on that screen within 1 % of the place, also right after the switch, when the shape is another one. A click beside the turned
-  picture, which was on the main one, isn't sent. A held key is let go. With a screen that takes half a second, the old picture stays and takes clicks. A screen that is pulled out leads to
+  It picks each screen and clicks: the click arrives on that screen within 1 % of the place, also in the first round with the new picture, when the shape is another one.
+  While the other computer has changed over and the old picture still stands here, a key goes down and a click is made in each round: every click arrives on the old screen, and once
+  the fingers are up nothing is down there. Without the hands' second `ReleaseAll` that fails with two keys left down. A click beside the turned
+  picture, which was on the main one, isn't sent. A key held from before is let go. With a screen that takes half a second, the old picture stays and takes clicks. A screen that is pulled out leads to
   the main one, and a question on the main screen goes back to the chosen one.
 - `apps/app`: what is offered for 1 to 16 screens in windows from 640 to 4000 points, the list, a slow switch and one that never comes, a break, and labels that are missing or double.
 - `apps/shots` draws 18 more states, with 1, 2, 3, 6 and 16 screens, in the three sizes, and in the smallest window too (640x480). It clicks on a screen's button, on the list and beside it.
+  Three more: the left screen as Windows' number 3, and the two answers about a newer version, which have a short form at 640 points.
 - **Not tried:** anything on Windows (only checked by the compiler, see [winview.md](winview.md)); a person clicking; the app's real window changing its size while the list is open;
   how long a switch takes with a real encoder.

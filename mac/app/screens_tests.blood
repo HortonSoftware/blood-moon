@@ -35,9 +35,11 @@ priv fn four() -> bloodmoon.wire.ScreenList {
 priv fn picture_of(number: u16) -> bloodmoon.picture.Size {
     match number { LEFT => of_size(360, 640), ABOVE => of_size(640, 272), RIGHT => of_size(320, 240), _ => of_size(640, 360) }
 }
+/// Twelve keys on the Mac, by their codes.
+priv const KEYS: [u16; 12] = [1, 2, 3, 5, 4, 38, 40, 37, 6, 7, 8, 9]
 priv fn clip_of(number: u16) -> str { match number { LEFT => "screen360x640", ABOVE => "screen640x272", RIGHT => "screen320x240", _ => "stripes709" } }
 
-/// What the other computer heard, and which screen it showed then.
+/// What the other computer heard, and on which screen: the one that a button names, and else the one that it showed then.
 @derive(Eq, Show)
 priv struct Heard { on: u16, what: bloodmoon.wire.InputEvent }
 
@@ -71,6 +73,8 @@ priv struct Bench {
     done: bool,
     /// How many rounds the picture has been there. The hands get the keys one round after it.
     lit: u64,
+    /// How many rounds the person typed and clicked while the next picture was on its way.
+    between: u64,
 }
 
 priv fn in_bench<R>(b: u64, f: (mut Bench) -> R) -> R { std.hot.with_box_mut<Bench, R>(b, f) }
@@ -116,7 +120,7 @@ priv fn Bench.other(mut b: Bench, now: u64) {
                 let down = what is .Key { down: true, .. } | .Button { down: true, .. }
                 b.down = b.down.filter({ x => x != name })
                 if down && name != "" { b.down.push(name) }
-                b.heard.push(Heard { on: b.on, what })
+                b.heard.push(Heard { on: if what is .Button { on, .. } { on } else { b.on }, what })
             }
             .ReleaseAll => b.down.clear()
             _ => ()
@@ -237,7 +241,30 @@ priv fn story(b: u64, board: u64, now: u64) needs { Post, std.Unsafe, bloodmoon.
             next(mut x, now)
         } })
         // At once: the first round in which the app knows of it and the pane was told its size.
-        2 => if shown == LEFT && size == picture_of(LEFT) {
+        2 => if on == LEFT && size == picture_of(MAIN) {
+            // The other computer has changed over, and the main screen's picture still stands here. The person goes on with it: another key in each
+            // round, which stays down, and a click. Beside the next picture that click is on nothing.
+            let n = in_bench<u64>(b, { mut x => { x.between += 1; x.between } })
+            if n <= KEYS.len() { key(b, 10, KEYS[n - 1]) }
+            click(b, 0.25, 0.25 * 450.0 / 600.0 + (32.0 + 59.0) / 600.0)
+        } else if shown == LEFT && size == picture_of(LEFT) {
+            in_bench<()>(b, { mut x => x.step += 1; x.step_us = now })
+            for c in KEYS { key(b, 11, c) }
+            let _ = hand_out(b)
+        }
+        // Nothing of that stays down, and each click was on the picture that the person saw.
+        3 => if since > 300_000 {
+            in_bench<()>(b, { mut x => {
+                let clicks = 0u64
+                for h in x.heard.clone() {
+                    if h.what is .Button { down: true, at, on, .. } {
+                        clicks += 1
+                        need(mut x, is_near(.Some((on, at.x.to_f64() / 65_536.0, at.y.to_f64() / 65_536.0)), MAIN, 0.25, 0.25), "between: ${h}")
+                    }
+                }
+                need(mut x, x.between > 0 && clicks > 0, "nothing was done between: ${x.between}")
+                need(mut x, x.down.is_empty(), "every finger is up, and still down there: ${x.down}")
+            } })
             in_bench<()>(b, { mut x => {
                 need(mut x, x.s.going is .None && x.s.is_live(), "still going")
                 next(mut x, now)
@@ -246,7 +273,7 @@ priv fn story(b: u64, board: u64, now: u64) needs { Post, std.Unsafe, bloodmoon.
             click(b, 0.25, 0.5)
             click(b, 0.5 + 319.5 / 800.0 * 0.25, (32.0 + 568.0 * 0.75) / 600.0)
         }
-        3 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) && since > 200_000 {
+        4 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) && since > 200_000 {
             need(mut x, is_near(x.pressed(), LEFT, 0.75, 0.75), "left: ${x.heard}")
             need(mut x, x.down.is_empty(), "held: ${x.down}")
             next(mut x, now)
@@ -255,11 +282,11 @@ priv fn story(b: u64, board: u64, now: u64) needs { Post, std.Unsafe, bloodmoon.
             need(mut x, x.pick_screen(ABOVE), "can't be picked")
         } })
         // Meanwhile the old picture stands and is still what the mouse works on.
-        4 => if since > 200_000 && since < 450_000 {
+        5 => if since > 200_000 && since < 450_000 {
             click(b, 0.5, (32.0 + 568.0 * 0.5) / 600.0)
             in_bench<()>(b, { mut x => { x.step += 1; need(mut x, shown == LEFT && going == .Some(ABOVE) && live, "the old one is gone") } })
         }
-        5 => if shown == ABOVE && size == picture_of(ABOVE) {
+        6 => if shown == ABOVE && size == picture_of(ABOVE) {
             in_bench<()>(b, { mut x => {
                 need(mut x, is_near(x.pressed(), LEFT, 0.5, 0.5), "meanwhile: ${x.heard}")
                 next(mut x, now)
@@ -267,14 +294,14 @@ priv fn story(b: u64, board: u64, now: u64) needs { Post, std.Unsafe, bloodmoon.
             // 800 by 340 points.
             click(b, 0.9, (32.0 + 114.0 + 340.0 * 0.1) / 600.0)
         }
-        6 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) {
+        7 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) {
             need(mut x, is_near(x.pressed(), ABOVE, 0.9, 0.1), "above: ${x.heard}")
             next(mut x, now)
             // Somebody pulls its cable out. Windows goes on with the main one.
             x.layout = bloodmoon.wire.ScreenList { screens: four().screens.filter({ s => s.number != ABOVE }) }
             x.capture()
         } })
-        7 => if shown == MAIN && size == picture_of(MAIN) {
+        8 => if shown == MAIN && size == picture_of(MAIN) {
             in_bench<()>(b, { mut x => {
                 need(mut x, x.s.screens.len() == 3 && x.s.going is .None && live, "unplugged: ${x.s.screens}")
                 need(mut x, x.pick_screen(RIGHT), "can't be picked")
@@ -282,20 +309,20 @@ priv fn story(b: u64, board: u64, now: u64) needs { Post, std.Unsafe, bloodmoon.
             } })
         }
         // An administrator question on the main screen, and its end.
-        8 => if shown == RIGHT && size == picture_of(RIGHT) { in_bench<()>(b, { mut x => { next(mut x, now); x.question = .Some(MAIN); x.capture() } }) }
-        9 => if shown == MAIN && size == picture_of(MAIN) {
+        9 => if shown == RIGHT && size == picture_of(RIGHT) { in_bench<()>(b, { mut x => { next(mut x, now); x.question = .Some(MAIN); x.capture() } }) }
+        10 => if shown == MAIN && size == picture_of(MAIN) {
             in_bench<()>(b, { mut x => { need(mut x, x.s.chosen == RIGHT && x.s.going is .None && live, "question"); next(mut x, now); x.question = .None; x.capture() } })
         }
-        10 => if shown == RIGHT && size == picture_of(RIGHT) {
+        11 => if shown == RIGHT && size == picture_of(RIGHT) {
             in_bench<()>(b, { mut x => next(mut x, now) })
             click(b, 0.5, (32.0 + 568.0 * 0.5) / 600.0)
         }
-        11 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) {
+        12 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) {
             need(mut x, is_near(x.pressed(), RIGHT, 0.5, 0.5), "right: ${x.heard}")
             next(mut x, now)
         } })
         // Some of its frames come through the decoder.
-        12 => if since > 300_000 { in_bench<()>(b, { mut x => { need(mut x, on == RIGHT && x.down.is_empty(), "end"); x.done = true } }) }
+        13 => if since > 300_000 { in_bench<()>(b, { mut x => { need(mut x, on == RIGHT && x.down.is_empty(), "end"); x.done = true } }) }
         _ => ()
     }
 }
@@ -326,7 +353,7 @@ test "four screens of other shapes are shown one after the other, and a click la
         let b = std.hot.box_new<Bench>(Bench {
             host: bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000 }, 9), to_host: [], to_viewer: [], layout: four(),
             wanted: .None, pick: bloodmoon.seams.ScreenPick.new(), question: .None, slow_us: 0, due_us: 0, on: 0, config: 0, frame: 0, heard: [], down: [], clips: move clips, s: move s, catcher, mail,
-            app: bloodmoon.mac.input.Classes.app(bloodmoon.mac.input.Classes.app_class()), window, step: 0, step_us: now, wrong: "", done: false, lit: 0,
+            app: bloodmoon.mac.input.Classes.app(bloodmoon.mac.input.Classes.app_class()), window, step: 0, step_us: now, wrong: "", done: false, lit: 0, between: 0,
         })
         provide { Quiet, Cable(b), Play(b, board), bloodmoon.hands.WindowInput(j.inbox), bloodmoon.mac.show.MetalThread(.Layer { layer, board }) } {
             provide { bloodmoon.desk.Reporter(j) } {

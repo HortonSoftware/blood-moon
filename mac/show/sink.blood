@@ -81,6 +81,8 @@ pub linear struct Screen {
     priv pointer: bloodmoon.wire.PointerPlace,
     /// The host's screen in its own pixels, which pointers are measured in. The picture may be smaller.
     priv screen: bloodmoon.picture.Size,
+    /// The number of that screen.
+    priv on: u16,
     priv events: std.VecDeque<bloodmoon.seams.SinkEvent>,
     /// Something changed since the last drawing.
     priv dirty: bool,
@@ -142,7 +144,7 @@ pub fn Screen.open(target: Target) -> Screen needs { std.Unsafe, Metal } fails {
     Screen {
         target, device: device.raw, queue: Metal.queue(device).raw, cache: need(cache, 4)?.raw, pipelines, block, texture,
         decoder: .None, held: .None, age: Age {}, busy: [], under_way: [], shapes: [],
-        pointer: bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }, screen: bloodmoon.picture.Size { width: 1, height: 1 }, events: std.VecDeque.new(),
+        pointer: bloodmoon.wire.PointerPlace { shape: 0, x: 0, y: 0 }, screen: bloodmoon.picture.Size { width: 1, height: 1 }, on: 0, events: std.VecDeque.new(),
         dirty: false, room: (0, 0), closed: false, drawings: 0, bell: 0,
     }
 }
@@ -201,13 +203,18 @@ pub fn Screen.start(mut s: Screen, stream: bloodmoon.wire.StreamConfig) needs { 
     s.set_decoder(move next)
     s.age.opened += 1
     s.screen = stream.screen
+    s.on = stream.on
     if s.target is .Layer { layer, board } {
         let space = Metal.color_space(if stream.color.transfer == .Srgb { Metal.srgb().read() } else { Metal.bt709().read() })
         Metal.set_color_space(Obj { raw: layer }, space)
         Metal.release(space)
+        // While there is an older picture the mouse belongs to that one: see `settle_frame`.
         Board.change(board) { mut b =>
-            b.picture_wide = stream.size.width
-            b.picture_high = stream.size.height
+            if b.picture_wide == 0 {
+                b.picture_wide = stream.size.width
+                b.picture_high = stream.size.height
+                b.on = stream.on.to_u32()
+            }
         }
     }
 }
@@ -269,7 +276,7 @@ pub fn Screen.collect(mut s: Screen) -> u64 needs { std.Unsafe, Metal, bloodmoon
 }
 
 /// A picture replaces the one that is held. A failure becomes an event.
-priv fn Screen.settle_frame(mut s: Screen, frame: u32, move picture: Result<bloodmoon.picture.Picture, bloodmoon.mac.decode.NoPicture>, last_good: u32) needs { Metal } {
+priv fn Screen.settle_frame(mut s: Screen, frame: u32, move picture: Result<bloodmoon.picture.Picture, bloodmoon.mac.decode.NoPicture>, last_good: u32) needs { std.Unsafe, Metal } {
     let held: Result<Held, bloodmoon.mac.decode.NoPicture> = match move picture { .Ok(p) => hold(move p), .Err(e) => .Err(e) }
     match held {
         .Ok(h) => {
@@ -279,6 +286,15 @@ priv fn Screen.settle_frame(mut s: Screen, frame: u32, move picture: Result<bloo
             }
             s.held = .Some(Held { fresh: s.age.flows || s.age.opened > s.age.before, screen: s.screen, ..h })
             s.dirty = true
+            // It is drawn next. From here on the mouse goes by its size and its screen.
+            if s.target is .Layer { board, .. } {
+                let on = s.on.to_u32()
+                Board.change(board) { mut b =>
+                    b.picture_wide = h.about.size.width
+                    b.picture_high = h.about.size.height
+                    b.on = on
+                }
+            }
         }
         .Err(.Late) => s.events.push_back(.Skipped { frame, decoded_us: 0 })
         .Err(_) => s.events.push_back(.Broken { frame, last_good })

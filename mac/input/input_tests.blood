@@ -159,12 +159,46 @@ test "after a new connection the host hears of Caps Lock and of fingers that sta
         bloodmoon.hands.tell_connection(h.news())
         // Shift is still down, and Caps Lock was switched on meanwhile. The button's end is for nobody.
         let _ = h.take(.Button { number: 0, down: false, flags: 0x30002 }, at(0.0, 0.0))
-        assert acts() == [.Event(.CapsLock(true))]
+        assert acts() == [.Event(.ReleaseAll), .Event(.CapsLock(true))]
         let _ = h.take(.Key { code: 0x00, down: true, flags: 0x30002 }, .None)
         assert acts() == [usage(0xE1, true), usage(0x04, true)]
         let _ = h.take(.Key { code: 0x00, down: false, flags: 0x30002 }, .None)
         let _ = h.take(.Modifier { code: 0x38, flags: 0x10000 }, .None)
         assert acts() == [usage(0x04, false), usage(0xE1, false)]
+    }
+}
+
+@target(os: "macos")
+test "what was pressed while another screen's picture came is let go of, and each click names the picture that it was on" {
+    let h = Hands.new()
+    let (one, other) = (bloodmoon.picture.Size { width: 8192, height: 8192 }, bloodmoon.picture.Size { width: 4096, height: 8192 })
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
+        h.see(one, 7, 0)
+        h.focus(true, 0)
+        let _ = acts()
+        // The session's thread has told the host to let go already, and we hear of the other screen only after these.
+        let _ = h.take(.Modifier { code: 0x38, flags: 0x20002 }, .None)
+        let _ = h.take(.Key { code: 0x00, down: true, flags: 0x20002 }, .None)
+        let _ = h.take(.Button { number: 0, down: true, flags: 0x20002 }, at(0.5, 0.5))
+        let middle = bloodmoon.wire.Spot { x: 32_768, y: 32_768 }
+        assert acts() == [usage(0xE1, true), usage(0x04, true), .Event(.Button { button: .Left, down: true, at: middle, on: 7 })]
+        bloodmoon.hands.tell_connection(h.news())
+        h.catch_up(0x20002)
+        assert acts()[0] == .Event(.ReleaseAll)
+        // The old picture still stands, so a click is on that one.
+        let _ = h.take(.Button { number: 1, down: true, flags: 0x20002 }, at(0.5, 0.5))
+        assert acts().contains(.Event(.Button { button: .Right, down: true, at: middle, on: 7 }))
+        // The other one is there. What is down would be dragged across.
+        h.see(other, 9, 0x20002)
+        assert acts()[0] == .Event(.ReleaseAll) && !h.holds()
+        let _ = h.take(.Button { number: 1, down: false, flags: 0x20002 }, at(0.5, 0.5))
+        let _ = h.take(.Key { code: 0x00, down: false, flags: 0x20002 }, .None)
+        assert acts().is_empty()
+        let _ = h.take(.Button { number: 0, down: true, flags: 0 }, at(0.5, 0.5))
+        assert acts().contains(.Event(.Button { button: .Left, down: true, at: middle, on: 9 }))
+        // Another size of the same screen changes nothing that is held.
+        h.see(one, 9, 0)
+        assert acts().is_empty() && h.holds()
     }
 }
 

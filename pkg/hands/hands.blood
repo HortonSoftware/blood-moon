@@ -85,16 +85,25 @@ pub struct Pointer {
     /// The size of the host's picture, and the last place of the pointer on it.
     priv size: bloodmoon.picture.Size,
     priv at: bloodmoon.wire.Spot,
+    /// Which of the host's screens that picture shows, or 0 while that isn't known.
+    priv on: u16,
     priv scroll_x: f64,
     priv scroll_y: f64,
 }
 
 pub fn Pointer.new(inbox: u64) -> Pointer {
-    Pointer { inbox, buttons: [], size: bloodmoon.picture.Size { width: 1, height: 1 }, at: bloodmoon.wire.Spot { x: 0, y: 0 }, scroll_x: 0.0, scroll_y: 0.0 }
+    Pointer { inbox, buttons: [], size: bloodmoon.picture.Size { width: 1, height: 1 }, at: bloodmoon.wire.Spot { x: 0, y: 0 }, on: 0, scroll_x: 0.0, scroll_y: 0.0 }
 }
 
 /// The size of the host's picture has changed.
 pub fn Pointer.set_size(mut p: Pointer, size: bloodmoon.picture.Size) { if size.is_usable() { p.size = size } }
+
+/// The picture that the person sees shows this screen of the host now. True when it showed another one before: then nothing may stay down.
+pub fn Pointer.set_screen(mut p: Pointer, on: u16) -> bool {
+    let was = p.on
+    p.on = on
+    was != 0 && on != 0 && was != on
+}
 
 /// The host has nothing down any more.
 pub fn Pointer.forget(mut p: Pointer) { p.buttons.clear() }
@@ -129,7 +138,7 @@ pub fn Pointer.settle(mut p: Pointer, pressed: u64) {
 priv fn Pointer.move_to(mut p: Pointer, place: Option<Point>) { if place is .Some(at) { p.at = spot(at.x, at.y, p.size) } }
 
 priv fn Pointer.tell_motion(p: Pointer) {
-    put(p.inbox, .Motion(bloodmoon.wire.Motion { at: p.at, scroll_x: p.scroll_x.to_i64(), scroll_y: p.scroll_y.to_i64() }))
+    put(p.inbox, .Motion(bloodmoon.wire.Motion { at: p.at, scroll_x: p.scroll_x.to_i64(), scroll_y: p.scroll_y.to_i64(), on: p.on }))
 }
 
 priv fn Pointer.press(mut p: Pointer, number: i64, down: bool) {
@@ -137,5 +146,5 @@ priv fn Pointer.press(mut p: Pointer, number: i64, down: bool) {
     let was = p.buttons.contains(number)
     if down == was { return () }
     if down { p.buttons.push(number) } else { p.buttons.retain({ b => b != number }) }
-    put(p.inbox, .Event(.Button { button, down, at: p.at }))
+    put(p.inbox, .Event(.Button { button, down, at: p.at, on: p.on }))
 }

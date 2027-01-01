@@ -94,12 +94,18 @@ pub fn Hands.only_look(mut h: Hands) { h.only_looks = true }
 /// For `bloodmoon.hands.tell_connection`.
 pub fn Hands.news(h: Hands) -> u64 { h.news }
 
-/// After the connection has come or gone, the host has nothing down and may not know about Caps Lock. Fingers that are still on
-/// a modifier press it again with the next key. A button has to be pressed again.
+/// After the connection has come or gone, or with another screen, the host has nothing down and may not know about Caps Lock.
 fn Hands.catch_up(mut h: Hands, flags: u64) {
     let now = bloodmoon.hands.read_news(h.news)
     if now == h.known { return () }
     h.known = now
+    h.start_over(flags)
+}
+
+/// Forgets what is down. Fingers that are still on a modifier press it again with the next key. A button has to be pressed again.
+/// What was pressed after the host let go and before we knew of it is down there, and its end would never be told. So the host lets go once more.
+priv fn Hands.start_over(mut h: Hands, flags: u64) {
+    bloodmoon.hands.put(h.inbox, .Event(.ReleaseAll))
     h.keyboard.host_released()
     h.pointer.forget()
     if h.focused {
@@ -125,6 +131,12 @@ priv fn Hands.send(h: Hands, acts: Vec<bloodmoon.keys.KeyAct>) -> bloodmoon.hand
 
 /// The size of the host's picture has changed.
 pub fn Hands.set_size(mut h: Hands, size: bloodmoon.picture.Size) { h.pointer.set_size(size) }
+
+/// The picture in the window has this size, and is of this screen of the host.
+pub fn Hands.see(mut h: Hands, size: bloodmoon.picture.Size, on: u16, flags: u64) {
+    if h.pointer.set_screen(on) { h.start_over(flags) }
+    h.set_size(size)
+}
 
 /// Tells it whether the window has the focus, with the modifier keys of this moment.
 pub fn Hands.focus(mut h: Hands, focused: bool, flags: u64) {
@@ -188,11 +200,11 @@ pub fn Hands.holds(h: Hands) -> bool { h.pointer.holds() }
 
 /// One round of the window's thread: takes the events that are there, waiting up to `seconds` for the first, and brings
 /// everything up to date.
-pub fn Hands.round(mut h: Hands, mut w: bloodmoon.mac.show.Window, size: bloodmoon.picture.Size, seconds: f64)
+pub fn Hands.round(mut h: Hands, mut w: bloodmoon.mac.show.Window, size: bloodmoon.picture.Size, seconds: f64, on: u16 = 0)
     needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
     let pool = bloodmoon.mac.show.Metal.pool_push()
     defer bloodmoon.mac.show.Metal.pool_pop(pool)
-    h.set_size(size)
+    h.see(size, on, Events.flags_now(Events.event_class()))
     let wait = seconds
     while w.next_event(wait) is .Some(event) {
         wait = 0.0

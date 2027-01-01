@@ -123,9 +123,7 @@ priv fn Session.refresh(mut s: Session, now: Showing) -> Around
     s.top = now.top
     s.live = now.live
     s.full = s.pane.is_full_screen()
-    let board = bloodmoon.mac.show.Board.look(s.pane.board())
-    s.hands.set_size(board.picture())
-    s.settle()
+    let board = s.settle()
     Around { full: s.full, covered: s.pane.covered(), board, between: s.pane.between() }
 }
 
@@ -134,12 +132,15 @@ pub fn next_ask(catcher: u64) -> Option<Ask> {
     std.hot.with_box_mut<Catcher, Option<Ask>>(catcher, { mut c => if c.asks.is_empty() { Option<Ask>.None } else { c.asks.try_remove(0) } })
 }
 
-/// The focus, and buttons that went up where no event told us.
-priv fn Session.settle(mut s: Session) needs { Events, bloodmoon.mac.show.Kit } {
+/// The picture that is there, the focus, and buttons that went up where no event told us.
+priv fn Session.settle(mut s: Session) -> bloodmoon.mac.show.Board needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
+    let board = bloodmoon.mac.show.Board.look(s.pane.board())
+    s.hands.see(board.picture(), board.on.to_u16(), Events.flags_now(Events.event_class()))
     s.hands.catch_up(Events.flags_now(Events.event_class()))
     s.hands.settle(Events.pressed(Events.event_class()))
     s.hands.focus(s.live && s.pane.has_focus(), Events.flags_now(Events.event_class()))
     if !s.hands.focused { s.pane.hide_cursor(false) }
+    board
 }
 
 fn Catcher.ask(mut c: Catcher, a: Ask) needs { Classes } {
@@ -163,19 +164,19 @@ priv fn Catcher.take(mut c: Catcher, event: u64) -> bool
 
 priv fn Session.take(mut s: Session, event: u64) -> (bloodmoon.hands.Wish, Option<bool>, bool)
     needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
-    s.settle()
+    let board = s.settle()
     let seen = see(event)
     // A modifier can come without a window.
     if !s.pane.owns(event) && !(s.hands.focused && seen is .Modifier { .. }) { return (.Nothing, .None, false) }
     match seen {
         .Other => (.Nothing, .None, false)
         .Key { .. } | .Modifier { .. } => if s.hands.focused { (s.hands.take(seen, .None), .None, true) } else { (.Nothing, .None, false) }
-        .Button { .. } | .Move { .. } | .Scroll { .. } => s.point(event, seen)
+        .Button { .. } | .Move { .. } | .Scroll { .. } => s.point(event, seen, board)
     }
 }
 
 /// The pointer: on the strip and on the window's frame it is this Mac's, and else the other computer's.
-priv fn Session.point(mut s: Session, event: u64, seen: Seen) -> (bloodmoon.hands.Wish, Option<bool>, bool)
+priv fn Session.point(mut s: Session, event: u64, seen: Seen, board: bloodmoon.mac.show.Board) -> (bloodmoon.hands.Wish, Option<bool>, bool)
     needs { std.Unsafe, Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Metal } {
     let (left, right, up, down) = s.pane.edges_of(event)
     let top: Option<bool> = if !s.full { .None } else if !s.top && up <= 1.0 && !s.hands.holds() { .Some(true) } else if s.top && up > s.strip + SLACK { .Some(false) } else { .None }
@@ -187,7 +188,8 @@ priv fn Session.point(mut s: Session, event: u64, seen: Seen) -> (bloodmoon.hand
         s.in_strip = true
         return (.Nothing, top, false)
     }
-    let place = s.pane.place_of(event)
+    // Place, size and screen are all of one picture, because the next one may come at any moment.
+    let place = s.pane.place_on(event, board)
     let wish = s.hands.take(seen, place)
     s.pane.hide_cursor(!s.hands.only_looks && is_on_picture(place))
     // The first event after the strip also goes to the window, so that no button there stays lit.

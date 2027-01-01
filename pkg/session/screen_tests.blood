@@ -123,6 +123,26 @@ test "a button pressed on the old picture while the host changes over isn't drag
     assert pressed
 }
 
+test "a click that names the screen it was on lands there, also when the next picture came meanwhile" {
+    let w = desk(GOOD, 0, 21)
+    assert ask(mut w, LEFT)
+    run(mut w, 1_000_000)
+    assert now_of(w).shown == LEFT
+    let now = w.now
+    let at = bloodmoon.wire.Spot { x: 7, y: 9 }
+    assert w.seats[0].viewer.input(.Button { button: .Left, down: true, at, on: MAIN }, now)
+    assert w.seats[0].viewer.input(.Button { button: .Left, down: false, at, on: MAIN }, now)
+    run(mut w, 100_000)
+    assert w.applied.contains(.Button { button: .Left, down: true, at, on: MAIN }) && w.held.is_empty()
+    assert w.seats[0].viewer.motion(bloodmoon.wire.Motion { at: bloodmoon.wire.Spot { x: 8, y: 9 }, scroll_x: 0, scroll_y: 0, on: MAIN }, now)
+    run(mut w, 100_000)
+    assert w.motions[w.motions.len() - 1].on == MAIN
+    // One without a name is on the screen that is shown.
+    assert click(mut w, true, 11) && click(mut w, false, 11)
+    run(mut w, 100_000)
+    assert w.applied.contains(.Button { button: .Left, down: true, at: bloodmoon.wire.Spot { x: 11, y: 9 }, on: LEFT })
+}
+
 test "what is scrolled on a screen that is gone doesn't come out on the next one" {
     let w = desk(GOOD, 0, 13)
     // The list is new, and the picture isn't yet.

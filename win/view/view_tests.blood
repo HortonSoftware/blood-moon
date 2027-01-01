@@ -116,11 +116,43 @@ test "after a break, buttons and keys begin again, and Caps Lock is told" {
     assert acts(g).is_empty()
     bloodmoon.hands.tell_connection(g.news)
     g.settle(1_000_000)
-    assert acts(g) == [event(.CapsLock(false))] && g.ours == 0
+    assert acts(g) == [event(.ReleaseAll), event(.CapsLock(false))] && g.ours == 0
     // Another program switched it here.
     g.caps = true
     g.settle(1_000_000)
     assert acts(g) == [event(.CapsLock(true))]
+}
+
+test "what was pressed while another screen's picture came is let go of, and each click names the picture that it was on" {
+    let board = bloodmoon.win.show.new_board()
+    let size = bloodmoon.picture.Size { width: 1600, height: 1200 }
+    bloodmoon.win.show.Board.change(board) { mut b => { b.picture = size; b.on = 7 } }
+    let g = Grip.new(bloodmoon.hands.new_inbox(), bloodmoon.hands.new_news(), 0, board)
+    g.reframe(bloodmoon.picture.Size { width: 1200, height: 948 }, 1.5, false)
+    g.follow(Wants { live: true, screen: true, strip: 32.0 }, size, 7)
+    g.begin_typing([])
+    let _ = acts(g)
+    // The session's thread has told the host to let go already, and we hear of the other screen only after these.
+    assert g.key(bloodmoon.keys.Stroke { scan: 0x1E, extended: false, virtual: 0x41, down: true }, 1) == Heard { stays: false }
+    let _ = g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true)
+    let before = acts(g)
+    assert before.contains(event(.Key { usage: 4, down: true })) && before.any({ a => a is .Event(.Button { down: true, on: 7, .. }) })
+    bloodmoon.hands.tell_connection(g.news)
+    g.settle(1_000_000)
+    assert acts(g)[0] == event(.ReleaseAll) && g.ours == 0
+    // The old picture still stands, so a click is on that one.
+    let _ = g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true)
+    assert acts(g).any({ a => a is .Event(.Button { down: true, on: 7, .. }) })
+    // The other one is there, and only the board knows it yet. What is down would be dragged across.
+    bloodmoon.win.show.Board.change(board) { mut b => { b.picture = bloodmoon.picture.Size { width: 1200, height: 1600 }; b.on = 9 } }
+    g.settle(1_000_000)
+    assert acts(g)[0] == event(.ReleaseAll) && g.ours == 0
+    let _ = g.point(.Button { number: 0, down: false }, 600, 498, 0, true)
+    let _ = g.key(bloodmoon.keys.Stroke { scan: 0x1E, extended: false, virtual: 0x41, down: false }, 2)
+    assert !acts(g).any({ a => a is .Event(.Button { .. }) || a is .Event(.Key { .. }) })
+    let _ = g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true)
+    let after = acts(g)
+    assert after.any({ a => a is .Event(.Button { down: true, on: 9, .. }) }) && !after.contains(event(.ReleaseAll))
 }
 
 test "messages become what the pointer does" {

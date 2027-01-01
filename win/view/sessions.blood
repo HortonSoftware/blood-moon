@@ -60,7 +60,7 @@ priv fn Sessions.start(mut s: Sessions, b: Begin) -> bool
     let .Ok(pane) = opened else { bloodmoon.win.capture.give_back(post); return false }
     pane.put(0, 0, NO_ROOM, false)
     let (board, inbox, news) = (bloodmoon.win.show.new_board(), bloodmoon.hands.new_inbox(), bloodmoon.hands.new_news())
-    let grip = std.hot.box_new_shared<Grip>(Grip.new(inbox, news, pane.handle()))
+    let grip = std.hot.box_new_shared<Grip>(Grip.new(inbox, news, pane.handle(), board))
     let job = bloodmoon.desk.Job { mail: s.mail, place: pane.handle(), board, inbox, news, session: b.session, address: b.address, how: s.how }
     std.ffi.MutPtr.from_raw<Post>(post).write(Post { job, grip, window: s.window })
     let caps = Sys.state(0x14) & 1 != 0

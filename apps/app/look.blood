@@ -242,7 +242,7 @@ priv fn strip(s: State, mut v: ui.View<Msg>) {
         let no_looks = s.looks && left < 30.0
         let no_answer = !no_looks && s.answer != .Nothing && left < text_wide(s.answer_text())
         if no_looks { let hot = v.style(words(14.0, PLAIN, HOT)); v.text_box("name", "Looking only", .Fill, .Fixed { pt: 20.0 }, hot) }
-        else { v.text_box("name", if no_answer { s.answer_text() } else if s.target is .Some(c) { c.name.clone() } else { "" }, .Fill, .Fixed { pt: 20.0 }, name) }
+        else { v.text_box("name", if no_answer { if left < text_wide(s.answer_text()) - 16.0 { s.short_answer() } else { s.answer_text() } } else if s.target is .Some(c) { c.name.clone() } else { "" }, .Fill, .Fixed { pt: 20.0 }, name) }
         if s.answer != .Nothing && !no_answer && !no_looks { answer(s, mut v) }
         if s.looks && !no_looks { let look = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..words(14.0, PLAIN, HOT) }); v.text("looks", "Looking only", look) }
         match s.offer(v.width()) {

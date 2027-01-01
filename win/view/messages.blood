@@ -113,7 +113,7 @@ priv fn point(grip: u64, window: u64, message: u32, w: u64, l: i64, doing: Doing
         y = (at >> 32).to_u32().to_i32()
     }
     let front = Sys.front() == window
-    let found = in_grip<Found>(grip, { mut g => g.point(doing, x, y, pressed_in(w), front) })
+    let found = in_grip<Found>(grip, { mut g => { g.look(); g.point(doing, x, y, pressed_in(w), front) } })
     if found.capture { let _ = Sys.capture(window) }
     if found.release { let _ = Sys.release() }
     if found.hide { let _ = bloodmoon.win.show.Desk.set_cursor(0) }

@@ -539,6 +539,36 @@ test "a switch is asked for once, and only one that takes long is worth a word" 
     assert s.going is .None
 }
 
+test "the buttons stand as the screens do, whatever Windows calls them" {
+    let s = live_with([screen(1, 1, 0, 1920, 1080), screen(2, 2, 1920, 1920, 1080), screen(3, 3, -1920, 1920, 1080)], 1)
+    assert [s.screen_word(i) for i in 0..3u64] == ["Screen 3", "Screen 1", "Screen 2"]
+    // Two above each other: the upper one is first.
+    let low = bloodmoon.wire.ScreenInfo { top: 1080, is_main: false, ..screen(5, 1, 0, 1920, 1080) }
+    told(mut s, [low, screen(6, 2, 0, 1920, 1080)], 6, 0)
+    assert s.screens[0].number == 6 && s.screens[1].number == 5
+    // Without labels they are counted from the left.
+    told(mut s, [screen(7, 0, 0, 1920, 1080), screen(8, 0, -1920, 1920, 1080)], 7, 0)
+    assert s.screens[0].number == 8 && s.screen_word(0) == "Screen 1"
+}
+
+test "after a quick second choice the first one's picture doesn't end the wait" {
+    let s = live_with(many(3), 100)
+    assert step(mut s, .Screen { number: 101 }) is .Some(_) && step(mut s, .Screen { number: 102 }) is .Some(_)
+    for _ in 0..SLOW { let _ = step(mut s, .Beat) }
+    told(mut s, many(3), 101, 102)
+    assert s.shown == 101 && s.going == .Some(102) && s.slow_screen() == "Screen 3"
+    told(mut s, many(3), 102, 102)
+    assert s.going is .None && s.slow_screen() == ""
+}
+
+test "the answer about a newer version has a form for the smallest window" {
+    let s = live_with(many(3), 100)
+    for a in [Answer.UpToDate, .NoAnswer, .Newer] {
+        s.answer = a
+        assert text_wide(s.short_answer()) - 16.0 <= strip_room(s, 640.0) - screens_wide(s, 640.0)
+    }
+}
+
 test "a screen that is pulled out while it is shown leads to the main one" {
     let s = live_with(many(3), 100)
     told(mut s, many(3), 102, 102)

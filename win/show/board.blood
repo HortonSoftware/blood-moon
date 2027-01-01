@@ -10,10 +10,12 @@ pub struct Board {
     pub picture: bloodmoon.picture.Size,
     /// The picture's: the one that is there is from before a break, a restart of the host's screen or a time without one.
     pub old: bool,
+    /// The picture's: which of the other computer's screens it shows, or 0 while that isn't known. It changes together with the size.
+    pub on: u16,
 }
 
 pub fn new_board() -> u64 {
-    std.hot.box_new_shared<Board>(Board { closed: false, picture: bloodmoon.picture.Size { width: 0, height: 0 }, old: false })
+    std.hot.box_new_shared<Board>(Board { closed: false, picture: bloodmoon.picture.Size { width: 0, height: 0 }, old: false, on: 0 })
 }
 
 /// Works on it. The other thread holds it for a moment at most, so this tries until it is free.

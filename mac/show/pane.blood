@@ -123,8 +123,8 @@ pub fn Pane.refresh(mut p: Pane, inset: f64) needs { std.Unsafe, Kit, Metal } {
 }
 
 /// Where an event happened on the picture: see `Window.place_of`.
-pub fn Pane.place_of(p: Pane, event: u64) -> Option<Point> needs { std.Unsafe, Kit, Metal } {
-    let b = Board.look(p.board)
+/// `b` is the board that it is worked out with.
+pub fn Pane.place_on(p: Pane, event: u64, b: Board) -> Option<Point> needs { Kit } {
     if b.picture_wide == 0 || b.pixels_wide == 0 { return .None }
     let frame = Kit.frame(Obj { raw: p.view })
     place_in(Kit.place(Obj { raw: event }), frame.height, p.scale, fit(b.picture(), b.pixels_wide.to_f64(), b.pixels_high.to_f64()))

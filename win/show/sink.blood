@@ -53,6 +53,8 @@ priv struct Stage {
     config: u16 = 0,
     /// The host's screen in its own pixels, which pointers are measured in.
     screen: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 1, height: 1 },
+    /// The number of that screen.
+    on: u16 = 0,
     held: Option<Held> = .None,
     waiting: Option<Waiting> = .None,
     pointer: Option<bloodmoon.wire.PointerPlace> = .None,
@@ -163,11 +165,7 @@ priv fn fault_of_open(mut s: Stage, stream: bloodmoon.wire.StreamConfig) -> Opti
     stop_stream(mut s)
     s.config = stream.config
     s.screen = stream.screen
-    // The mouse belongs to the new screen from here on, which may have another shape, and its first picture is still to come. Before the very
-    // first picture the board says that there is none.
-    if s.place is .Inside { board, .. } {
-        Board.change(board) { mut b => if b.picture.width != 0 { b.picture = stream.size } }
-    }
+    s.on = stream.on
     try {
         if s.window is .None {
             s.window = .Some(match s.place { .Own { title, visible } => Window.open(title, stream.size, visible)?, .Inside { window, .. } => Window.borrow(window)? })
@@ -284,8 +282,9 @@ priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
         }
         .Taken => {
             if s.place is .Inside { board, .. } {
-                let size = held.about.size
-                Board.change(board) { mut b => b.picture = size }
+                // From here on the mouse goes by this picture's size and screen. Until now it belonged to the one before.
+                let (size, on) = (held.about.size, s.on)
+                Board.change(board) { mut b => { b.picture = size; b.on = on } }
             }
             if s.waiting is .Some(f) { s.events.push_back(.Shown { frame: f.frame, decoded_us: f.decoded_us, shown_us: bloodmoon.seams.PacketClock.now_us() }) }
             s.waiting = .None

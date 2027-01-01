@@ -269,15 +269,15 @@ pub fn Viewer.clock_doubt(v: Viewer) -> Option<u64> { if time_best(v.timing) is 
 /// The next thing for the app, or `.None`.
 pub fn Viewer.next_event(mut v: Viewer) -> Option<ViewerEvent> { v.events.pop_front() }
 
-/// A key, button or text. A button belongs to the screen that is shown. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
+/// A key, button or text. A button belongs to the screen that it names, which is the one that the person saw, or without a name to the one that is shown. False when it wasn't taken: there is no connection, or this viewer only looks. Nothing typed
 /// while the connection is away is sent later.
 pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64) -> bool {
     watch(mut v, now_us)
     if v.stage != .Connected || v.settings.view_only { return false }
     if !can_send(.Viewer, bloodmoon.wire.VERSION, .Input(bloodmoon.wire.InputBatch { first: 1, items: [event.clone()] })) { return false }
     if v.input.items.len() >= MAX_WAITING { lose(mut v, now_us); return false }
-    if event is .Button { button, down, at, .. } {
-        let on = v.screens.shown
+    if event is .Button { button, down, at, on: named } {
+        let on = if named != 0 { named } else { v.screens.shown }
         // A pointer place from before the click must not be sent after it.
         if v.motion.value is .Some(m) { v.motion.value = .Some(bloodmoon.wire.Motion { at, on, ..m }) }
         out_push(mut v.input, .Button { button, down, at, on })
@@ -287,7 +287,7 @@ pub fn Viewer.input(mut v: Viewer, event: bloodmoon.wire.InputEvent, now_us: u64
     true
 }
 
-/// Where the pointer is on the screen that is shown, and how far it has scrolled in all since the app began to count. False as for `input`.
+/// Where the pointer is on the screen that `m` names, or else on the one that is shown, and how far it has scrolled in all since the app began to count. False as for `input`.
 pub fn Viewer.motion(mut v: Viewer, m: bloodmoon.wire.Motion, now_us: u64) -> bool {
     watch(mut v, now_us)
     let most = bloodmoon.wire.MAX_SCROLL
@@ -297,7 +297,7 @@ pub fn Viewer.motion(mut v: Viewer, m: bloodmoon.wire.Motion, now_us: u64) -> bo
     v.scroll_seen = (m.scroll_x, m.scroll_y)
     if v.stage != .Connected || v.settings.view_only { return false }
     v.scroll = (std.num.clamp(v.scroll.0 + x, -most, most), std.num.clamp(v.scroll.1 + y, -most, most))
-    newest_set(mut v.motion, bloodmoon.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1, on: v.screens.shown }, now_us)
+    newest_set(mut v.motion, bloodmoon.wire.Motion { at: m.at, scroll_x: v.scroll.0, scroll_y: v.scroll.1, on: if m.on != 0 { m.on } else { v.screens.shown } }, now_us)
     true
 }
 
