@@ -61,7 +61,7 @@ The AI PC was taken by other work from 3:18 PM on, before the list in the test m
 - This program killed while keys are down.
 - AltGr and dead keys with a layout that has them. Right Alt itself goes over.
 - The wheel, dragging out of the window, the side buttons.
-- The program itself (`win/app`) with both branches: it was built, and its list showed the trial's host, but no session was opened in it.
+- The program itself (`win/app`) with both branches: a build of it with the stand-in decoder was made and never started. The window of `r7/list`, without this picture, showed the trial's host in its list.
 - A card that is lost while a picture runs, a second screen with another scale, real frames over a real network, and hours of use.
 - **AMD and Intel cards: there is none here.** The decoder asks for the standard DXVA modes for HEVC and nothing of NVIDIA's. Where 4:4:4 isn't offered, the next try is 4:2:0, then H.264, for which
   there is no decoder, and then a message. That way was tested without a card only.
