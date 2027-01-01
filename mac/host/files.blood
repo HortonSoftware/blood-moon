@@ -5,7 +5,10 @@
 /// | `wish` | the window, and the host for `off` | whether the person wants this Mac shared |
 /// | `status` | the host, at each change and every second | how it is |
 /// | `running` | nobody | nothing. The host holds a lock on it, which goes when its process does |
-/// | `registered` | the window | the version that launchd was given last |
+/// | `registered` | the window | the version that launchd was given last, and where it lay |
+/// | `ask` | the window at each click for on, and the host | which permissions macOS may still be asked for |
+/// | `renewed` | the host | when it last ended so that a new process has the permissions |
+/// | `window.log` | the window | how the switch was, each time that changed |
 namespace bloodmoon.mac.host
 
 /// What launchd calls the host, its description in the bundle, and the word that makes the app's program the host.

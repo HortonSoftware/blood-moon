@@ -1,0 +1,123 @@
+/// The two permissions, on the host's side: macOS remembers the program that asked. It is asked once for each time the person turns the switch on, and never at a
+/// sign-in or after a crash. Then the host goes on looking, because a program isn't told.
+///
+///     let permits = Permits.new(folder)
+///     match permits.round(now) {          // in each round, and for the first time before the socket is opened
+///         .Yes => share
+///         .Missing(what) => share nothing, and say `.Missing(what)`
+///         .Renew => end with `.Allowed`
+///     }
+namespace bloodmoon.mac.host
+
+@derive(Copy, Eq, Show)
+pub enum Permit {
+    Yes,
+    Missing(bloodmoon.app.Permission),
+    /// Both are there now, and may count only for a new process.
+    Renew,
+}
+
+pub service Rights {
+    /// Whether this process has it. It may keep its first answer for as long as it lives.
+    fn has(what: bloodmoon.app.Permission) -> bool
+    /// Whether a new process would have it. It starts one, and waits for it.
+    fn has_anew(what: bloodmoon.app.Permission) -> bool
+    /// Lets macOS ask the person, and doesn't wait for them. Whoever said no before isn't asked again, and has to go to System Settings.
+    fn ask(what: bloodmoon.app.Permission)
+}
+
+/// How often to look, and how soon after an end for a new process there may be another one.
+priv const LOOK_NS: u64 = 2_000_000_000
+priv const AGAIN_NS: u64 = 60_000_000_000
+
+pub struct Permits {
+    priv folder: str,
+    priv next: u64,
+    priv last: Permit,
+    /// One of them was missing for this process.
+    priv lacked: bool,
+}
+pub fn Permits.new(folder: str) -> Permits { Permits { folder: folder.clone(), next: 0, last: .Missing(.Screen), lacked: false } }
+
+pub fn Permits.round(mut p: Permits, now: u64) -> Permit needs { std.sys.Fs, Rights } {
+    if now < p.next { return p.last }
+    p.next = now + LOOK_NS
+    p.last = p.look(now)
+    p.last
+}
+
+priv fn Permits.look(mut p: Permits, now: u64) -> Permit needs { std.sys.Fs, Rights } {
+    let here: Option<bloodmoon.app.Permission> = .None
+    for what in [bloodmoon.app.Permission.Screen, .Keys] {
+        if Rights.has(what) { continue }
+        p.lacked = true
+        if !Rights.has_anew(what) { ask_once(p.folder, what); return .Missing(what) }
+        if here is .None { here = .Some(what) }
+    }
+    if !p.lacked { return .Yes }
+    // Both are there. But if the process before this one already ended for that and it still isn't so here, then not again right away.
+    let before: Option<u64> = try std.num.parse_u64(get(p.folder, "renewed").replace("\n", ""))
+    let early = before is .Some(at) && at <= now && now - at < AGAIN_NS
+    if !early && put(p.folder, "renewed", "$now\n") { return .Renew }
+    match here { .Some(what) => .Missing(what), .None => .Missing(.Screen) }
+}
+
+/// For the person's click: what may be asked for from now on.
+priv fn ask_anew(folder: str) -> bool needs { std.sys.Fs } { put(folder, "ask", "screen\n") }
+
+/// It is noted first. What can't be noted isn't asked, or it would be asked at each start.
+priv fn ask_once(folder: str, what: bloodmoon.app.Permission) needs { std.sys.Fs, Rights } {
+    let left = get(folder, "ask")
+    let may = match what { .Screen => left == "screen\n", .Keys => left == "screen\n" || left == "keys\n", .Background => false }
+    if may && put(folder, "ask", if what == .Screen { "keys\n" } else { "nothing\n" }) { Rights.ask(what) }
+}
+
+/// The word that makes the app's program say what a new process may do, by its exit code alone: this, and 1 for the screen and 2 for the keys. It asks nobody.
+pub const MAY_WORD: str = "may"
+priv const MAY_CODE: u8 = 80
+pub fn be_may() -> u8 needs { Cg } { MAY_CODE + (if Cg.sees() { 1 } else { 0 }) + (if Cg.presses() { 2 } else { 0 }) }
+
+pub shareable extern service Cg {
+    fn sees() -> bool = "CGPreflightScreenCaptureAccess"
+    fn presses() -> bool = "CGPreflightPostEventAccess"
+    /// **(asks the person)**, both.
+    fn ask_to_see() -> bool = "CGRequestScreenCaptureAccess"
+    fn ask_to_press() -> bool = "CGRequestPostEventAccess"
+}
+
+/// `program` is the app's own.
+pub layer SystemRights(move program: str): Rights needs { Cg, std.sys.Process } {
+    fn has(what: bloodmoon.app.Permission) -> bool { match what { .Screen => Cg.sees(), .Keys => Cg.presses(), .Background => true } }
+    fn has_anew(what: bloodmoon.app.Permission) -> bool {
+        let c = std.sys.command(program)
+        std.sys.arg(mut c, MAY_WORD)
+        c.stderr = .Null
+        std.sys.timeout(mut c, 3_000_000_000)
+        let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
+        ran is .Ok(o) && !o.timed_out && o.status is .Code(n) && code_has(n.to_i64(), what)
+    }
+    fn ask(what: bloodmoon.app.Permission) { let _ = match what { .Screen => Cg.ask_to_see(), .Keys => Cg.ask_to_press(), .Background => false } }
+}
+/// Any other code is a program that didn't get that far, and that is a no.
+priv fn code_has(code: i64, what: bloodmoon.app.Permission) -> bool {
+    let bits = code - MAY_CODE.to_i64()
+    if bits < 0 || bits > 3 { return false }
+    match what { .Screen => bits & 1 != 0, .Keys => bits & 2 != 0, .Background => false }
+}
+
+/// This Mac's version, or `.None` when the system doesn't say.
+pub shareable extern service Sysctl { fn read(name: std.ffi.CStr, @ptr mut into: [u8], mut len: u64, new: u64, new_len: u64) -> i32 = "sysctlbyname" }
+pub fn macos() -> Option<bloodmoon.app.MacOs> needs { Sysctl } {
+    let into: [u8; 32] = [0; 32]
+    let len: u64 = 32
+    if Sysctl.read(c"kern.osproductversion", mut into, mut len, 0, 0) != 0 || len < 2 || len > 32 { return .None }
+    let read: Result<str, std.Malformed> = try std.text.from_utf8(into[0..len - 1].to_vec())
+    match read { .Ok(text) => macos_from(text), .Err(_) => .None }
+}
+priv fn macos_from(text: str) -> Option<bloodmoon.app.MacOs> {
+    let parts = text.split(".")
+    let major: Option<u64> = try std.num.parse_u64(parts[0])
+    let minor: Option<u64> = if parts.len() > 1 { try std.num.parse_u64(parts[1]) } else { .Some(0) }
+    if major? > 1000 || minor? > 1000 { return .None }
+    .Some(bloodmoon.app.MacOs { major: major?.to_u32(), minor: minor?.to_u32() })
+}

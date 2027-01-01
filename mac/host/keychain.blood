@@ -1,0 +1,159 @@
+/// Where the owner is kept: one item in the login Keychain. Only the person's click writes it, and nothing here ever lets macOS ask the person.
+namespace bloodmoon.mac.host
+
+/// What came of keeping the owner.
+@derive(Copy, Eq, Show)
+pub enum Saved {
+    Yes,
+    /// Tailscale doesn't say whose Mac this is.
+    NoAnswer,
+    /// The Keychain is locked.
+    Closed,
+    /// There is such an item of a program with another signature, and only that one or the person can take it away.
+    Taken,
+    /// Apple's number for anything else.
+    Refused(i64),
+}
+
+/// One item of the Keychain.
+pub service Chest {
+    /// Puts it in place of the one that is there. Zero, or Apple's number for what went wrong.
+    fn put(text: str) -> i64
+    fn get() -> Result<str, i64>
+}
+
+/// `SecBase.h`
+priv const NOT_FOUND: i64 = -25300
+priv const MAY_NOT_ASK: i64 = -25308
+priv const HAS_TO_ASK: i64 = -25315
+/// "The user name or passphrase you entered is not correct." A locked Keychain says this when nobody may be asked (macOS 27.2.1), and so does reading another program's item.
+priv const LOCKED: i64 = -25293
+/// "Invalid attempt to change the owner of this item": removing another program's item.
+priv const NOT_OURS: i64 = -25244
+/// Ours: what was read isn't what was written, or isn't text.
+priv const ODD: i64 = -1
+
+priv const OWNER_FIRST: str = "bloodmoon owner 1"
+
+priv fn owner_text(o: bloodmoon.who.Owner) -> str { "$OWNER_FIRST\n${o.user}\n${o.control}\n" }
+
+/// Reads a whole one, and nothing else. `bloodmoon.who` looks at the server's name once more, for each caller.
+priv fn owner_from(text: str) -> Option<bloodmoon.who.Owner> {
+    let lines = text.split("\n")
+    if lines.len() != 4 || lines[0] != OWNER_FIRST || lines[2] == "" || lines[3] != "" { return .None }
+    let number: Option<u64> = try std.num.parse_u64(lines[1])
+    let user = number?
+    // The same number in another way of writing isn't ours.
+    if user == 0 || "$user" != lines[1] { return .None }
+    .Some(bloodmoon.who.Owner { user, control: lines[2].clone() })
+}
+
+/// The window's side. It counts only when the same can be read again.
+pub layer ChestKeep: OwnerKeep needs { Chest, bloodmoon.who.LocalApi } {
+    fn keep() -> Saved {
+        let .Some(owner) = bloodmoon.who.read_owner() else { return .NoAnswer }
+        let text = owner_text(owner)
+        let put = Chest.put(text)
+        if put != 0 { return saved_from(put) }
+        match Chest.get() { .Ok(now) => if now == text { .Yes } else { .Refused(ODD) }, .Err(n) => saved_from(n) }
+    }
+}
+priv fn saved_from(n: i64) -> Saved { match n { MAY_NOT_ASK | HAS_TO_ASK | LOCKED => .Closed, NOT_OURS => .Taken, _ => .Refused(n) } }
+
+/// The host's side.
+pub layer ChestKept: OwnerKept needs { Chest } {
+    fn kept() -> Kept {
+        match Chest.get() {
+            .Ok(text) => match owner_from(text) { .Some(o) => .Owner(o), .None => .None }
+            .Err(NOT_FOUND) => .None
+            .Err(_) => .Closed
+        }
+    }
+}
+
+/// Apple's calls. Objects are plain numbers, and each that we make is let go.
+pub shareable extern service Keys {
+    /// For this whole process: no question of the Keychain's reaches the person, and the call fails instead.
+    fn may_ask(yes: u8) -> i32 = "SecKeychainSetUserInteractionAllowed"
+    fn add(item: u64, result: u64) -> i32 = "SecItemAdd"
+    fn find(query: u64, mut result: u64) -> i32 = "SecItemCopyMatching"
+    fn delete(query: u64) -> i32 = "SecItemDelete"
+    @c_symbol("kSecClass") fn class() -> std.ffi.Ptr<u64>
+    @c_symbol("kSecClassGenericPassword") fn password() -> std.ffi.Ptr<u64>
+    @c_symbol("kSecAttrService") fn service() -> std.ffi.Ptr<u64>
+    @c_symbol("kSecAttrAccount") fn account() -> std.ffi.Ptr<u64>
+    @c_symbol("kSecAttrLabel") fn label() -> std.ffi.Ptr<u64>
+    @c_symbol("kSecValueData") fn value() -> std.ffi.Ptr<u64>
+    @c_symbol("kSecReturnData") fn return_data() -> std.ffi.Ptr<u64>
+    @c_symbol("kCFBooleanTrue") fn yes() -> std.ffi.Ptr<u64>
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn key_kind() -> std.ffi.Ptr<u8>
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn value_kind() -> std.ffi.Ptr<u8>
+    fn dictionary(allocator: u64, room: i64, keys: u64, values: u64) -> u64 = "CFDictionaryCreateMutable"
+    fn set(d: u64, key: u64, value: u64) = "CFDictionarySetValue"
+    fn text(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn data(allocator: u64, bytes: [u8]) -> u64 = "CFDataCreate"
+    fn data_len(d: u64) -> i64 = "CFDataGetLength"
+    fn data_at(d: u64) -> u64 = "CFDataGetBytePtr"
+    fn data_kind() -> u64 = "CFDataGetTypeID"
+    fn kind(o: u64) -> u64 = "CFGetTypeID"
+    fn release(o: u64) = "CFRelease"
+}
+
+/// The item's name in the Keychain. The host and the window have to give the same one.
+pub fn chest_name() -> str { "${bloodmoon.product.BUNDLE_ID}.owner" }
+
+/// The item `name` in the login Keychain. The program that made it may read it, and macOS knows that by the signature, so a new version may too.
+pub layer LoginKeychain(move name: str): Chest needs { std.Unsafe, Keys } {
+    fn put(text: str) -> i64 {
+        let _ = Keys.may_ask(0)
+        // A new one, and not the old one changed: that could be another program's, with a list of its own of who may read it.
+        let old = item(name)
+        let gone = Keys.delete(old).to_i64()
+        Keys.release(old)
+        if gone != 0 && gone != NOT_FOUND { return gone }
+        let new = item(name)
+        defer Keys.release(new)
+        put_text(new, Keys.label().read(), bloodmoon.product.NAME)
+        let data = Keys.data(0, std.bytes.of_str(text))
+        Keys.set(new, Keys.value().read(), data)
+        Keys.release(data)
+        Keys.add(new, 0).to_i64()
+    }
+    fn get() -> Result<str, i64> {
+        let _ = Keys.may_ask(0)
+        let query = item(name)
+        defer Keys.release(query)
+        Keys.set(query, Keys.return_data().read(), Keys.yes().read())
+        let found: u64 = 0
+        let said = Keys.find(query, mut found).to_i64()
+        if said != 0 { return .Err(said) }
+        if found == 0 { return .Err(ODD) }
+        defer Keys.release(found)
+        if Keys.kind(found) != Keys.data_kind() { return .Err(ODD) }
+        let (from, len) = (Keys.data_at(found), Keys.data_len(found))
+        // Ours is a short line or three.
+        if from == 0 || len <= 0 || len > 1000 { return .Err(ODD) }
+        let bytes: Vec<u8> = []
+        for i in 0..len.to_u64() { bytes.push(std.ffi.Ptr.from_raw<u8>(from + i).read()) }
+        let read: Result<str, std.Malformed> = try std.text.from_utf8(bytes)
+        match read { .Ok(text) => .Ok(text), .Err(_) => .Err(ODD) }
+    }
+}
+/// What names it, for each of the three calls.
+priv fn item(name: str) -> u64 needs { std.Unsafe, Keys } {
+    let d = Keys.dictionary(0, 0, Keys.key_kind().raw(), Keys.value_kind().raw())
+    Keys.set(d, Keys.class().read(), Keys.password().read())
+    put_text(d, Keys.service().read(), name)
+    put_text(d, Keys.account().read(), "Tailscale")
+    d
+}
+priv fn put_text(d: u64, key: u64, text: str) needs { Keys } {
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(text)
+        let .Ok(c) = made else { return }
+        let s = Keys.text(0, c, 0x0800_0100)
+        if s == 0 { return }
+        Keys.set(d, key, s)
+        Keys.release(s)
+    }
+}
