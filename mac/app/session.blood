@@ -12,7 +12,7 @@ priv fn run(j: bloodmoon.desk.Job) needs {
 } {
     // Without it a busy Mac lets packets wait here. When macOS says no, the session goes on at the highest ordinary class.
     let promised = bloodmoon.mac.threads.promise_time(4000, 1500)
-    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(bloodmoon.desk.settings(j), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
+    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(bloodmoon.desk.settings(j, true), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
     match watched {
         .Ok(r) => if j.how >= bloodmoon.desk.MEASURE { std.sys.Stdio.eprintln("time promised by macOS: $promised\n${r.text()}${bloodmoon.mac.show.SinkMeter.sink_times().text()}") }
         .Err(_) => bloodmoon.desk.post(j.mail, .NoNetwork { session: j.session })

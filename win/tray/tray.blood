@@ -149,7 +149,7 @@ pub fn open_window_in(folder: str) -> bool needs { Shell } {
     // By its full path, and more than 32 means that it was started.
     Shell.open(0, 0, std.sys.utf8_to_utf16_nul("${folder}\\${bloodmoon.win.door.window_file()}"), 0, 0, 1) > 32
 }
-pub const NO_WINDOW: str = "${bloodmoon.product.NAME} can't be opened. Open its setup again."
+pub const NO_WINDOW: str = "${bloodmoon.product.NAME} can't be opened. Download its setup and open it."
 
 /// Has Windows run the icon's task, so that the task knows about it and starts it again when it is gone. Nothing happens when it is there.
 pub fn start_icon() needs { std.sys.Env, std.sys.Process } {
@@ -342,7 +342,7 @@ priv fn open_menu(window: u64, at: u64) needs { std.Unsafe, Shell, bloodmoon.win
     let _ = Shell.add_line(menu, 0x800, 0, [0u16])
     let _ = Shell.add_line(menu, if off { 0 } else { 0x8 }, TOGGLE, menu_text("Share this PC"))
     let _ = Shell.add_line(menu, if is_set(d.checking) { 0x3 } else { 0 }, CHECK, menu_text("Check for updates"))
-    let _ = Shell.add_line(menu, 0, QUIT, menu_text("Quit"))
+    let _ = Shell.add_line(menu, 0, QUIT, menu_text(quit_words(off)))
     let point = bloodmoon.win.capture.block(8)
     if point == 0 { return }
     defer bloodmoon.win.capture.give_back(point)

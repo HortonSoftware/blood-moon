@@ -349,7 +349,7 @@ priv fn tailscale() -> Tail needs { bloodmoon.who.LocalApi } {
 /// What would make installing useless. `.None` when all is there. For viewing only it needs no encoder.
 priv fn obstacle(views: bool) -> Option<Say>
     needs { bloodmoon.who.LocalApi, bloodmoon.win.capture.Win, bloodmoon.win.capture.Call, std.Unsafe } {
-    if !views { if bloodmoon.win.encode.try_encoder() is .Some(f) { return .Some(no_encoder(f)) } }
+    if !views { if bloodmoon.win.encode.try_encoder() is .Some(f) { return .Some(no_encoder(f, false)) } }
     if tailscale() == .Missing { return .Some(no_tailscale()) }
     .None
 }
@@ -363,9 +363,14 @@ priv fn by_hand(t0: Told, p: Places) -> u8
     let t = t0.clone()
     let install = t.what == .Install
     let before = fact(p, false)
+    let asked = false
     if install && !before.service && (!before.files || before.window) {
         // Nothing here shares yet. Without a card it still can show other computers.
-        if bloodmoon.win.encode.try_encoder() is .Some(f) { if !is_old_driver(f) { t.views = true } }
+        if bloodmoon.win.encode.try_encoder() is .Some(f) {
+            t.views = true
+            // That one can be mended, so the person decides.
+            if is_old_driver(f) { if show(no_encoder(f, true)) != 0 { return 1 }; asked = true }
+        }
     }
     if install {
         if obstacle(t.views) is .Some(s) {
@@ -373,7 +378,7 @@ priv fn by_hand(t0: Told, p: Places) -> u8
             return 1
         }
     }
-    if show(if install { ask_install(before.files, t.views) } else { ask_remove() }) != 0 { return 0 }
+    if !asked && show(if install { ask_install(before.files, t.views) } else { ask_remove(before.service) }) != 0 { return 0 }
     // This process belongs to the person, and the administrator's may not.
     if install { if bloodmoon.win.door.data_folder() is .Some(folder) { bloodmoon.win.tray.forget_quit(folder) } }
     let word = if install { "install" } else { "remove" }
@@ -384,7 +389,7 @@ priv fn by_hand(t0: Told, p: Places) -> u8
         // They know, because it was them.
         .Refused => return 0
         .NotStarted => failed(done, "Windows didn't start it.")
-        .Ended(0) => if install { installed(tailscale() == .Ready, bloodmoon.who.runs_unattended() ?? true, t.views, !admin) } else {
+        .Ended(0) => if install { installed(tailscale() == .Ready, bloodmoon.who.runs_unattended() ?? true, t.views, !admin, is_off()) } else {
             forget(p)
             removed(bloodmoon.who.read_blocks(bloodmoon.win.door.blocks_file(bloodmoon.win.door.kept_folder(p.to))) != .Some([]))
         }
@@ -395,6 +400,9 @@ priv fn by_hand(t0: Told, p: Places) -> u8
     if show(end) == 0 && end.buttons.len() == 2 { let _ = bloodmoon.win.tray.open_window_in(p.to) }
     if end.bad { 1 } else { 0 }
 }
+
+/// Sharing was turned off here before. An update leaves that as it is.
+priv fn is_off() -> bool needs { bloodmoon.who.Win } { bloodmoon.win.door.ask_host(.State) is .Some(f) && f.off }
 
 /// The device behind an address or an ID that a person typed.
 fn device_of(word: str) -> Option<str> needs { bloodmoon.seams.Door } {

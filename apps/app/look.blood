@@ -52,6 +52,7 @@ priv fn why_word(why: Why) -> str {
         .NoAnswer => "No answer"
         .Version => "Needs an update"
         .NoPicture => "No picture"
+        .NoDecoder => "Can't decode the picture here"
         .Blocked => "Blocked there"
         .Stopped => "Stopped there"
         .NoNetwork => "No network"
@@ -345,12 +346,13 @@ priv fn adding(s: State, mut v: ui.View<Msg>) {
                 button(mut v, "copy", if s.copied { "Copied" } else { "Copy" }, wide_of("Copied"), KEY, 14.0, false, .CopySite)
             }
             number_line(mut v, "3", "It appears in the list by itself.")
+            number_line(mut v, "", "To be shared, it needs an NVIDIA card, and \"Share this PC\" turned on.")
             let gone = s.hidden()
             if !gone.is_empty() {
                 let quiet = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }, ..words(14.0, PLAIN, QUIET) })
                 v.text("removed", "Removed from the list", quiet)
                 // At most as high as the window has room for, and then half a row shows that there are more.
-                let most = std.f32.max(std.f32.floor((high - 330.0) / PANEL_ROW), 3.0) - 0.5
+                let most = std.f32.max(std.f32.floor((high - 362.0) / PANEL_ROW), 3.0) - 0.5
                 let rows = gone.len().to_f32()
                 v.scroll("gone", ui.Box { h: .Fixed { pt: (if rows > most { most } else { rows }) * PANEL_ROW } }) { mut v =>
                     for i in 0..gone.len() {
@@ -431,9 +433,10 @@ priv fn numbers(s: State, mut v: ui.View<Msg>) {
         for l in bloodmoon.choice.LINES { button(mut v, "$l", if l == 0 { "Full" } else { "${l}p" }, (room - 3.0 * APART) / 4.0, 26.0, 13.0, n.lines == l, .Lines(l)) }
     }
     number_row(mut v, "Video") { mut v =>
-        let rest = room - 2.0 * APART - 98.0
+        let rest = if s.h264 { (room - 2.0 * APART - 98.0) / 2.0 } else { room - APART - 98.0 }
         for c in [bloodmoon.wire.Codec.Hevc444, .Hevc420, .H264] {
-            button(mut v, codec_word(c), codec_word(c), if c == .Hevc444 { 98.0 } else { rest / 2.0 }, 26.0, 13.0, n.codec == c, .Codec(c))
+            if c == .H264 && !s.h264 { continue }
+            button(mut v, codec_word(c), codec_word(c), if c == .Hevc444 { 98.0 } else { rest }, 26.0, 13.0, n.codec == c, .Codec(c))
         }
     }
 }

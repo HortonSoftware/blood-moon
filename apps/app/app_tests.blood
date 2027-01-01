@@ -121,13 +121,36 @@ test "a computer that says nothing gives up after a while, and a second try is a
 test "each end has its own words" {
     for (news, stage) in [
         (bloodmoon.view.News.Ended(.TakenOver), Stage.Taken), (.Ended(.Blocked), .Failed(.Blocked)), (.Ended(.Stopping), .Failed(.Stopped)),
-        (.Refused(.Version), .Failed(.Version)), (.Refused(.Codec), .Failed(.NoPicture)), (.SinkFailed(.NoDecoder), .Failed(.NoPicture)),
+        (.Refused(.Version), .Failed(.Version)), (.Refused(.Codec), .Failed(.NoDecoder)), (.SinkFailed(.NoDecoder), .Failed(.NoDecoder)),
     ] {
         let s = some()
         let _ = step(mut s, .Open { at: 0 })
         assert hear(mut s, .News { session: 1, news: news.clone() }) is .Some(.End)
         assert s.stage == stage
     }
+}
+
+test "a codec that can't be shown isn't the end, and the next one gets its own time" {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false, version: 4 } })
+    for _ in 0..PATIENCE - 1 { let _ = step(mut s, .Beat) }
+    assert hear(mut s, .News { session: 1, news: .Unfit(.Hevc444) }) is .None
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    for _ in 0..PATIENCE - 1 { assert step(mut s, .Beat) is .None }
+    let _ = hear(mut s, .Picture { session: 1 })
+    assert s.is_live()
+}
+
+test "the strip shows by itself for a while in full screen, and takes the pointer as long" {
+    let s = bloodmoon.app.State { stage: .Live { lost: false }, full: true, hint: 2 }
+    assert s.has_strip() && s.strip() == STRIP && s.has_hands()
+    let _ = step(mut s, .Beat)
+    assert s.has_strip()
+    let _ = step(mut s, .Beat)
+    assert !s.has_strip() && s.strip() == 0.0
+    let _ = step(mut s, .Beat)
+    assert s.hint == 0
 }
 
 test "the strip takes room in a window and none in full screen" {

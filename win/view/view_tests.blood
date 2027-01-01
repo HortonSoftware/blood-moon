@@ -155,6 +155,57 @@ test "what was pressed while another screen's picture came is let go of, and eac
     assert after.any({ a => a is .Event(.Button { down: true, on: 9, .. }) }) && !after.contains(event(.ReleaseAll))
 }
 
+test "the pointer goes back to Windows when its button was forgotten: after a break, and with another screen" {
+    for breaks in [true, false] {
+        let g = ready()
+        assert g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true).capture
+        if breaks { bloodmoon.hands.tell_connection(g.news); g.settle(1_000_000) } else {
+            g.see(bloodmoon.picture.Size { width: 1600, height: 1200 }, 7)
+            g.see(bloodmoon.picture.Size { width: 1600, height: 1200 }, 9)
+        }
+        assert g.ours == 0 && g.captured
+        let up = g.point(.Button { number: 0, down: false }, -50, 2000, 0, true)
+        assert up.release && !g.captured && !g.point(.Move, 600, 498, 0, true).release
+        // And the next one begins anew.
+        assert g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true).capture && g.let_go().1 && !g.let_go().1
+    }
+    // Somebody else took it, so nothing is given back.
+    let g = ready()
+    let _ = g.point(.Button { number: 0, down: true }, 600, 498, LEFT, true)
+    g.lost_pointer()
+    assert !g.let_go().1
+}
+
+test "a key that was let through on purpose is no lost hook, and any other one is" {
+    let g = ready()
+    // The left Ctrl was down before the window came to the front, and repeats.
+    g.begin_typing([0xA2])
+    assert g.key(bloodmoon.keys.Stroke { scan: 0x1D, extended: false, virtual: 0xA2, down: true }, 1).stays
+    g.came_through(0x11)
+    // Sleep is on no keyboard of the other computer.
+    assert g.key(bloodmoon.keys.Stroke { scan: 0x5F, extended: true, virtual: 0x5F, down: true }, 1).stays
+    g.came_through(0x5F)
+    assert !g.lost_hook
+    assert !g.key(bloodmoon.keys.Stroke { scan: 0x1E, extended: false, virtual: 0x41, down: true }, 1).stays
+    g.came_through(0x41)
+    assert g.lost_hook
+    // Let go of and pressed again, Ctrl belongs to the other computer like any key.
+    g.begin_typing([0xA2])
+    let _ = g.key(bloodmoon.keys.Stroke { scan: 0x1D, extended: false, virtual: 0xA2, down: false }, 1)
+    assert !g.key(bloodmoon.keys.Stroke { scan: 0x1D, extended: false, virtual: 0xA2, down: true }, 1).stays
+    g.came_through(0x11)
+    assert g.lost_hook
+}
+
+test "the strip shows the way out when full screen begins over a picture, and not over the list" {
+    let s = bloodmoon.app.State { full: true }
+    assert begins_full(s) == 0
+    s.stage = .Live { lost: false }
+    assert begins_full(s) == bloodmoon.app.HINT
+    s.full = false
+    assert begins_full(s) == 0
+}
+
 test "messages become what the pointer does" {
     assert doing_of(0x20B, 0x0001_0020) == .Some(.Button { number: 3, down: true }) && doing_of(0x20C, 0x0002_0000) == .Some(.Button { number: 4, down: false })
     assert doing_of(0x20A, 0xFF88_0000) == .Some(.Wheel { x: 0.0, y: -120.0 }) && doing_of(0x20E, 0x0078_0000) == .Some(.Wheel { x: 120.0, y: 0.0 })

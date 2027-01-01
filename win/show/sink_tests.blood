@@ -1,0 +1,41 @@
+namespace bloodmoon.win.show
+
+priv const SMALL: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 640, height: 360 }
+priv const COLORS: bloodmoon.picture.Color = bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }
+priv fn stage(place: Place) -> Stage { Stage { place: place.clone(), images: [], events: std.VecDeque.new() } }
+
+@target(os: "windows")
+test "a picture counts as the first one also while the window is minimised" {
+    provide { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.capture.WinClock } {
+        let board = new_board()
+        let s = stage(.Inside { window: 0, board })
+        s.on = 3
+        // Without a window there is as little room as in a minimised one.
+        s.held = .Some(Held { handle: .D3d11 { texture: 0, slice: 0 }, about: bloodmoon.picture.About { size: SMALL, coded: SMALL, layout: .Nv12, color: COLORS } })
+        s.waiting = .Some(Waiting { frame: 1, decoded_us: 5 })
+        assert redraw(mut s) is .None
+        assert Board.look(board).picture == SMALL && Board.look(board).on == 3
+        assert s.events.pop_front() == .Some(.Skipped { frame: 1, decoded_us: 5 })
+    }
+}
+
+/// On this computer's real card, with a window that is never shown.
+@target(os: "windows")
+test "a card that is lost while nothing moves is replaced, and a complete picture is asked for" {
+    provide { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.capture.WinClock } {
+        let s = stage(.Own { title: "test", visible: false })
+        let stream = bloodmoon.wire.StreamConfig { config: 1, codec: .Hevc420, size: SMALL, screen: SMALL, rate: 60, color: COLORS }
+        assert fault_of_open(mut s, stream) is .None && s.works is .Some(_)
+        s.newest = 8
+        lose_card(mut s)
+        assert s.works is .None && s.decoder is .None && s.events.pop_front() == .Some(.Broken { frame: 8, last_good: 0 })
+        // One that builds on the lost ones is no use, and isn't taken for a missing decoder.
+        let f = bloodmoon.wire.Frame { config: 1, frame: 9, base: 8, shown_us: 1, encoded_us: 2, data: [0, 0, 1, 2] }
+        assert show_frame(mut s, f) == .Some(.System { code: 0 })
+        // A complete one brings the card back. This one is nonsense, so it is only called broken.
+        assert show_frame(mut s, bloodmoon.wire.Frame { frame: 10, base: 0, ..f }) is .None
+        assert s.works is .Some(_) && s.decoder is .Some(_) && s.events.pop_front() == .Some(.Broken { frame: 10, last_good: 0 })
+        stop_works(mut s)
+        if s.window is .Some(w) { let old = w; old.close() }
+    }
+}

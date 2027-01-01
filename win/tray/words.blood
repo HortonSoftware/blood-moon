@@ -11,9 +11,12 @@ pub fn status(off: bool, doing: bloodmoon.win.door.Doing, name: Option<str>) -> 
         .Connected => if name is .Some(n) { "${n} is connected" } else { "A device is connected" }
         .NoEncoder => "No NVIDIA video encoder found"
         .PortTaken => "Another program uses port ${bloodmoon.product.PORT}"
-        .Stopped => "Not running. Open its setup again."
+        .Stopped => "Not running. Download the setup and open it."
     }
 }
+
+/// The menu's last line. Without the icon nothing is shared, and at the next sign-in both are back.
+priv fn quit_words(off: bool) -> str { if off { "Quit until next sign-in" } else { "Stop sharing until next sign-in" } }
 
 /// What the person hears after asking for a newer version, and whether there is one.
 pub fn answer(found: Option<bloodmoon.update.Version>) -> (str, bool) {

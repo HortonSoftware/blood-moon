@@ -5,6 +5,7 @@ Package {
     name: "bloodmoon.desk"
     caps: []
     test_caps: [.Stdio]
+    test_deps: [Dep { name: "bloodmoon.sim" }]
     deps: [
         Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" },
         Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.update" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.session" },

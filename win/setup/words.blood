@@ -16,17 +16,18 @@ priv fn ask_install(is_there: bool, views: bool) -> Say {
         text: if views { ONLY_VIEWS.clone() } else { WARNING.clone() }, buttons: [if is_there { "Update" } else if views { "Install for viewing" } else { "Install" }, "Cancel"], bad: false,
     }
 }
-priv fn ask_remove() -> Say {
-    Say { head: "Remove ${bloodmoon.product.NAME}?", text: "You can no longer open your other computers from here, and they can't open this one.", buttons: ["Remove", "Cancel"], bad: false }
+/// `shares`: other devices can open this computer.
+priv fn ask_remove(shares: bool) -> Say {
+    Say { head: "Remove ${bloodmoon.product.NAME}?", text: if shares { "You can no longer open your other computers from here, and they can't open this one." } else { "You can no longer open your other computers from here." }, buttons: ["Remove", "Cancel"], bad: false }
 }
 
 /// How it ended. `address` says whether Tailscale has one for this computer, and `unattended` whether it runs before anybody signs in. `opens`: the
-/// first button opens the window.
-priv fn installed(address: bool, unattended: bool, views: bool, opens: bool) -> Say {
+/// first button opens the window. `off`: the person had turned sharing off, and that stays.
+priv fn installed(address: bool, unattended: bool, views: bool, opens: bool, off: bool) -> Say {
     let text = if views {
         if address { "You can open your other computers from here now." } else { "Sign in to Tailscale, and you can open your other computers from here." }
-    } else if address { "Your other devices can open this computer now." } else { "Sign in to Tailscale, and your other devices can open this computer." }
-    if !unattended && !views { text.push("\n\nTo open it before you sign in to Windows, turn on \"Run unattended\" in Tailscale's menu next to the clock, under Preferences.") }
+    } else if off { "Sharing is still off. You can turn it on in ${bloodmoon.product.NAME}." } else if address { "Your other devices can open this computer now." } else { "Sign in to Tailscale, and your other devices can open this computer." }
+    if !unattended && !views && !off { text.push("\n\nTo open it before you sign in to Windows, turn on \"Run unattended\" in Tailscale's menu next to the clock, under Preferences.") }
     Say { head: "${bloodmoon.product.NAME} is installed", text, buttons: if opens { ["Open ${bloodmoon.product.NAME}", "Close"] } else { ["Close"] }, bad: false }
 }
 /// `list` says whether devices are still blocked.
@@ -56,17 +57,18 @@ priv fn failed(what: str, why: str) -> Say { Say { head: "${bloodmoon.product.NA
 /// The driver is older than the interface that we use.
 priv fn is_old_driver(f: bloodmoon.win.capture.Fault) -> bool { f.step == .NvencVersion || (f.step == .NvencSession && f.code == 15) }
 
-/// Why there would be nothing to see from this computer.
-priv fn no_encoder(f: bloodmoon.win.capture.Fault) -> Say {
+/// Why there would be nothing to see from this computer. `may_view`: nothing here shares yet, so with an old driver it can be installed for viewing too.
+priv fn no_encoder(f: bloodmoon.win.capture.Fault, may_view: bool) -> Say {
     let old = is_old_driver(f)
     Say {
         head: if old { "The NVIDIA driver is too old" } else { "No NVIDIA video encoder found" },
-        text: if old { "Update the driver, then open this setup again." } else {
+        text: if old && may_view { OLD_VIEWS.clone() } else if old { "Update the driver, then open this setup again." } else {
             "${bloodmoon.product.NAME} needs an NVIDIA graphics card that can encode video, and its driver."
         },
-        buttons: ["Close"], bad: true,
+        buttons: if old && may_view { ["Install for viewing", "Close"] } else { ["Close"] }, bad: true,
     }
 }
+priv const OLD_VIEWS: str = "To share this screen, update the driver, then open this setup again. Without that you can still see and control your other computers from here."
 priv fn no_tailscale() -> Say {
     Say {
         head: "Tailscale isn't running on this computer", text: "Install it and sign in, then open this setup again."

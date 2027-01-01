@@ -37,12 +37,15 @@ priv fn new_calls() -> u64 {
     }
 }
 
+/// The thread at the other end takes its part out of it once, so this tries until it is free.
+priv fn in_calls<R>(calls: u64, f: (mut std.sync.Channel<u64>) -> R) -> R { loop { if std.hot.try_with_box_mut<std.sync.Channel<u64>, R>(calls, f) is .Some(r) { return r } } }
+
 priv fn in_box(sessions: u64, f: (mut Sessions) -> ()) { std.hot.with_box_mut<Sessions, ()>(sessions, f) }
 priv fn in_sessions<R>(v: Viewer, f: (mut Sessions) -> R) -> R { std.hot.with_box_mut<Sessions, R>(v.sessions, f) }
 
 /// Lets the window look at what is new.
 priv fn Viewer.call(v: Viewer) {
-    if v.caller != 0 { std.hot.with_box_mut<std.sync.Channel<u64>, ()>(v.calls, { mut c => { let _ = c.try_send(0) } }) }
+    if v.caller != 0 { in_calls<()>(v.calls, { mut c => { let _ = c.try_send(0) } }) }
 }
 
 /// The handle of `ui`'s window, as soon as it is there. Before that nothing can be opened.
@@ -75,17 +78,23 @@ pub fn Viewer.round(mut v: Viewer, mut s: bloodmoon.app.State) -> bool {
     if changed {
         s.full = full
         if !full { s.top = false }
+        s.hint = begins_full(s)
     }
     let (grip, board) = in_sessions<(u64, u64)>(v, { mut x => if x.current() is .Some(i) { (x.running[i].grip, x.running[i].job.board) } else { (0u64, 0u64) } })
     if grip == 0 { return changed }
     let b = bloodmoon.win.show.Board.look(board)
+    let was = s.has_screen()
     if bloodmoon.desk.see_picture(mut s, b.picture.is_usable(), b.old) { changed = true }
+    if !was && s.has_screen() { s.hint = begins_full(s) }
     let wants = Wants { grip, live: s.has_hands() && v.has_keys, screen: s.has_screen(), strip: s.strip().to_f64(), top: s.top || s.has_sheet() }
     in_grip<()>(grip, { mut g => g.follow(wants, b.picture, b.on) })
     if wants != v.wants { v.call() }
     v.wants = wants
     changed
 }
+
+/// Every key goes to the other computer, so the strip shows the way out for a moment.
+priv fn begins_full(s: bloodmoon.app.State) -> u64 { if s.full && s.has_screen() { bloodmoon.app.HINT } else { 0 } }
 
 /// What the person asked of this program while the other computer had the keys, such as `.Leave` or `.Top(true)`. The oldest first.
 pub fn Viewer.next_wish(mut v: Viewer) -> Option<bloodmoon.app.Msg> {
@@ -98,7 +107,7 @@ pub fn Viewer.next_wish(mut v: Viewer) -> Option<bloodmoon.app.Msg> {
 pub fn Viewer.close(mut v: Viewer) needs { bloodmoon.win.capture.Win } {
     in_sessions<()>(v, { mut s => { s.begins.clear(); s.end() } })
     if v.caller == 0 { return }
-    std.hot.with_box_mut<std.sync.Channel<u64>, ()>(v.calls, { mut c => c.close() })
+    in_calls<()>(v.calls, { mut c => c.close() })
     let _ = bloodmoon.win.capture.Win.wait(v.caller, CLOSE_MS + 500)
     let _ = bloodmoon.win.capture.Win.close(v.caller)
     v.caller = 0

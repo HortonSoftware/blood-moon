@@ -1,0 +1,121 @@
+/// The whole way of one connection: a host's session, the viewer's loop, the mailbox, and the app that the person sees. Only the network, the decoder and the
+/// window are made up. Each round is one millisecond.
+namespace bloodmoon.desk
+
+priv const FAR: u16 = 24_870
+
+priv struct Ends { host: bloodmoon.session.Host, rounds: u64 = 0, streams: u16 = 0, codec: bloodmoon.wire.Codec = .H264, frame: u32 = 0, base: u32 = 0, next_us: u64 = 0 }
+priv fn new_ends() -> std.sync.Shared<std.sync.Mutex<Ends>> {
+    let codecs = bloodmoon.wire.CodecSet.new().with(.Hevc420).with(.Hevc444).with(.H264)
+    std.sync.Shared.new_mutex<Ends>(Ends { host: bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs, bits_per_second: 40_000_000 }, 9) })
+}
+
+/// The host, between two rounds of the viewer.
+layer FarEnd(rounds: u64): Showing needs { bloodmoon.sim.ClockControl, bloodmoon.sim.NetControl, bloodmoon.seams.PacketClock } {
+    let ends: std.sync.Shared<std.sync.Mutex<Ends>> = new_ends()
+    fn is_closed() -> bool {
+        bloodmoon.sim.ClockControl.advance(1000)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let arrived = bloodmoon.sim.NetControl.take_sent()
+        let (out, over) = std.sync.Shared.with_mutex<Ends, (Vec<Vec<u8>>, bool)>(ends, { mut e => (e.play(arrived, now), e.rounds > rounds) })
+        for p in out { bloodmoon.sim.NetControl.deliver(std.sys.SocketAddr.localhost(FAR), p) }
+        over
+    }
+}
+priv fn Ends.play(mut e: Ends, arrived: Vec<bloodmoon.sim.Parcel>, now: u64) -> Vec<Vec<u8>> {
+    e.rounds += 1
+    for p in arrived { e.host.receive(std.sys.SocketAddr.localhost(5000), p.packet, now) }
+    while e.host.next_event() is .Some(what) {
+        match what {
+            .Ask { caller } => e.host.answer(caller, .Allowed { device: "viewer" }, now)
+            .Start(w) => {
+                e.codec = if w.codecs.contains(.Hevc444) { .Hevc444 } else if w.codecs.contains(.Hevc420) { .Hevc420 } else { .H264 }
+                e.streams += 1
+                e.base = 0
+                e.next_us = now
+                let size = bloodmoon.picture.Size { width: 64, height: 64 }
+                let _ = e.host.stream(bloodmoon.wire.StreamConfig { config: e.streams, codec: e.codec, size, screen: size, rate: 60, color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb } })
+            }
+            .BuildOn(n) => e.base = n
+            _ => ()
+        }
+    }
+    if e.streams > 0 && now >= e.next_us {
+        e.next_us += bloodmoon.sim.FRAME_US
+        e.frame += 1
+        e.host.frame(bloodmoon.wire.Frame { config: e.streams, frame: e.frame, base: e.base, shown_us: now - 900, encoded_us: now - 100, data: bloodmoon.sim.pattern(e.frame, 2000) }, now)
+        e.base = e.frame
+    }
+    let out: Vec<Vec<u8>> = []
+    let packet: Vec<u8> = []
+    while e.host.next_packet(now, mut packet) is .Some(_) { out.push(packet.clone()) }
+    out
+}
+
+/// What the card of this computer lacks: a decoder for these, and for `never` it has one that gives no picture.
+@derive(Copy)
+priv struct Lacks { codecs: bloodmoon.wire.CodecSet, never: bool = false }
+priv struct Screen { shown: Vec<bloodmoon.wire.Codec>, codec: bloodmoon.wire.Codec = .H264, events: std.VecDeque<bloodmoon.seams.SinkEvent> }
+priv fn new_screen() -> std.sync.Shared<std.sync.Mutex<Screen>> { std.sync.Shared.new_mutex<Screen>(Screen { shown: [], events: std.VecDeque.new() }) }
+
+/// It tells the app of its first picture, as the board does.
+layer Card(lacks: Lacks, mail: u64, session: u64): bloodmoon.seams.ViewerSink needs { bloodmoon.seams.PacketClock, Bell } {
+    let screen: std.sync.Shared<std.sync.Mutex<Screen>> = new_screen()
+    fn open(stream: bloodmoon.wire.StreamConfig) fails { bloodmoon.seams.SinkError } {
+        if lacks.codecs.contains(stream.codec) && !lacks.never { fail .NoDecoder }
+        std.sync.Shared.with_mutex<Screen, ()>(screen, { mut s => s.codec = stream.codec })
+    }
+    fn show(move frame: bloodmoon.wire.Frame) fails { bloodmoon.seams.SinkError } {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let number = frame.frame
+        let first = std.sync.Shared.with_mutex<Screen, bool>(screen, { mut s =>
+            if lacks.codecs.contains(s.codec) { s.events.push_back(.Broken { frame: number, last_good: 0 }); false } else {
+                s.events.push_back(.Shown { frame: number, decoded_us: now, shown_us: now })
+                s.shown.push(s.codec)
+                s.shown.len() == 1
+            }
+        })
+        if first { post(mail, .Picture { session }) }
+    }
+    fn pointer(_place: bloodmoon.wire.PointerPlace) { () }
+    fn shape(move _image: bloodmoon.wire.PointerImage) { () }
+    fn status(_now: bloodmoon.wire.HostStatus) { () }
+    fn poll() -> Option<bloodmoon.seams.SinkEvent> { std.sync.Shared.with_mutex<Screen, Option<bloodmoon.seams.SinkEvent>>(screen, { mut s => s.events.pop_front() }) }
+}
+/// As `Reporter` does it.
+layer Passes(mail: u64): bloodmoon.view.Watcher needs { Showing, Bell } {
+    fn should_stop() -> bool { Showing.is_closed() }
+    fn hear(news: bloodmoon.view.News) { post(mail, .News { session: 1, news: news.clone() }) }
+}
+priv layer NoHands: bloodmoon.seams.ViewerInput { fn poll() -> Option<bloodmoon.seams.ViewerAct> { .None } }
+
+/// Opens the computer with everything that Windows offers, lets the app hear all the news, and gives how it stands then. It stops hearing when it ends the session.
+priv fn connect(lacks: Lacks) -> bloodmoon.app.State {
+    let mail = open_mail(0)
+    let s = bloodmoon.app.State { stage: .Connecting, session: 1 }
+    let j = Job { mail, place: 0, board: 0, inbox: 0, news: bloodmoon.hands.new_news(), session: 1, address: 0, how: CONTROL }
+    provide { NoBell, bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, NoHands } {
+        provide { Card(lacks, mail, 1), FarEnd(20_000) } { provide { Passes(mail) } {
+            let _ = try bloodmoon.view.watch(settings(j, false), std.sys.SocketAddr.localhost(FAR), 5, 1000)
+        } }
+    }
+    for n in in_mail<Vec<bloodmoon.app.Note>>(mail, { mut m => std.mem.replace(mut m.notes, []) }) {
+        let _ = bloodmoon.app.hear(mut s, n)
+        if s.session != 1 { break }
+    }
+    s
+}
+
+test "a card without 4:4:4 connects all the same, and the person hears nothing of it" {
+    let none = bloodmoon.wire.CodecSet.new()
+    for lacks in [Lacks { codecs: none }, Lacks { codecs: none.with(.Hevc444) }, Lacks { codecs: none.with(.Hevc444), never: true }] {
+        let s = connect(lacks)
+        // The test's own end comes last, and it comes while the picture is there.
+        assert s.stage == .Failed(.Stopped) && s.welcome
+    }
+}
+
+test "a card without any decoder says so" {
+    let s = connect(Lacks { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc444).with(.Hevc420) })
+    assert s.stage == .Failed(.NoDecoder)
+}

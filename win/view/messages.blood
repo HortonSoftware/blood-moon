@@ -3,7 +3,7 @@ namespace bloodmoon.win.view
 
 /// Nothing is down any more, and this computer's pointer is back. For the window's thread.
 priv fn let_go(grip: u64) needs { Sys, bloodmoon.win.show.Desk } {
-    let (hidden, held) = in_grip<(bool, bool)>(grip, { mut g => { let held = g.ours != 0; (g.let_go(), held) } })
+    let (hidden, held) = in_grip<(bool, bool)>(grip, { mut g => g.let_go() })
     if hidden { arrow() }
     if held { let _ = Sys.release() }
 }
@@ -79,9 +79,9 @@ pub fn on_message(window: u64, message: u32, w: u64, l: i64, _id: u64, frame: u6
             0x06 => if w & 0xFFFF == 0 { let_go(grip) }
             0x08 => let_go(grip)
             // WM_CAPTURECHANGED: somebody else has the pointer.
-            0x215 => if l.to_u64() != window { let_go(grip) }
-            // WM_KEYDOWN and WM_SYSKEYDOWN, which the hook should have had. Keys from before the focus come this way too, and then a new hook does no harm.
-            0x100 | 0x104 => if !is_local(w) { in_grip<()>(grip, { mut g => g.lost_hook = g.typing }) }
+            0x215 => if l.to_u64() != window { in_grip<()>(grip, { mut g => g.lost_pointer() }); let_go(grip) }
+            // WM_KEYDOWN and WM_SYSKEYDOWN, which the hook should have had.
+            0x100 | 0x104 => if !is_local(w) { in_grip<()>(grip, { mut g => g.came_through(w) }) }
             _ => ()
         }
         let answer = Sys.usual(window, message, w, l)

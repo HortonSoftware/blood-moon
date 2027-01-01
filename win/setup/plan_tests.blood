@@ -294,14 +294,20 @@ test "setup says that other devices get full control before it does anything, an
         let s = ask_install(there, false)
         assert s.text == WARNING && s.text.contains("fully control this computer") && s.buttons.len() == 2 && s.buttons[1] == "Cancel"
     }
-    assert installed(true, true, false, true).text != installed(false, true, false, true).text && installed(true, false, false, true).text.contains("Run unattended")
-    assert installed(true, true, false, true).buttons == ["Open Blood Moon", "Close"] && installed(true, true, false, false).buttons == ["Close"]
+    assert installed(true, true, false, true, false).text != installed(false, true, false, true, false).text && installed(true, false, false, true, false).text.contains("Run unattended")
+    assert installed(true, true, false, true, false).buttons == ["Open Blood Moon", "Close"] && installed(true, true, false, false, false).buttons == ["Close"]
+    // Whoever turned sharing off must not read that others can open it.
+    assert installed(true, false, false, true, true).text.starts_with("Sharing is still off.") && !installed(true, false, false, true, true).text.contains("open it")
+    assert ask_remove(true).text.contains("can't open this one") && !ask_remove(false).text.contains("this one")
     // Nothing of this computer is shared, so there is nothing to warn of.
     let s = ask_install(false, true)
-    assert s.text.contains("can't share") && s.buttons == ["Install for viewing", "Cancel"] && !installed(true, false, true, true).text.contains("this computer")
+    assert s.text.contains("can't share") && s.buttons == ["Install for viewing", "Cancel"] && !installed(true, false, true, true, false).text.contains("this computer")
     assert removed(true).text != removed(false).text
-    assert no_encoder(bloodmoon.win.capture.Fault { step: .Library, code: 1 }).text.contains("NVIDIA graphics card")
-    assert no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }).text.contains("Update the driver")
+    assert no_encoder(bloodmoon.win.capture.Fault { step: .Library, code: 1 }, false).text.contains("NVIDIA graphics card")
+    assert no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }, false).text.contains("Update the driver")
+    let old = no_encoder(bloodmoon.win.capture.Fault { step: .NvencVersion, code: 0 }, true)
+    assert old.text.contains("update the driver") && old.buttons == ["Install for viewing", "Close"]
+    assert no_encoder(bloodmoon.win.capture.Fault { step: .Library, code: 1 }, true).buttons == ["Close"]
     assert no_tailscale().bad && no_tailscale().buttons.len() == 2
     assert reason("make the folder X\n  FAILED: Y is in use\nrun Z\n") == "Y is in use" && reason("") != ""
     assert reason("  FAILED: long ago\n== begins: X\nrun Z\n  FAILED: now\n") == "now"

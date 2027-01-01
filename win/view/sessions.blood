@@ -168,7 +168,7 @@ pub fn caller_entry(at: u64) -> u32 {
     provide { std.Unsafe, Sys, bloodmoon.win.capture.Win } {
         let c = std.ffi.MutPtr.from_raw<Calls>(at).read()
         bloodmoon.win.capture.give_back(at)
-        let calls = std.hot.with_box_mut<std.sync.Channel<u64>, std.sync.Receiver<u64>>(c.calls, { mut ch => ch.with_receiver({ r => r.share() }) })
+        let calls = receiver_of(c.calls)
         let window: u64 = 0
         while (try calls.recv()) is .Ok(_) {
             if window == 0 {
@@ -183,6 +183,10 @@ pub fn caller_entry(at: u64) -> u32 {
         for t in threads { let _ = bloodmoon.win.capture.Win.wait(t, CLOSE_MS) }
     }
     0
+}
+/// The window's thread may be putting the first word in just now, so this tries until the channel is free.
+priv fn receiver_of(calls: u64) -> std.sync.Receiver<u64> {
+    loop { if std.hot.try_with_box_mut<std.sync.Channel<u64>, std.sync.Receiver<u64>>(calls, { mut ch => ch.with_receiver({ r => r.share() }) }) is .Some(r) { return move r } }
 }
 priv fn Sessions.threads(s: Sessions) -> Vec<u64> {
     let out: Vec<u64> = []

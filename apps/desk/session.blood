@@ -44,11 +44,11 @@ pub layer Reporter(j: Job): bloodmoon.view.Watcher needs { std.sys.Stdio, Showin
     }
 }
 
-/// What this session asks for.
-pub fn settings(j: Job) -> bloodmoon.session.ViewerSettings {
+/// What this session asks for. `h264`: this computer can show that too.
+pub fn settings(j: Job, h264: bool) -> bloodmoon.session.ViewerSettings {
     let light = bloodmoon.wire.CodecSet.new().with(.Hevc420)
     bloodmoon.session.ViewerSettings {
-        codecs: if j.how == MEASURE_420 { light } else { light.with(.Hevc444).with(.H264) }, largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
+        codecs: if j.how == MEASURE_420 { light } else { if h264 { light.with(.Hevc444).with(.H264) } else { light.with(.Hevc444) } }, largest: bloodmoon.picture.Size { width: 7680, height: 4320 },
         view_only: j.how != CONTROL,
     }
 }

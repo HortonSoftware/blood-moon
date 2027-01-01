@@ -44,9 +44,10 @@ priv fn state(name: str) -> bloodmoon.app.State {
     if name == "list-add-copied" { s.copied = true }
     if name.starts_with("list-windows") {
         s.lights = false
+        s.h264 = false
         s.sharing = .Some(match name {
             "list-windows-share-off" | "list-windows-share-click" => bloodmoon.app.Sharing { on: false, line: "Sharing is off" }
-            "list-windows-stopped" => bloodmoon.app.Sharing { on: false, line: "Not running. Open its setup again.", can: false }
+            "list-windows-stopped" => bloodmoon.app.Sharing { on: false, line: "Not running. Download the setup and open it.", can: false }
             "list-windows-connected-update" => bloodmoon.app.Sharing { on: true, line: "Reading corner laptop is connected" }
             _ => bloodmoon.app.Sharing { on: true, line: "Nobody is connected" }
         })
@@ -79,9 +80,11 @@ priv fn state(name: str) -> bloodmoon.app.State {
         }
         "connected-settings-old" => { s.stage = .Live { lost: false }; s.fixed = true }
         "reconnecting" => s.stage = .Live { lost: true }
+        "full-screen-begins" => { s.stage = .Live { lost: false }; s.full = true; s.hint = 1; s.lights = false }
         "full-screen" => { s.stage = .Live { lost: false }; s.full = true }
         "full-screen-top" => { s.stage = .Live { lost: false }; s.full = true; s.top = true }
         "cannot-connect" => s.stage = .Failed(.NoAnswer)
+        "no-decoder" => s.stage = .Failed(.NoDecoder)
         "gone" => s.stage = .Failed(.Gone)
         "needs-update" => s.stage = .Failed(.Version)
         "taken-over" => s.stage = .Taken
@@ -114,7 +117,8 @@ priv fn with_screens(mut s: bloodmoon.app.State, name: str) {
     if name.contains("update") { s.answer = .UpToDate }
 }
 
-priv const NAMES: [str; 80] = [
+priv const NAMES: [str; 83] = [
+    "no-decoder", "full-screen-begins", "list-windows-settings-advanced",
     "screens-1", "screens-2", "screens-3", "screens-6", "screens-2-click", "screens-3-first-click", "screens-16-list", "screens-6-list", "screens-6-list-click", "screens-6-list-beside-click", "screens-3-slow", "screens-3-looks", "screens-3-moved", "screens-3-update", "screens-3-no-answer", "screens-6-update", "screens-6-windows", "screens-3-full-screen", "screens-6-full-screen-list", "screens-3-reconnecting", "screens-3-in-use",
     "list-windows", "list-windows-share-off", "list-windows-share-click", "list-windows-stopped", "list-windows-connected-update", "list-windows-settings", "list-windows-check-click",
     "list-menu-right-click", "list-menu-dots-click", "list-menu-remove-click", "list-silent-click", "list-add-row-click", "list-add", "list-add-copied", "list-add-removed", "list-add-back-click",
@@ -139,7 +143,7 @@ priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<
         "list-menu-remove-click" => .Some(((wide + p.wide) / 2.0 - 130.0 * p.scale, p.below_top + 81.0 * p.scale))
         "list-silent-click" => .Some((wide / 2.0, p.below_top + 135.0 * p.scale))
         "list-add-row-click" => .Some((wide / 2.0, p.below_top + 243.0 * p.scale))
-        "list-add-back-click" => .Some((wide / 2.0 + 170.0, high / 2.0 + 82.0))
+        "list-add-back-click" => .Some((wide / 2.0 + 170.0, high / 2.0 + 98.0))
         "list-update-long-click" => .Some((wide - b.far + 20.0, (b.top + b.foot) / 2.0))
         "list-settings-low-click" => .Some((wide - 330.0, 95.0))
         "list-settings-beside-click" => .Some((wide / 4.0, high / 2.0))

@@ -23,7 +23,10 @@ pub enum News {
     Ended(bloodmoon.wire.ByeWhy),
     Stream(bloodmoon.wire.StreamConfig),
     Status(bloodmoon.wire.HostStatus),
+    /// With `NoDecoder` the session is over: this computer can show nothing that the other one sends.
     SinkFailed(bloodmoon.seams.SinkError),
+    /// This computer can't show that codec, and the session goes on with another one.
+    Unfit(bloodmoon.wire.Codec),
     /// What the other computer really uses, as an answer to the newest wish or because it changed by itself.
     Picture(bloodmoon.wire.PictureUse),
     /// Its program is older and takes no wishes. Comes after `Connected`.
@@ -183,7 +186,7 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
         }
 
         if v.duds() >= MOST_DUDS && shown.stream is .Some(c) {
-            if v.cannot_decode(c.codec, now) { Watcher.hear(.SinkFailed(.NoDecoder)) }
+            give_up(mut v, c.codec)
         }
 
         loop {
@@ -230,8 +233,13 @@ priv fn open(mut v: bloodmoon.session.Viewer, mut s: Shown) needs { bloodmoon.se
     let opened: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.open(c)
     s.open = opened is .Ok(_)
     let .Err(e) = opened else { return }
-    Watcher.hear(.SinkFailed(e))
-    if e == .NoDecoder { let _ = v.cannot_decode(c.codec, bloodmoon.seams.PacketClock.now_us()) }
+    if e == .NoDecoder { give_up(mut v, c.codec) } else { Watcher.hear(.SinkFailed(e)) }
+}
+
+/// Goes on without this codec. Only when none is left is that the end, and the person hears of it.
+priv fn give_up(mut v: bloodmoon.session.Viewer, codec: bloodmoon.wire.Codec) needs { bloodmoon.seams.PacketClock, Watcher } {
+    if v.stage() is .Closing | .Ended || !v.cannot_decode(codec, bloodmoon.seams.PacketClock.now_us()) { return }
+    Watcher.hear(if v.stage() is .Closing | .Ended { .SinkFailed(.NoDecoder) } else { .Unfit(codec) })
 }
 
 /// A frame is whole. It goes to the sink, which decodes it before this returns.
@@ -259,10 +267,10 @@ priv fn frame(mut v: bloodmoon.session.Viewer, mut r: Record, mut s: Shown, move
     r.trips.push_back(Trip { frame: number, shown_us: f.shown_us, encoded_us: f.encoded_us, whole_us: bloodmoon.seams.PacketClock.now_us() })
     let done: Result<(), bloodmoon.seams.SinkError> = try bloodmoon.seams.ViewerSink.show(move f)
     if done is .Err(e) {
-        Watcher.hear(.SinkFailed(e))
         s.open = false
         r.broken += 1
         v.broken(number, 0)
+        if e == .NoDecoder && s.stream is .Some(c) { give_up(mut v, c.codec) } else { Watcher.hear(.SinkFailed(e)) }
     }
 }
 

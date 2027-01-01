@@ -2,7 +2,7 @@
 namespace bloodmoon.view
 
 @derive(Copy)
-pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0, complete: u64 = 0, codec: bloodmoon.wire.Codec = .Hevc420, ended: u64 = 0 }
+pub struct Tale { rounds: u64 = 0, news: u64 = 0, keys: u64 = 0, orders: u64 = 0, next_us: u64 = 0, frame: u32 = 0, base: u32 = 0, streams: u16 = 0, complete: u64 = 0, codec: bloodmoon.wire.Codec = .Hevc420, ended: u64 = 0, unfit: u64 = 0, no_decoder: u64 = 0 }
 
 pub service Teller { fn tale() -> Tale; }
 
@@ -27,7 +27,7 @@ layer Rig(rounds: u64, lose: u64): Watcher, Teller
     }
     fn hear(news: News) {
         let last: u64 = if news is .Ended(_) { 1 } else { 0 }
-        std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.tale.news += 1; f.tale.ended += last })
+        std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.tale.news += 1; f.tale.ended += last; if news is .Unfit(_) { f.tale.unfit += 1 }; if news is .SinkFailed(.NoDecoder) { f.tale.no_decoder += 1 } })
     }
     fn tale() -> Tale { std.sync.Shared.with_mutex<Far, Tale>(far, { mut f => f.tale }) }
 }
@@ -160,6 +160,7 @@ test "without a decoder the viewer leaves at once, instead of asking for complet
     provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.NoHevc), Rig(5000, 0), OneKey } {
         let r = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
         assert Teller.tale().complete <= 2 && Teller.tale().rounds < 1000 && r.shown == 0
+        assert Teller.tale().no_decoder == 1 && Teller.tale().unfit == 0
     }
 }
 
@@ -174,13 +175,15 @@ test "a codec without a decoder is exchanged for one that works" {
     provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.NoHevc), Rig(3000, 0), OneKey } {
         let r = watch(takes_both(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
         assert Teller.tale().codec == .H264 && Teller.tale().complete <= 4 && r.shown >= 160
+        // Not the end, so nobody may hear that there is no decoder.
+        assert Teller.tale().unfit == 1 && Teller.tale().no_decoder == 0
     }
 }
 
 test "a decoder that opens but never gives a picture ends it too, after a few tries" {
     provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, Faulty(.NeverDecodes), Rig(60_000, 0), OneKey } {
         let _ = watch(settings(), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
-        assert Teller.tale().complete >= 5 && Teller.tale().complete <= 8 && Teller.tale().rounds < 12_000
+        assert Teller.tale().complete >= 5 && Teller.tale().complete <= 8 && Teller.tale().rounds < 12_000 && Teller.tale().no_decoder == 1
     }
 }
 

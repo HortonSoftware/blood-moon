@@ -11,7 +11,7 @@ pub fn remember(mut s: bloodmoon.app.State) needs { Keep } {
 
 /// The timers that the window needs now. `unseen` is for a check.
 pub fn timers(s: bloodmoon.app.State, unseen: bool, mut sh: ui.app.Shell<ui.app.Main, bloodmoon.app.Msg>) {
-    if s.stage is .Connecting | .Live { lost: true } || s.going is .Some(_) { sh.every("beat", std.time.millis(bloodmoon.app.BEAT_MS.to_i64()), .Beat) }
+    if s.stage is .Connecting | .Live { lost: true } || s.going is .Some(_) || s.hint > 0 { sh.every("beat", std.time.millis(bloodmoon.app.BEAT_MS.to_i64()), .Beat) }
     // The new picture after a break sends no event either.
     if s.has_screen() && s.old { sh.every("new", std.time.millis(30), .Mail) }
     // Some changes of a window send no event.

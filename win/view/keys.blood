@@ -24,8 +24,9 @@ pub fn keys_entry(job: u64) -> u32 {
             }
             if closed { break }
             if wanted && hook == 0 {
-                let down = keys_down()
                 hook = Sys.hook(13, Sys.on_key(), Sys.module(0), 0)
+                // After the hook is there: what moves from now on comes to it, and only once this thread waits again.
+                let down = keys_down()
                 if hook != 0 { in_grip<()>(r.grip, { mut g => g.begin_typing(down.clone()) }) }
             }
             let now = bloodmoon.win.capture.now_us()

@@ -9,6 +9,10 @@ test "the icon's line fits what is so, and off comes first" {
     assert status(false, .PortTaken, .None).contains("24870")
 }
 
+test "the last line of the menu says what it ends, and until when" {
+    assert quit_words(false).contains("sharing") && !quit_words(true).contains("sharing") && quit_words(true).contains("next sign-in")
+}
+
 test "a long name is cut to what Windows takes, and ends with a zero" {
     let long = tip("x".repeat(400))
     assert long.len() == 128 && long[127] == 0 && long[126] == 120

@@ -12,6 +12,8 @@ pub enum Why {
     Version,
     /// That computer has no picture that this one can show.
     NoPicture,
+    /// This computer has no decoder for anything that the other one sends.
+    NoDecoder,
     /// This device was blocked there.
     Blocked,
     /// The program there was closed.
@@ -226,6 +228,10 @@ pub struct State {
     /// The system puts its three buttons into the strip, at its left, and has a menu with "Check for updates". Elsewhere the window has a title bar of
     /// its own above all of this, and no menu, so the settings have that line.
     pub lights: bool = true,
+    /// This computer can show H.264 too, so it is offered.
+    pub h264: bool = true,
+    /// For how many more `Beat`s the strip shows by itself, so that the person sees the way out of full screen.
+    pub hint: u64 = 0,
 }
 
 /// How long between two `Beat`s, and how many of them a computer gets to answer.
@@ -237,6 +243,8 @@ pub const GONE: u64 = 4500
 /// because Windows asks something on the screen that is shown.
 pub const SLOW: u64 = 15
 pub const NEVER_CAME: u64 = 150
+/// How many the strip stays after full screen began: 3 seconds.
+pub const HINT: u64 = 45
 
 /// The person did something.
 pub fn step(mut s: State, msg: Msg) -> Option<Act> {
@@ -301,6 +309,7 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         .Visit(to) => .Some(.Visit(to))
         .Nothing => .None
         .Beat => {
+            s.hint = std.u64.saturating_sub(s.hint, 1)
             if s.stage == (.Live { lost: true }) {
                 s.beats += 1
                 return if s.beats < GONE { .None } else { stop(mut s, .Failed(.Gone)) }
@@ -493,6 +502,7 @@ priv fn leave(mut s: State, to: Stage) {
     s.status = .Showing
     s.old = false
     s.top = false
+    s.hint = 0
     s.used = .None
     s.fixed = false
     no_screens(mut s)
@@ -537,12 +547,14 @@ priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
         .Screens(now) => { screens_are(mut s, now); .None }
         .Lost => { s.picking = false; s.going = .None; if s.stage == (.Live { lost: false }) { s.stage = .Live { lost: true }; s.beats = 0; s.old = true }; .None }
         .Status(now) => { s.status = now; if !s.has_flow() { s.old = true }; .None }
-        .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoPicture))
+        .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoDecoder))
+        // Another one comes, and gets its own time.
+        .Unfit(_) => { s.beats = 0; .None }
         // The session asks for another picture by itself.
         .SinkFailed(.System { .. }) => .None
         .Refused(why) => match why {
             .Version => stop(mut s, .Failed(.Version))
-            .Codec => stop(mut s, .Failed(.NoPicture))
+            .Codec => stop(mut s, .Failed(.NoDecoder))
             .Busy => stop(mut s, .Taken)
             .NotReady => .None
         }
@@ -560,7 +572,7 @@ pub fn State.is_live(s: State) -> bool { s.stage == .Live { lost: false } }
 pub fn State.has_sheet(s: State) -> bool { s.settings || s.picking }
 pub fn State.has_hands(s: State) -> bool { s.is_live() && !s.has_sheet() }
 /// The strip lies over the picture in full screen.
-pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.has_sheet() }
+pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.hint > 0 || s.has_sheet() }
 /// The other computer's screen is in the window, perhaps as it was last seen.
 pub fn State.has_screen(s: State) -> bool { s.stage is .Live { .. } }
 /// The other computer sends pictures. The lock screen is one like any other.
@@ -570,6 +582,6 @@ pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || s.old
 /// How much of the window's top the strip takes from the picture. In full screen it lies over the picture.
 pub fn State.inset(s: State) -> f32 { if s.full { 0.0 } else { STRIP } }
 /// How far down from the top edge the pointer belongs to the strip.
-pub fn State.strip(s: State) -> f32 { if s.has_sheet() { ALL } else if s.full { if s.top { STRIP + s.menu } else { 0.0 } } else { STRIP } }
+pub fn State.strip(s: State) -> f32 { if s.has_sheet() { ALL } else if s.full { if s.top || s.hint > 0 { STRIP + s.menu } else { 0.0 } } else { STRIP } }
 /// Farther down than any window reaches.
 priv const ALL: f32 = 100_000.0

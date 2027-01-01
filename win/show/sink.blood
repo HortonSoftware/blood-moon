@@ -50,6 +50,9 @@ priv struct Stage {
     window: Option<Window> = .None,
     works: Option<Works> = .None,
     decoder: Option<bloodmoon.win.decode.Decoder> = .None,
+    /// The stream that `open` got last, and the newest frame of it.
+    stream: Option<bloodmoon.wire.StreamConfig> = .None,
+    newest: u32 = 0,
     config: u16 = 0,
     /// The host's screen in its own pixels, which pointers are measured in.
     screen: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 1, height: 1 },
@@ -163,6 +166,7 @@ priv fn open_works(window: Window, images: Vec<bloodmoon.wire.PointerImage>) -> 
 priv fn fault_of_open(mut s: Stage, stream: bloodmoon.wire.StreamConfig) -> Option<bloodmoon.seams.SinkError>
     needs { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     stop_stream(mut s)
+    s.stream = .Some(stream)
     s.config = stream.config
     s.screen = stream.screen
     s.on = stream.on
@@ -209,7 +213,10 @@ priv fn show_frame(mut s: Stage, frame: bloodmoon.wire.Frame) -> Option<bloodmoo
         s.events.push_back(.Broken { frame: frame.frame, last_good: 0 })
         return .None
     }
-    let .Some(old_decoder) = std.mem.replace(mut s.decoder, .None) else { return .Some(.NoDecoder) }
+    s.newest = frame.frame
+    // `next_event` gave a lost card back. A complete picture begins with a new one.
+    if s.decoder is .None && s.stream is .Some(stream) && frame.base == 0 { if fault_of_open(mut s, stream) is .Some(f) { return .Some(f) } }
+    let .Some(old_decoder) = std.mem.replace(mut s.decoder, .None) else { return .Some(.System { code: 0 }) }
     let d = old_decoder
     let result: Decoded = .Fault(.NoDecoder)
     if s.works is .Some(w) { result = decode(mut d, w.card, frame, bloodmoon.seams.PacketClock.now_us()) }
@@ -248,6 +255,7 @@ priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
     if room.width == 0 || room.height == 0 {
         // Minimised. It is drawn when the window has a size again.
         s.stale = true
+        tell_board(s, held)
         skip_waiting(mut s)
         return .None
     }
@@ -278,19 +286,23 @@ priv fn redraw(mut s: Stage) -> Option<bloodmoon.seams.SinkError>
         .Busy => ()
         .Hidden => {
             s.again_us = bloodmoon.seams.PacketClock.now_us() + HIDDEN_US
+            tell_board(s, held)
             skip_waiting(mut s)
         }
         .Taken => {
-            if s.place is .Inside { board, .. } {
-                // From here on the mouse goes by this picture's size and screen. Until now it belonged to the one before.
-                let (size, on) = (held.about.size, s.on)
-                Board.change(board) { mut b => { b.picture = size; b.on = on } }
-            }
+            tell_board(s, held)
             if s.waiting is .Some(f) { s.events.push_back(.Shown { frame: f.frame, decoded_us: f.decoded_us, shown_us: bloodmoon.seams.PacketClock.now_us() }) }
             s.waiting = .None
         }
     }
     .None
+}
+/// From here on the mouse goes by this picture's size and screen. Until now it belonged to the one before. While nobody can see the window this is told too, or a
+/// connection that was begun there would count as one without a picture.
+priv fn tell_board(s: Stage, held: Held) {
+    let .Inside { board, .. } = s.place else { return }
+    let (size, on) = (held.about.size, s.on)
+    Board.change(board) { mut b => { b.picture = size; b.on = on } }
 }
 priv const HIDDEN_US: u64 = 50_000
 priv fn skip_waiting(mut s: Stage) {
@@ -368,6 +380,12 @@ priv fn settle_age(mut s: Stage) needs { bloodmoon.seams.PacketClock } {
     if (s.age.fresh && !s.stale && !s.drawn) || now >= s.age.until_us { set_old(mut s, false) }
 }
 
+/// The card is gone while no frame was on its way. A host whose screen stands still sends none by itself, so one is asked for.
+priv fn lose_card(mut s: Stage) needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
+    stop_works(mut s)
+    s.events.push_back(.Broken { frame: s.newest, last_good: 0 })
+}
+
 priv fn next_event(mut s: Stage) -> Option<bloodmoon.seams.SinkEvent>
     needs { bloodmoon.seams.PacketClock, std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
     if s.place is .Own { .. } && s.window is .Some(w) {
@@ -377,8 +395,8 @@ priv fn next_event(mut s: Stage) -> Option<bloodmoon.seams.SinkEvent>
             s.events.push_back(.Closed)
         }
     }
-    // The size, the pointer or a picture that Windows was too busy for. An error here comes again with the next frame.
-    let _ = redraw(mut s)
+    // The size, the pointer or a picture that Windows was too busy for.
+    if redraw(mut s) is .Some(_) { lose_card(mut s) }
     settle_age(mut s)
     s.events.pop_front()
 }

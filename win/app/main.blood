@@ -7,6 +7,8 @@
 ///                                 sends it no key and no pointer.
 namespace bloodmoon.win.app
 
+priv const STUCK: str = "${bloodmoon.product.NAME} is open but doesn't answer. End it in the Task Manager, then open it again."
+
 priv struct App {
     s: bloodmoon.app.State,
     acts: Vec<bloodmoon.app.Act>,
@@ -40,7 +42,7 @@ pub fn main() -> u8 {
         if check is .None {
             match begin_one() {
                 .Shown => return 0
-                .Stuck => return 3
+                .Stuck => { provide { bloodmoon.win.tray.Shell } { bloodmoon.win.tray.tell(STUCK) }; return 3 }
                 // It stays as long as this program.
                 .First { .. } => ()
             }
@@ -54,7 +56,7 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, report: str, how: u32) -> u
     let unseen = check is .Some(_)
     let mail = bloodmoon.desk.open_mail(0)
     let a = App {
-        s: bloodmoon.app.State { looks: how == bloodmoon.desk.LOOK, lights: false }, acts: [], pictures: bloodmoon.desk.Pictures.new(), mail,
+        s: bloodmoon.app.State { looks: how == bloodmoon.desk.LOOK, lights: false, h264: false }, acts: [], pictures: bloodmoon.desk.Pictures.new(), mail,
         viewer: bloodmoon.win.view.Viewer.new(mail, how, unseen), window: 0, unseen, wanted: new_wanted(),
     }
     // A check neither reads nor changes what the person chose.

@@ -11,7 +11,7 @@ test "the switch says what the host says, and there is none where there is no ho
     // Off by the switch, and off because the icon was quit.
     for f in [facts(true, false), facts(false, true)] { assert sharing_of(.Ok(f.clone()), true, .None) == .Some(bloodmoon.app.Sharing { on: false, line: "Sharing is off" }) }
     // The service was stopped, or is missing though setup made one.
-    assert sharing_of(.Err(.Missing), true, .None) is .Some(gone) && !gone.on && !gone.can && gone.line.contains("setup")
+    assert sharing_of(.Err(.Missing), true, .None) is .Some(gone) && !gone.on && !gone.can && gone.line.contains("Download the setup")
     // Installed for viewing only, and somebody else's computer.
     assert sharing_of(.Err(.Missing), false, .None) is .None
     for installed in [true, false] { assert sharing_of(.Err(.Denied), installed, .None) is .None }

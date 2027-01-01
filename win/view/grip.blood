@@ -29,6 +29,8 @@ pub struct Grip {
     priv pointer: bloodmoon.hands.Pointer,
     /// Buttons that went down here for the other computer, as bits.
     priv ours: u64 = 0,
+    /// The pointer is ours beside the window too, and Windows has to hear when that ends.
+    priv captured: bool = false,
     /// The pointer was the window's own a moment ago.
     priv was_here: bool = true,
     /// This computer's pointer is hidden, because the other one's is drawn.
@@ -38,6 +40,8 @@ pub struct Grip {
     priv typing: bool = false,
     /// A key came through although the hook is there: Windows took the hook away because it was slow once.
     priv lost_hook: bool = false,
+    /// Keys that the hook let through on purpose, by the numbers that a window's messages have for them.
+    priv passed: Vec<u32>,
     /// Caps Lock as the window's thread sees it, and when its key moved last.
     priv caps: bool = false,
     priv caps_us: u64 = 0,
@@ -46,7 +50,7 @@ pub struct Grip {
 }
 
 pub fn Grip.new(inbox: u64, news: u64, pane: u64, board: u64 = 0) -> Grip {
-    Grip { inbox, news, board, pane, pointer: bloodmoon.hands.Pointer.new(inbox), keyboard: bloodmoon.keys.PcKeyboard.new(), asks: [] }
+    Grip { inbox, news, board, pane, pointer: bloodmoon.hands.Pointer.new(inbox), keyboard: bloodmoon.keys.PcKeyboard.new(), passed: [], asks: [] }
 }
 
 /// `ui`'s window as its messages describe it, in another shared box. `grip` is the session that has its pointer, or 0.
@@ -87,7 +91,7 @@ pub fn Grip.follow(mut g: Grip, w: Wants, picture: bloodmoon.picture.Size, on: u
     if g.board == 0 { g.see(picture, on) } else { g.look() }
 }
 /// The picture in the window has this size, and is of this screen of the other computer.
-priv fn Grip.see(mut g: Grip, picture: bloodmoon.picture.Size, on: u16) {
+fn Grip.see(mut g: Grip, picture: bloodmoon.picture.Size, on: u16) {
     if !picture.is_usable() { return }
     if g.pointer.set_screen(on) { g.start_over() }
     if picture != g.picture {
@@ -170,7 +174,6 @@ priv fn Grip.place(g: Grip, x: i32, y: i32) -> Option<bloodmoon.hands.Point> {
 /// The pointer is at `x`, `y` in the window's pixels. `pressed` are the buttons that are down now, as bits, and `front` says that the window is in front.
 pub fn Grip.point(mut g: Grip, doing: Doing, x: i32, y: i32, pressed: u64, front: bool) -> Found {
     let out = Found { passes: true }
-    let had = g.ours
     // A button can go up where nobody told us.
     g.ours = g.ours & (pressed | (if doing is .Button { number, down: false } { 1u64 << number.to_u64() } else { 0u64 }))
     g.pointer.settle(g.ours)
@@ -192,7 +195,7 @@ pub fn Grip.point(mut g: Grip, doing: Doing, x: i32, y: i32, pressed: u64, front
         g.was_here = true
         out.show = g.hidden
         g.hidden = false
-        out.release = had != 0 && g.ours == 0
+        g.grasp(mut out)
         return out
     }
     let place = g.place(x, y)
@@ -209,22 +212,28 @@ pub fn Grip.point(mut g: Grip, doing: Doing, x: i32, y: i32, pressed: u64, front
     out.hide = over && !g.hidden
     out.show = !over && g.hidden
     g.hidden = over
-    out.capture = had == 0 && g.ours != 0
-    out.release = had != 0 && g.ours == 0
+    g.grasp(mut out)
     // The first move after the strip also goes to the window, so that no button there stays lit.
     out.passes = g.was_here && doing == .Move
     g.was_here = false
     out
 }
 
-/// The window lost the focus or the pointer: no button stays down. True when this computer's pointer was hidden.
-pub fn Grip.let_go(mut g: Grip) -> bool {
+/// The pointer is ours beside the window as long as a button of ours is down. `start_over` forgets the buttons, so this goes by what Windows was told.
+priv fn Grip.grasp(mut g: Grip, mut out: Found) {
+    out.capture = !g.captured && g.ours != 0
+    out.release = g.captured && g.ours == 0
+    g.captured = g.ours != 0
+}
+/// Windows gave the pointer to somebody else, so there is nothing to give back.
+fn Grip.lost_pointer(mut g: Grip) { g.captured = false }
+
+/// The window lost the focus or the pointer: no button stays down. Whether this computer's pointer was hidden, and whether Windows must take the pointer back.
+pub fn Grip.let_go(mut g: Grip) -> (bool, bool) {
     g.pointer.settle(0)
     g.ours = 0
     g.was_here = true
-    let was = g.hidden
-    g.hidden = false
-    was
+    (std.mem.replace(mut g.hidden, false), std.mem.replace(mut g.captured, false))
 }
 
 priv fn Grip.put(g: Grip, move events: Vec<bloodmoon.wire.InputEvent>) { for e in move events { bloodmoon.hands.put(g.inbox, .Event(e)) } }
@@ -248,15 +257,30 @@ pub fn Grip.key(mut g: Grip, s: bloodmoon.keys.Stroke, now_us: u64) -> Heard {
     if s.virtual == 0x14 { g.caps_us = now_us }
     let a = g.keyboard.key(s)
     g.put(a.send)
+    if s.down {
+        let name = plain_name(s.virtual)
+        g.passed.retain({ k => k != name })
+        if a.stays { g.passed.push(name) }
+    }
     let ask: Option<bloodmoon.app.Msg> = match a.ask { .Leave => .Some(.Leave), .FullScreen => .Some(.FullScreen), .Settings => .Some(.Settings), .Nothing | .Lock => .None }
     if ask is .Some(m) { g.asks.push(m) }
     Heard { stays: a.stays, asked: a.ask != .Nothing && a.ask != .Lock, lock: a.ask == .Lock }
+}
+
+/// The window's messages don't tell left from right.
+priv fn plain_name(virtual: u32) -> u32 { match virtual { 0xA0 | 0xA1 => 0x10, 0xA2 | 0xA3 => 0x11, 0xA4 | 0xA5 => 0x12, _ => virtual } }
+
+/// A key came to the window although the hook is there. If the hook didn't let it through itself, Windows has taken the hook away.
+pub fn Grip.came_through(mut g: Grip, virtual: u64) {
+    if g.typing && !g.passed.any({ k => k.to_u64() == virtual }) { g.lost_hook = true }
 }
 
 /// The hook is there now. `down` are the keys that were down before.
 pub fn Grip.begin_typing(mut g: Grip, move down: Vec<u32>) {
     g.typing = true
     g.lost_hook = false
+    // Those repeat, and the hook lets them through.
+    g.passed = down.map({ k => plain_name(k) })
     let _ = g.keyboard.set_caps(g.caps)
     let events = g.keyboard.enter(move down)
     g.put(move events)
