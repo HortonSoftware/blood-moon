@@ -120,7 +120,7 @@ priv fn window(plain: bool, how: u32, fonts: str, folder: str, address: str) -> 
             say(report, t.began, "window, dpi ${Sys.dpi(t.window)}")
         }
         t.round(mut r)
-        let now = "${bloodmoon.desk.state_text(t.s)}; old ${t.s.old} used ${t.s.used}"
+        let now = "${bloodmoon.desk.state_text(t.s)}; old ${t.s.old} used ${t.s.used}; screens ${t.s.screens.len()} shown ${t.s.shown} chosen ${t.s.chosen} going ${t.s.going}"
         if now != t.told { say(report, t.began, now); t.told = now }
         for o in orders("$folder\\do.txt") {
             match o[0] {
@@ -130,6 +130,8 @@ priv fn window(plain: bool, how: u32, fonts: str, folder: str, address: str) -> 
                 "hevc420" => t.step(.Codec(.Hevc420))
                 "hevc444" => t.step(.Codec(.Hevc444))
                 "lines" => t.step(.Lines((std.num.parse_u64(o[1]) ?? 0).to_u16()))
+                "screen" => t.step(.Screen { number: (std.num.parse_u64(o[1]) ?? 0).to_u16() })
+                "screens" => t.step(.Screens)
                 "size" => { let _ = Sys.place(t.window, 0, 0, 0, (std.num.parse_u64(o[1]) ?? 800).to_i32(), (std.num.parse_u64(o[2]) ?? 600).to_i32(), 0x16) }
                 "shot" => { r.invalidate_all(); t.look(o[1]) }
                 "work" => say(report, t.began, "processor time so far ${work() / 10_000} ms")
@@ -163,6 +165,7 @@ priv fn Trial.round(mut t: Trial, mut r: ui.app.Runner<ui.app.Main, bloodmoon.ap
             }
             .End => t.viewer.end()
             .Chosen => bloodmoon.desk.tell_wish(t.mail, t.s)
+            .Screen { number } => bloodmoon.desk.tell_screen(t.mail, t.s, number)
             _ => ()
         }
     }

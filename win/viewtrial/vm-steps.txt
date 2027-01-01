@@ -33,3 +33,22 @@ w 1500
 s leave
 n
 r
+# Several screens. The host gets three: the strip has a button for each, then the turned one is shown
+O screens 3
+o open
+w 5000
+s screens
+o screen 2
+w 1500
+s screen-2
+n
+# A click in the middle: host.txt has it in the middle of screen 2, with nothing held before it
+h move 960 540;wait 200;click 1
+w 500
+n
+# The shown one is pulled out, and the main one comes
+O screens 1
+w 1500
+s unplugged
+n
+r

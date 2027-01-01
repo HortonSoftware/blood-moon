@@ -1,0 +1,343 @@
+/// A made-up computer with four screens of other sizes and shapes, one at the left of the main one and one above it, and the whole of the
+/// app's Mac side: the session, the decoder, the pane, the mouse, the mailbox and the app's state. The network is only memory. The events are
+/// put into this program's own queue, and its window is never shown.
+namespace bloodmoon.mac.app
+
+priv extern service Post {
+    @objc_class("NSDate") fn date_class() -> bloodmoon.mac.input.Event
+    @c_symbol("NSDefaultRunLoopMode") fn mode() -> std.ffi.Ptr<bloodmoon.mac.input.Event>
+    @objc("stringWithUTF8String:") fn string(c: bloodmoon.mac.input.Event, s: std.ffi.CStr) -> bloodmoon.mac.input.Event
+    @objc_class("NSString") fn string_class() -> bloodmoon.mac.input.Event
+    @objc("dateWithTimeIntervalSinceNow:") fn soon(c: bloodmoon.mac.input.Event, seconds: f64) -> bloodmoon.mac.input.Event
+    @objc("postEvent:atStart:") fn post(a: bloodmoon.mac.input.Event, e: bloodmoon.mac.input.Event, first: bool)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(a: bloodmoon.mac.input.Event, mask: u64, until: bloodmoon.mac.input.Event, mode: bloodmoon.mac.input.Event, take: bool) -> Option<bloodmoon.mac.input.Event>
+    @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    fn mouse(c: bloodmoon.mac.input.Event, kind: u64, move at: bloodmoon.mac.show.Point, flags: u64, time: f64, window: i64, context: Option<bloodmoon.mac.input.Event>, number: i64, clicks: i64, pressure: f32) -> bloodmoon.mac.input.Event
+    @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    fn key(c: bloodmoon.mac.input.Event, kind: u64, move at: bloodmoon.mac.show.Point, flags: u64, time: f64, window: i64, context: Option<bloodmoon.mac.input.Event>, text: bloodmoon.mac.input.Event, plain: bloodmoon.mac.input.Event, again: bool, code: u16) -> bloodmoon.mac.input.Event
+}
+
+priv const MAIN: u16 = 700
+priv const LEFT: u16 = 41
+priv const ABOVE: u16 = 52_000
+priv const RIGHT: u16 = 9
+
+priv fn of_size(width: u32, height: u32) -> bloodmoon.picture.Size { bloodmoon.picture.Size { width, height } }
+priv fn four() -> bloodmoon.wire.ScreenList {
+    bloodmoon.wire.ScreenList { screens: [
+        bloodmoon.wire.ScreenInfo { number: LEFT, label: 1, left: -1440, top: -200, size: of_size(1440, 2560), is_main: false }
+        bloodmoon.wire.ScreenInfo { number: MAIN, label: 2, left: 0, top: 0, size: of_size(3840, 2160), is_main: true }
+        bloodmoon.wire.ScreenInfo { number: ABOVE, label: 3, left: 300, top: -1088, size: of_size(2560, 1088), is_main: false }
+        bloodmoon.wire.ScreenInfo { number: RIGHT, label: 4, left: 3840, top: 100, size: of_size(1600, 1200), is_main: false }
+    ] }
+}
+/// Each picture is a quarter, a sixth or a fifth of its screen, so the clips stay small.
+priv fn picture_of(number: u16) -> bloodmoon.picture.Size {
+    match number { LEFT => of_size(360, 640), ABOVE => of_size(640, 272), RIGHT => of_size(320, 240), _ => of_size(640, 360) }
+}
+priv fn clip_of(number: u16) -> str { match number { LEFT => "screen360x640", ABOVE => "screen640x272", RIGHT => "screen320x240", _ => "stripes709" } }
+
+/// What the other computer heard, and which screen it showed then.
+@derive(Eq, Show)
+priv struct Heard { on: u16, what: bloodmoon.wire.InputEvent }
+
+/// Everything of both computers that isn't a layer of the session.
+priv struct Bench {
+    host: bloodmoon.session.Host,
+    to_host: Vec<Vec<u8>>,
+    to_viewer: Vec<Vec<u8>>,
+    layout: bloodmoon.wire.ScreenList,
+    wanted: Option<bloodmoon.seams.Wanted>,
+    pick: bloodmoon.seams.ScreenPick,
+    question: Option<u16>,
+    /// The next start waits until this time, as Windows needs for a screen that wakes up.
+    slow_us: u64,
+    due_us: u64,
+    on: u16,
+    config: u16,
+    frame: u32,
+    heard: Vec<Heard>,
+    down: Vec<str>,
+    clips: Vec<(u16, Vec<u8>)>,
+    s: bloodmoon.app.State,
+    catcher: u64,
+    mail: u64,
+    app: bloodmoon.mac.input.Event,
+    window: i64,
+    step: u64,
+    step_us: u64,
+    /// What went wrong first, or nothing.
+    wrong: str,
+    done: bool,
+    /// How many rounds the picture has been there. The hands get the keys one round after it.
+    lit: u64,
+}
+
+priv fn in_bench<R>(b: u64, f: (mut Bench) -> R) -> R { std.hot.with_box_mut<Bench, R>(b, f) }
+
+/// Memory instead of a network. A wait is a real nap, because the decoder has a thread and a clock of its own.
+priv layer Cable(b: u64): bloodmoon.seams.PacketNet needs { std.sys.Clock } {
+    fn send(_to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } { in_bench<()>(b, { mut x => x.to_host.push(packet.to_vec()) }) }
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
+        into.clear()
+        let got = in_bench<Option<Vec<u8>>>(b, { mut x => if x.to_viewer.is_empty() { Option<Vec<u8>>.None } else { x.to_viewer.try_remove(0) } })
+        let .Some(p) = move got else { if wait_us != 0 { std.sys.Clock.sleep(std.time.millis(1)) }; return .None }
+        into.push_bytes(p)
+        .Some(std.sys.SocketAddr.localhost(1))
+    }
+}
+
+/// The source begins with the screen that it would show on Windows.
+priv fn Bench.capture(mut b: Bench) {
+    let .Some(w) = b.wanted else { return }
+    let wanted = w.among(b.layout)
+    b.wanted = .Some(wanted)
+    let _ = b.host.screens(b.layout)
+    b.on = b.pick.choose(b.layout, wanted, b.question)
+    b.config += 1
+    let .Some(info) = b.layout.find(b.on) else { return }
+    let _ = b.host.stream(bloodmoon.wire.StreamConfig {
+        config: b.config, codec: .Hevc420, size: picture_of(b.on), screen: info.size, rate: 60,
+        color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }, on: b.on,
+    })
+    b.due_us = 0
+}
+
+/// The other computer's side of one round.
+priv fn Bench.other(mut b: Bench, now: u64) {
+    let from = std.sys.SocketAddr.localhost(5000)
+    for p in std.mem.replace(mut b.to_host, []) { b.host.receive(from, p, now) }
+    while b.host.next_event() is .Some(e) {
+        match e {
+            .Ask { caller } => b.host.answer(caller, .Allowed { device: "mac" }, now)
+            .Start(w) => { b.wanted = .Some(w); if now >= b.slow_us { b.capture() } }
+            .Input(what) => {
+                let name = match what { .Key { usage, .. } => "key $usage", .Button { button, .. } => "button $button", _ => "" }
+                let down = what is .Key { down: true, .. } | .Button { down: true, .. }
+                b.down = b.down.filter({ x => x != name })
+                if down && name != "" { b.down.push(name) }
+                b.heard.push(Heard { on: b.on, what })
+            }
+            .ReleaseAll => b.down.clear()
+            _ => ()
+        }
+    }
+    if b.slow_us != 0 && now >= b.slow_us { b.slow_us = 0; b.capture() }
+    if b.on != 0 && now >= b.due_us && b.slow_us == 0 {
+        b.due_us = now + 16_667
+        b.frame += 1
+        let data: Vec<u8> = []
+        for c in b.clips { if c.0 == b.on { data = c.1.clone() } }
+        b.host.frame(bloodmoon.wire.Frame { config: b.config, frame: b.frame, base: 0, shown_us: now - 900, encoded_us: now - 100, data }, now)
+    }
+    let packet: Vec<u8> = []
+    while b.host.next_packet(now, mut packet) is .Some(_) { b.to_viewer.push(packet.clone()) }
+}
+
+/// The app's window for one round, as `round` in `main.blood` has it.
+priv fn Bench.app_round(mut b: Bench) needs { std.Unsafe, bloodmoon.mac.input.Events, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.show.Metal } {
+    for n in bloodmoon.desk.in_mail<Vec<bloodmoon.app.Note>>(b.mail, { mut m => std.mem.replace(mut m.notes, []) }) { let _ = bloodmoon.app.hear(mut b.s, n) }
+    let around = bloodmoon.mac.input.catch_refresh(b.catcher, bloodmoon.mac.input.Showing {
+        live: b.s.has_hands(), screen: b.s.has_screen(), inset: b.s.inset().to_f64(), strip: b.s.strip().to_f64(), top: b.s.top || b.s.has_sheet(),
+    })
+    if around is .Some(w) { let _ = bloodmoon.desk.see_picture(mut b.s, w.board.picture_wide != 0, w.board.old != 0) }
+}
+
+/// The person picks this screen in the strip.
+priv fn Bench.pick_screen(mut b: Bench, number: u16) -> bool {
+    let act = bloodmoon.app.step(mut b.s, .Screen { number })
+    if act != .Some(.Screen { number }) { return false }
+    bloodmoon.desk.tell_screen(b.mail, b.s, number)
+    true
+}
+
+/// Runs the other computer and the window in every round of the session, and then the next step of the test.
+priv layer Play(b: u64, board: u64): bloodmoon.desk.Showing needs {
+    std.Unsafe, bloodmoon.seams.PacketClock, bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes, bloodmoon.mac.input.Bars, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.show.Metal, Post
+} {
+    fn is_closed() -> bool {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        in_bench<()>(b, { mut x => { x.other(now); x.app_round() } })
+        // Events go through the program's own queue, which asks the catcher, so the bench isn't held meanwhile.
+        story(b, board, now)
+        in_bench<bool>(b, { mut x => x.done || x.wrong != "" })
+    }
+}
+
+priv layer Quiet: bloodmoon.desk.Bell { fn ring(_: u64) {} }
+
+/// A mouse event at this part of the window's width and height below the strip, counted from the top.
+priv fn mouse(b: u64, kind: u64, x: f64, y: f64) needs { Post, bloodmoon.mac.input.Events } {
+    let (app, window) = in_bench<(bloodmoon.mac.input.Event, i64)>(b, { mut t => (t.app, t.window) })
+    let at = bloodmoon.mac.show.Point { x: 800.0 * x, y: 600.0 * (1.0 - y) }
+    Post.post(app, Post.mouse(bloodmoon.mac.input.Events.event_class(), kind, move at, 0, 1.0, window, .None, 0, 1, 0.0), false)
+}
+priv fn key(b: u64, kind: u64, code: u16) needs { Post, bloodmoon.mac.input.Events } {
+    let (app, window) = in_bench<(bloodmoon.mac.input.Event, i64)>(b, { mut t => (t.app, t.window) })
+    let nothing = Post.string(Post.string_class(), c"")
+    Post.post(app, Post.key(bloodmoon.mac.input.Events.event_class(), kind, bloodmoon.mac.show.Point { x: 0.0, y: 0.0 }, 0, 1.0, window, .None, nothing, nothing, false, code), false)
+}
+/// Lets the queue hand out everything that was posted. How many of them the window's own code would get.
+priv fn hand_out(b: u64) -> u64 needs { Post, std.Unsafe, bloodmoon.mac.input.Events } {
+    let app = in_bench<bloodmoon.mac.input.Event>(b, { mut t => t.app })
+    let (empty, own) = (0u64, 0u64)
+    while empty < 3 {
+        match Post.next(app, std.u64.MAX, Post.soon(Post.date_class(), 0.005), Post.mode().read(), true) {
+            .None => empty += 1
+            .Some(e) => { let kind = bloodmoon.mac.input.Events.kind(e); if kind == 1 || kind == 2 || kind == 5 || kind == 10 || kind == 11 { own += 1 } }
+        }
+    }
+    own
+}
+
+priv fn need(mut x: Bench, good: bool, what: str) { if !good && x.wrong == "" { x.wrong = "step ${x.step}: $what" } }
+priv fn next(mut x: Bench, now: u64) { x.step += 1; x.step_us = now; x.heard.clear() }
+
+/// Presses and lets go at a place on the picture that was just switched to, before its first frame could have been drawn.
+priv fn click(b: u64, x: f64, y: f64) needs { Post, std.Unsafe, bloodmoon.mac.input.Events } {
+    mouse(b, 1, x, y)
+    mouse(b, 2, x, y)
+    let _ = hand_out(b)
+}
+/// The one place where the other computer heard the button go down, as parts of the picture, and on which screen.
+priv fn Bench.pressed(b: Bench) -> Option<(u16, f64, f64)> {
+    let all: Vec<(u16, f64, f64)> = []
+    for h in b.heard { if h.what is .Button { down: true, at, .. } { all.push((h.on, at.x.to_f64() / 65_536.0, at.y.to_f64() / 65_536.0)) } }
+    if all.len() == 1 { .Some(all[0]) } else { .None }
+}
+priv fn is_near(got: Option<(u16, f64, f64)>, on: u16, x: f64, y: f64) -> bool {
+    match got { .Some(p) => p.0 == on && std.f64.abs(p.1 - x) < 0.01 && std.f64.abs(p.2 - y) < 0.01, .None => false }
+}
+
+/// What happens, step by step. Each waits for what the one before began.
+priv fn story(b: u64, board: u64, now: u64) needs { Post, std.Unsafe, bloodmoon.mac.input.Events, bloodmoon.mac.show.Metal } {
+    let size = bloodmoon.mac.show.Board.look(board).picture()
+    let (step, shown, live, on, since, going, lit) = in_bench<(u64, u16, bool, u16, u64, Option<u16>, u64)>(b, { mut x => {
+        need(mut x, now < x.step_us + 15_000_000, "nothing came: shown ${x.s.shown}, going ${x.s.going}, stage ${x.s.stage}, size $size, heard ${x.heard}, down ${x.down}")
+        let live = x.s.is_live() && !x.s.is_dim()
+        x.lit = if live { x.lit + 1 } else { 0 }
+        (x.step, x.s.shown, live, x.on, now - x.step_us, x.s.going, x.lit)
+    } })
+    match step {
+        // The session begins on the main screen, and all four are offered.
+        0 => if lit > 1 && shown == MAIN && size == picture_of(MAIN) {
+            in_bench<()>(b, { mut x => {
+                need(mut x, x.s.offer(960.0) == .Each && x.s.screens == four().screens, "not offered")
+                next(mut x, now)
+            } })
+            // The picture is 800 by 450 points in the middle of 800 by 568.
+            click(b, 0.25, 0.25 * 450.0 / 600.0 + (32.0 + 59.0) / 600.0)
+            key(b, 10, 0)
+            let _ = hand_out(b)
+        }
+        1 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) && x.down == ["key 4"] {
+            need(mut x, is_near(x.pressed(), MAIN, 0.25, 0.25), "main: ${x.heard}")
+            // The key is still down when the person clicks.
+            need(mut x, x.pick_screen(LEFT) && x.s.going == .Some(LEFT), "can't be picked")
+            next(mut x, now)
+        } })
+        // At once: the first round in which the app knows of it and the pane was told its size.
+        2 => if shown == LEFT && size == picture_of(LEFT) {
+            in_bench<()>(b, { mut x => {
+                need(mut x, x.s.going is .None && x.s.is_live(), "still going")
+                next(mut x, now)
+            } })
+            // 319.5 by 568 points in the middle now, so this is beside it, and on the main screen's picture it wasn't.
+            click(b, 0.25, 0.5)
+            click(b, 0.5 + 319.5 / 800.0 * 0.25, (32.0 + 568.0 * 0.75) / 600.0)
+        }
+        3 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) && since > 200_000 {
+            need(mut x, is_near(x.pressed(), LEFT, 0.75, 0.75), "left: ${x.heard}")
+            need(mut x, x.down.is_empty(), "held: ${x.down}")
+            next(mut x, now)
+            // The next one takes half a second to wake up.
+            x.slow_us = now + 500_000
+            need(mut x, x.pick_screen(ABOVE), "can't be picked")
+        } })
+        // Meanwhile the old picture stands and is still what the mouse works on.
+        4 => if since > 200_000 && since < 450_000 {
+            click(b, 0.5, (32.0 + 568.0 * 0.5) / 600.0)
+            in_bench<()>(b, { mut x => { x.step += 1; need(mut x, shown == LEFT && going == .Some(ABOVE) && live, "the old one is gone") } })
+        }
+        5 => if shown == ABOVE && size == picture_of(ABOVE) {
+            in_bench<()>(b, { mut x => {
+                need(mut x, is_near(x.pressed(), LEFT, 0.5, 0.5), "meanwhile: ${x.heard}")
+                next(mut x, now)
+            } })
+            // 800 by 340 points.
+            click(b, 0.9, (32.0 + 114.0 + 340.0 * 0.1) / 600.0)
+        }
+        6 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) {
+            need(mut x, is_near(x.pressed(), ABOVE, 0.9, 0.1), "above: ${x.heard}")
+            next(mut x, now)
+            // Somebody pulls its cable out. Windows goes on with the main one.
+            x.layout = bloodmoon.wire.ScreenList { screens: four().screens.filter({ s => s.number != ABOVE }) }
+            x.capture()
+        } })
+        7 => if shown == MAIN && size == picture_of(MAIN) {
+            in_bench<()>(b, { mut x => {
+                need(mut x, x.s.screens.len() == 3 && x.s.going is .None && live, "unplugged: ${x.s.screens}")
+                need(mut x, x.pick_screen(RIGHT), "can't be picked")
+                next(mut x, now)
+            } })
+        }
+        // An administrator question on the main screen, and its end.
+        8 => if shown == RIGHT && size == picture_of(RIGHT) { in_bench<()>(b, { mut x => { next(mut x, now); x.question = .Some(MAIN); x.capture() } }) }
+        9 => if shown == MAIN && size == picture_of(MAIN) {
+            in_bench<()>(b, { mut x => { need(mut x, x.s.chosen == RIGHT && x.s.going is .None && live, "question"); next(mut x, now); x.question = .None; x.capture() } })
+        }
+        10 => if shown == RIGHT && size == picture_of(RIGHT) {
+            in_bench<()>(b, { mut x => next(mut x, now) })
+            click(b, 0.5, (32.0 + 568.0 * 0.5) / 600.0)
+        }
+        11 => in_bench<()>(b, { mut x => if x.pressed() is .Some(_) {
+            need(mut x, is_near(x.pressed(), RIGHT, 0.5, 0.5), "right: ${x.heard}")
+            next(mut x, now)
+        } })
+        // Some of its frames come through the decoder.
+        12 => if since > 300_000 { in_bench<()>(b, { mut x => { need(mut x, on == RIGHT && x.down.is_empty(), "end"); x.done = true } }) }
+        _ => ()
+    }
+}
+
+@target(os: "macos")
+test "four screens of other shapes are shown one after the other, and a click lands where the person sees it" {
+    provide {
+        std.sys.Host, std.Unsafe, Post, bloodmoon.mac.threads.Threads, bloodmoon.mac.show.Workers, bloodmoon.mac.decode.Media, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
+        bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes, bloodmoon.mac.input.Bars
+    } {
+        let .Some(catcher) = bloodmoon.mac.input.Catcher.begin(-1, true) else { assert false; return () }
+        let w = bloodmoon.mac.show.Window.open("test", 800.0, 600.0, .Hidden)?
+        defer bloodmoon.mac.show.Window.end(move w)
+        let windows = bloodmoon.mac.show.Guest.windows(bloodmoon.mac.show.Kit.app(bloodmoon.mac.show.Kit.app_class()))
+        let window = bloodmoon.mac.show.Kit.number(bloodmoon.mac.show.Guest.item(windows, 0))
+        let .Some(pane) = bloodmoon.mac.show.Pane.open(true) else { assert false; return () }
+        let (board, layer) = (pane.board(), pane.layer())
+        let hands = bloodmoon.mac.input.Hands.new()
+        let mail = bloodmoon.desk.open_mail(0)
+        let clips: Vec<(u16, Vec<u8>)> = []
+        for n in [MAIN, LEFT, ABOVE, RIGHT] { clips.push((n, bloodmoon.mac.decode.clip_frames(std.sys.Fs.read("mac/decode/clips/${clip_of(n)}.clip")?, false)?[0].clone())) }
+        let s = bloodmoon.app.State {}
+        let _ = bloodmoon.app.hear(mut s, .Found([bloodmoon.app.Computer { id: "1", name: "Studio", address: std.sys.Ipv4Addr.from_octets([100, 64, 0, 1]), can: .Open }]))
+        assert bloodmoon.app.step(mut s, .Open { at: 0 }) is .Some(.Begin { session: 1, .. })
+        let j = bloodmoon.desk.Job { mail, place: layer, board, inbox: hands.inbox(), news: hands.news(), session: 1, address: 0, how: bloodmoon.desk.CONTROL }
+        bloodmoon.mac.input.catch_begin(catcher, move hands, move pane)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let b = std.hot.box_new<Bench>(Bench {
+            host: bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000 }, 9), to_host: [], to_viewer: [], layout: four(),
+            wanted: .None, pick: bloodmoon.seams.ScreenPick.new(), question: .None, slow_us: 0, due_us: 0, on: 0, config: 0, frame: 0, heard: [], down: [], clips: move clips, s: move s, catcher, mail,
+            app: bloodmoon.mac.input.Classes.app(bloodmoon.mac.input.Classes.app_class()), window, step: 0, step_us: now, wrong: "", done: false, lit: 0,
+        })
+        provide { Quiet, Cable(b), Play(b, board), bloodmoon.hands.WindowInput(j.inbox), bloodmoon.mac.show.MetalThread(.Layer { layer, board }) } {
+            provide { bloodmoon.desk.Reporter(j) } {
+                let r = bloodmoon.view.watch(bloodmoon.desk.settings(j), std.sys.SocketAddr.localhost(1), 5, 1000)?
+                assert in_bench<str>(b, { mut x => x.wrong.clone() }) == ""
+                assert in_bench<bool>(b, { mut x => x.done })
+                // Every picture of every screen was one that the decoder took.
+                assert r.broken == 0 && r.frames > 30 && r.ready.count() > 5
+            }
+        }
+        let .Some(back) = bloodmoon.mac.input.catch_end(catcher) else { assert false; return () }
+        bloodmoon.mac.show.Pane.end(move back)
+    }
+}

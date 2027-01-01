@@ -10,9 +10,11 @@ pub service Watcher {
     fn hear(news: News);
     /// How the picture should be, once each time that the person changes it. Asked in every round.
     fn wish() -> Option<bloodmoon.wire.PictureWish> { .None }
+    /// The number of the screen to show, once each time that the person picks one. Asked in every round.
+    fn screen() -> Option<u16> { .None }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum News {
     /// `version` is the one of the wire that both speak.
     Connected { resumed: bool, version: u8 },
@@ -26,6 +28,8 @@ pub enum News {
     Picture(bloodmoon.wire.PictureUse),
     /// Its program is older and takes no wishes. Comes after `Connected`.
     PictureFixed,
+    /// The other computer's screens, and the one in the picture. Comes each time that any of it changes, and never from an older program.
+    Screens(bloodmoon.session.ScreensNow),
 }
 
 /// Where one frame's time went. All in microseconds.
@@ -121,12 +125,15 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
     let ping_us = began
     let round_us: u64 = 0
     let shown = Shown { stream: .None, open: false }
+    let screens = v.screen_changes()
     while v.stage() != .Ended {
         let now = bloodmoon.seams.PacketClock.now_us()
         if round_us != 0 { r.rounds.gap(now, round_us) }
         round_us = now
         if Watcher.should_stop() { v.close(now) }
         if Watcher.wish() is .Some(w) { v.set_picture(w) }
+        // One that can't be had is not asked for. The list that comes next, or came just now, says why.
+        if Watcher.screen() is .Some(number) { let _ = v.show_screen(number, now) }
         while bloodmoon.seams.ViewerInput.poll() is .Some(act) {
             let taken = match move act {
                 .Event(e) => v.input(e, now)
@@ -168,6 +175,11 @@ pub fn watch(settings: bloodmoon.session.ViewerSettings, host: std.sys.SocketAdd
                 .Pointer(place) => bloodmoon.seams.ViewerSink.pointer(place)
                 .Shape(image) => bloodmoon.seams.ViewerSink.shape(move image)
             }
+        }
+
+        if v.screen_changes() != screens {
+            screens = v.screen_changes()
+            Watcher.hear(.Screens(v.screens()))
         }
 
         if v.duds() >= MOST_DUDS && shown.stream is .Some(c) {

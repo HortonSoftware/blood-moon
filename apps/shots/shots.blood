@@ -87,10 +87,31 @@ priv fn state(name: str) -> bloodmoon.app.State {
         "taken-over" => s.stage = .Taken
         _ => ()
     }
+    if name.starts_with("screens-") { with_screens(mut s, name) }
     s
 }
 
-priv const NAMES: [str; 59] = [
+/// A connection to a computer with as many screens as the name says. The second one is the main one, and is shown.
+priv fn with_screens(mut s: bloodmoon.app.State, name: str) {
+    s.stage = .Live { lost: name.contains("reconnecting") }
+    let n = std.num.parse_u64(name.split("-")[1]) ?? 1
+    for i in 0..n {
+        let number = i.to_u16() + 1
+        s.screens.push(bloodmoon.wire.ScreenInfo { number, label: number, left: (i.to_i32() - 1) * 1920, top: 0, size: bloodmoon.picture.Size { width: 1920, height: 1080 }, is_main: i == 1 })
+    }
+    s.shown = if n == 1 { 1 } else { 2 }
+    s.full = name.contains("full")
+    s.top = s.full
+    s.picking = name.contains("list")
+    s.looks = name.contains("looks")
+    s.lights = !name.contains("windows")
+    if name.contains("slow") { s.going = .Some(3); s.waited = bloodmoon.app.SLOW }
+    if name.contains("in-use") { s.status = .Locked; s.old = true }
+    if name.contains("update") { s.answer = .UpToDate }
+}
+
+priv const NAMES: [str; 77] = [
+    "screens-1", "screens-2", "screens-3", "screens-6", "screens-2-click", "screens-3-first-click", "screens-16-list", "screens-6-list", "screens-6-list-click", "screens-6-list-beside-click", "screens-3-slow", "screens-3-looks", "screens-6-update", "screens-6-windows", "screens-3-full-screen", "screens-6-full-screen-list", "screens-3-reconnecting", "screens-3-in-use",
     "list-windows", "list-windows-share-off", "list-windows-share-click", "list-windows-stopped", "list-windows-connected-update", "list-windows-settings", "list-windows-check-click",
     "list-menu-right-click", "list-menu-dots-click", "list-menu-remove-click", "list-silent-click", "list-add-row-click", "list-add", "list-add-copied", "list-add-removed", "list-add-back-click",
     "list-add-many", "list-removed-all", "list-update", "list-update-long-click", "list-up-to-date", "list-no-answer", "connected-update",
@@ -104,7 +125,7 @@ priv const SIZES: [(f32, f32); 3] = [(900.0, 600.0), (1440.0, 900.0), (2235.0, 1
 /// Where a picture's pointer goes, from the left and from the top.
 priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<(f32, f32)> {
     let p = s.place(wide, high)
-    let b = s.bar()
+    let b = s.bar(wide)
     match name {
         "list-pointer" | "list-row-click" => .Some((wide / 2.0, p.below_top + 81.0 * p.scale))
         "list-corner-click" => .Some((wide - (b.near + b.far) / 2.0, (b.top + b.foot) / 2.0))
@@ -120,13 +141,18 @@ priv fn spot(name: str, s: bloodmoon.app.State, wide: f32, high: f32) -> Option<
         "list-settings-beside-click" => .Some((wide / 4.0, high / 2.0))
         "list-windows-share-click" => .Some((60.0, 20.0))
         "list-windows-check-click" => .Some((wide - 330.0, 169.0))
+        // The first button for a screen, or the one that stands for all.
+        "screens-2-click" | "screens-3-first-click" => .Some((wide - b.far + 20.0, (b.top + b.foot) / 2.0))
+        // The first in the open list.
+        "screens-6-list-click" => .Some((wide - b.far + 20.0, bloodmoon.app.STRIP + 4.0 + 21.0))
+        "screens-6-list-beside-click" => .Some((wide / 4.0, high / 2.0))
         "list-long-end" => .Some((wide / 2.0, p.below_top + p.below_high / 2.0))
         _ => .None
     }
 }
 
 /// Whether a click did what it should.
-priv fn is_done(name: str, s: bloodmoon.app.State) -> bool {
+priv fn is_done(name: str, s: bloodmoon.app.State, narrow: bool) -> bool {
     match name {
         "list-row-click" => s.stage == .Connecting && s.target is .Some(c) && c.name == "Workshop PC"
         "list-menu-right-click" | "list-menu-dots-click" => s.menu_of == .Some("Workshop PC") && s.stage == .List
@@ -137,6 +163,10 @@ priv fn is_done(name: str, s: bloodmoon.app.State) -> bool {
         // Both only ask for something, so what they asked for is kept in fields that nothing else in a picture uses.
         "list-windows-share-click" => s.beats == 1001
         "list-windows-check-click" => s.beats == 1002
+        // In the smallest window the first click opens the list.
+        "screens-2-click" | "screens-3-first-click" => s.going == .Some(1) || (s.picking && narrow)
+        "screens-6-list-click" => s.going == .Some(1) && !s.picking
+        "screens-6-list-beside-click" => s.going is .None && !s.picking && s.is_live()
         "list-settings-low-click" => s.settings && s.choice.preset == .Low
         "list-settings-beside-click" => !s.settings && s.stage == .List
         _ => true
@@ -219,7 +249,7 @@ priv fn shot(name: str, path: str, fonts: str, wide: f32, high: f32) -> bool nee
     let good = false
     let _ = r.with_window(ui.app.MAIN, { mut w => good = w.screenshot(path) })
     r.close()
-    good && is_done(name, s)
+    good && is_done(name, s, wide < 720.0)
 }
 
 priv fn pictures(mut s: bloodmoon.app.State, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>, p: bloodmoon.app.Place, wide: f32, high: f32) needs { ui.WindowHost } {

@@ -43,6 +43,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if !s.has_screen() { corner(s, mut v) }
         if s.settings { settings(s, mut v) }
         if s.adding { adding(s, mut v) }
+        if s.picking { screen_list(s, mut v) }
     }
 }
 
@@ -222,6 +223,10 @@ priv fn live(s: State, mut v: ui.View<Msg>) {
                     if word != "" { stamp(mut v, word, 1.0) }
                 }
             }
+            // At the top, because the picture below goes on until the other one is there.
+            if s.slow_screen() != "" {
+                v.row("slow", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, if s.full { STRIP + s.menu + 12.0 } else { 12.0 }) }) { mut v => stamp(mut v, "Switching to ${s.slow_screen()}", 1.0) }
+            }
         }
     }
     if s.full && s.has_strip() { strip(s, mut v) }
@@ -229,15 +234,52 @@ priv fn live(s: State, mut v: ui.View<Msg>) {
 
 priv fn strip(s: State, mut v: ui.View<Msg>) {
     let above = if s.full { s.menu } else { 0.0 }
-    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: if s.full || !s.lights { 14.0 } else { 86.0 }, top: above, right: EDGE, bottom: 0.0 } })
+    let plate = v.style(ui.Style { bg: .Some(color(GROUND)), pad: ui.Insets { left: strip_left(s), top: above, right: EDGE, bottom: 0.0 } })
     let name = v.style(words(14.0, PLAIN, INK))
     v.row("strip", ui.Box { h: .Fixed { pt: STRIP + above }, gap: APART, align: .Center, style: plate }) { mut v =>
-        v.text_box("name", if s.target is .Some(c) { c.name } else { "" }, .Fill, .Fixed { pt: 20.0 }, name)
-        if s.answer != .Nothing { answer(s, mut v) }
-        if s.looks { let look = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..words(14.0, PLAIN, HOT) }); v.text("looks", "Looking only", look) }
+        // In a narrow window what there is to say takes the name's place.
+        let left = strip_room(s, v.width()) - screens_wide(s, v.width())
+        let no_looks = s.looks && left < 30.0
+        let no_answer = !no_looks && s.answer != .Nothing && left < text_wide(s.answer_text())
+        if no_looks { let hot = v.style(words(14.0, PLAIN, HOT)); v.text_box("name", "Looking only", .Fill, .Fixed { pt: 20.0 }, hot) }
+        else { v.text_box("name", if no_answer { s.answer_text() } else if s.target is .Some(c) { c.name.clone() } else { "" }, .Fill, .Fixed { pt: 20.0 }, name) }
+        if s.answer != .Nothing && !no_answer && !no_looks { answer(s, mut v) }
+        if s.looks && !no_looks { let look = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), ..words(14.0, PLAIN, HOT) }); v.text("looks", "Looking only", look) }
+        match s.offer(v.width()) {
+            .Nothing => ()
+            .Each => screen_buttons(s, mut v, 0, s.screens.len())
+            .Together => button(mut v, "screens", shown_word(s), wide_of(shown_word(s)), KEY, 14.0, s.picking, .Screens)
+        }
         button(mut v, "settings", "Settings", wide_of("Settings"), KEY, 14.0, s.settings, .Settings)
         button(mut v, "full", full_word(s), wide_of(full_word(s)), KEY, 14.0, false, .FullScreen)
         button(mut v, "leave", "Disconnect", wide_of("Disconnect"), KEY, 14.0, false, .Leave)
+    }
+}
+
+/// The other computer's screens from `from` up to `to`. The one in the picture is marked.
+priv fn screen_buttons(s: State, mut v: ui.View<Msg>, from: u64, to: u64) {
+    for i in from..to {
+        let word = s.screen_word(i)
+        button(mut v, "screen ${s.screens[i].number}", word, wide_of(word), KEY, 14.0, s.screens[i].number == s.shown, .Screen { number: s.screens[i].number })
+    }
+}
+
+/// How many screens stand under each other before there is a second column, so that the smallest window has all of them.
+priv const COLUMN: u64 = 8
+
+/// All screens, under the button that stands for them. A click beside them closes the list.
+priv fn screen_list(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Screens)
+    let top = STRIP + (if s.full { s.menu } else { 0.0 }) + 4.0
+    v.col("beside screens", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top, right: EDGE + keys_wide(s) + APART - 8.0, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Screens)
+        let sheet = v.style(ui.Style { bg: .Some(color(SHEET)), hover_bg: .Some(color(SHEET)), pressed_bg: .Some(color(SHEET)), border_w: 1.0, border: .Some(color(RIM)), pad: ui.Insets.all(8.0) })
+        v.row("screen list", ui.Box { w: .Hug, gap: APART, align: .Start, style: sheet }) { mut v =>
+            v.on_click(.Nothing)
+            for c in 0..(s.screens.len() + COLUMN - 1) / COLUMN {
+                v.col("column $c", ui.Box { w: .Hug, gap: APART }) { mut v => screen_buttons(s, mut v, c * COLUMN, std.num.min((c + 1) * COLUMN, s.screens.len())) }
+            }
+        }
     }
 }
 

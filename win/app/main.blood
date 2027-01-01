@@ -143,6 +143,7 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
                 if !a.unseen { bloodmoon.desk.keep(a.s.choice) }
                 bloodmoon.desk.tell_wish(a.mail, a.s)
             }
+            .Screen { number } => bloodmoon.desk.tell_screen(a.mail, a.s, number)
             .Removed => if !a.unseen { bloodmoon.desk.keep_removed(a.s.removed) }
             .Check => bloodmoon.desk.in_mail<()>(a.mail, { mut m => m.check = true })
             .CopySite => if !a.unseen { let _ = r.with_window(ui.app.MAIN, { mut w => { let _ = w.clipboard_write(bloodmoon.product.SITE) } }) }

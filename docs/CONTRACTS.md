@@ -132,6 +132,17 @@ Name a screen "Screen ${label}", offer the choice only when the list has two or 
 is back. `chosen` differs from `shown` for a moment after a wish, and while Windows asks something elsewhere. The viewer keeps the choice through a lost connection only when the
 host resumes the session; a new one begins on the main screen.
 
+**In the app:** `apps/view` looks at `screen_changes` in every round and gives `News.Screens(ScreensNow)`. `Watcher.screen()` is the way back, like `wish()`: a number, once for each
+pick. `desk.tell_screen` puts it into the mailbox for one session, and `Act.Screen { number }` tells the program to call that.
+- `State.offer(wide)` says what the strip has: nothing (fewer than two screens, an older host, or no connection just now), a button for each, or one button with a list when they
+  would leave the name less than 110 points. So `State.bar` needs the window's width. While the list is open, keys and pointer are this computer's, as with the settings.
+- Screens without a label, or with the same one, are counted by their place in the list.
+- A click is asked for at once and the old picture goes on. After a second "Switching to Screen 2" stands at its top; the picture isn't darkened, because it is a live one. After 10
+  seconds nobody waits any more, and it can be picked again. That is mostly a question of Windows on the screen that is shown.
+- With another `shown`, `desk.Reporter` tells the hands the same as after a break: the host has nothing down any more.
+- The mouse goes by the new picture's size from the moment that its stream begins, before its first frame: `Board.picture` in both sinks.
+- No key for it: every one that would fit, such as Ctrl+Alt+Shift with a digit, means something to programs on the other computer.
+
 **The lock screen, the sign-in and an administrator's question** are shown where they are, and then the chosen screen comes back (`seams.ScreenPick`). Whoever
 switches meanwhile gets that screen until the question is over or the source is stopped, so a new or returning viewer sees the question first. This also goes for older viewers. Microsoft documents no screen for them, so the host asks: the monitor of
 `GetForegroundWindow` on the desktop that has the input, and the main one when there is no such window. **Not tried on a computer with two screens.**

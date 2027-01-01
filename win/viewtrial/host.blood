@@ -2,14 +2,16 @@
 /// host.txt and nowhere else: the keys there are made up.
 namespace bloodmoon.win.viewtrial
 
-priv struct Bars { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, looked_us: u64 = 0, size: bloodmoon.picture.Size, status: Vec<bloodmoon.wire.HostStatus>, quiet: bool = false }
+priv struct Bars { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, looked_us: u64 = 0, size: bloodmoon.picture.Size, status: Vec<bloodmoon.wire.HostStatus>, quiet: bool = false, screens: u64 = 1, listed: bool = true, wanted: u16 = 0 }
 priv fn new_bars() -> std.sync.Shared<std.sync.Mutex<Bars>> { std.sync.Shared.new_mutex<Bars>(Bars { size: bloodmoon.picture.Size { width: 1280, height: 720 }, status: [] }) }
 
-/// 20 pictures a second. host-do.txt: `locked`, `showing`, `quiet` for no more pictures, `size W H`.
+/// 20 pictures a second. host-do.txt: `locked`, `showing`, `quiet` for no more pictures, `size W H`, `screens N` for up to 4 screens of
+/// other shapes, the second at the left of the main one and the third above it. A screen that is shown and no longer among them makes room for the main one.
 layer BarSource(folder: str, sharp: bool): bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketClock, std.sys.Fs } {
     let state: std.sync.Shared<std.sync.Mutex<Bars>> = new_bars()
-    fn start(_wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
         std.sync.Shared.with_mutex<Bars, ()>(state, { mut s =>
+            s.wanted = wanted.screen
             s.running = true
             s.told = false
             s.config += 1
@@ -30,11 +32,18 @@ layer BarSource(folder: str, sharp: bool): bloodmoon.seams.HostSource needs { bl
 priv fn Bars.next(mut s: Bars, now: u64, sharp: bool) -> Option<bloodmoon.seams.SourceEvent> {
     if !s.running { return .None }
     if !s.status.is_empty() { return if s.status.try_remove(0) is .Some(x) { .Some(.Status(x)) } else { .None } }
+    if !s.listed {
+        s.listed = true
+        return .Some(.Screens(layout(s.screens)))
+    }
     if !s.told {
         s.told = true
+        let list = layout(s.screens)
+        let on: u16 = if s.screens < 2 { 0 } else if list.has(s.wanted) { s.wanted } else { 1 }
+        if list.find(on) is .Some(x) { s.size = x.size }
         return .Some(.Stream(bloodmoon.wire.StreamConfig {
             config: s.config, codec: if sharp { .Hevc444 } else { .Hevc420 }, size: s.size, screen: s.size, rate: 20,
-            color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
+            color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb }, on,
         }))
     }
     if s.quiet || now < s.due_us { return .None }
@@ -46,6 +55,18 @@ priv fn Bars.next(mut s: Bars, now: u64, sharp: bool) -> Option<bloodmoon.seams.
     data.push_u32_le(s.frame)
     data.resize_u8(2000, 0)
     .Some(.Frame(bloodmoon.wire.Frame { config: s.config, frame: s.frame, base, shown_us: now, encoded_us: now, data }))
+}
+
+/// The first so many of four screens.
+priv fn layout(n: u64) -> bloodmoon.wire.ScreenList {
+    let all: Vec<(i32, i32, u32, u32)> = [(0, 0, 1280, 720), (-720, -300, 720, 1280), (100, -544, 1280, 544), (1280, 50, 640, 480)]
+    let out = bloodmoon.wire.ScreenList.empty()
+    for i in 0..std.num.min(n, all.len()) {
+        let (left, top, width, height) = all[i]
+        let number = i.to_u16() + 1
+        out.screens.push(bloodmoon.wire.ScreenInfo { number, label: number, left, top, size: bloodmoon.picture.Size { width, height }, is_main: i == 0 })
+    }
+    out
 }
 
 priv fn new_wheel() -> std.sync.Shared<std.sync.Mutex<(i64, i64)>> { std.sync.Shared.new_mutex<(i64, i64)>((0, 0)) }
@@ -95,6 +116,7 @@ priv fn obey(state: std.sync.Shared<std.sync.Mutex<Bars>>, folder: str, now: u64
                 "showing" => { s.status.push(.Showing); s.quiet = false; s.base = 0 }
                 "quiet" => s.quiet = true
                 "size" => { s.size = bloodmoon.picture.Size { width: (std.num.parse_u64(o[1]) ?? 640).to_u32(), height: (std.num.parse_u64(o[2]) ?? 480).to_u32() }; s.told = false; s.config += 1; s.base = 0 }
+                "screens" => { s.screens = std.num.clamp(std.num.parse_u64(o[1]) ?? 1, 1, 4); s.listed = false; s.told = false; s.config += 1; s.base = 0 }
                 _ => ()
             }
         })

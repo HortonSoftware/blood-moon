@@ -17,6 +17,10 @@ Package {
             "recv", "send", "NSUserDefaults", "NSString", "standardUserDefaults", "alloc", "initWithSuiteName:", "removePersistentDomainForName:",
             "stringWithUTF8String:", "UTF8String", "stringForKey:", "setObject:forKey:", "NSPasteboard", "generalPasteboard", "pasteboardWithName:",
             "clearContents", "setString:forType:", "stringForType:", "releaseGlobally",
+            // Only the tests post events.
+            "NSDate", "NSDefaultRunLoopMode", "dateWithTimeIntervalSinceNow:", "postEvent:atStart:", "nextEventMatchingMask:untilDate:inMode:dequeue:",
+            "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+            "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
         ]
         macos: Link { frameworks: ["AppKit"] }
     }

@@ -35,6 +35,9 @@ unattended** in the menu of its icon. To remove Blood Moon: Windows' Settings, A
 The lock screen, the sign-in screen and Windows' questions are new in 0.3.0. They were tried from end to end in a virtual machine only, with stand-ins for
 Tailscale and for NVIDIA's encoder, not yet on a real PC.
 
+**A PC with several screens:** one is shown at a time, the main one at first. The strip above the picture has a button for each, and where they don't all fit, one
+button with a list. A PC with one screen, or with an older Blood Moon, has none of this. This is new and was tried with made-up screens only, not yet on a PC that has two.
+
 **Give your Windows account a password** before you install it: see [SECURITY.md](SECURITY.md).
 
 To block a device of yours, such as a lost laptop, run this in PowerShell on the PC. Windows asks for an administrator, and no restart is needed:
@@ -60,7 +63,7 @@ as well. Num Lock decides on your own keyboard what the number pad does. These s
 
 ## What it can't do yet
 
-Sound, copy and paste, more than one screen, sharing a Mac, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
+Sound, copy and paste, several screens at once, sharing a Mac, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
 companies set it, or answer BitLocker's question before Windows starts.
 
 It doesn't update itself: when there is a new version, the Mac's list shows a button that opens the download page. What was tried and what

@@ -125,7 +125,7 @@ test "each end has its own words" {
     ] {
         let s = some()
         let _ = step(mut s, .Open { at: 0 })
-        assert hear(mut s, .News { session: 1, news }) is .Some(.End)
+        assert hear(mut s, .News { session: 1, news: news.clone() }) is .Some(.End)
         assert s.stage == stage
     }
 }
@@ -382,10 +382,10 @@ test "a newer version gets a button, and only who asked hears the rest" {
     let s = some()
     let own = bloodmoon.update.own()
     let newer = bloodmoon.update.Version { patch: own.patch + 1, ..own }
-    let plain = s.bar()
+    let plain = s.bar(960.0)
     for found in [Option<bloodmoon.update.Version>.None, .Some(own)] {
         let _ = hear(mut s, .Newest { version: found, asked: false })
-        assert s.newest is .None && s.answer == .Nothing && s.bar() == plain
+        assert s.newest is .None && s.answer == .Nothing && s.bar(960.0) == plain
     }
     assert step(mut s, .Check) == .Some(.Check)
     let _ = hear(mut s, .Newest { version: .None, asked: true })
@@ -403,7 +403,7 @@ test "a newer version gets a button, and only who asked hears the rest" {
     let _ = hear(mut s, .Newest { version: .Some(newer), asked: false })
     assert s.newest == .Some(newer) && s.answer == .Nothing
     // The button isn't part of what moves the window.
-    assert s.bar().far > plain.far && s.bar().near == plain.near
+    assert s.bar(960.0).far > plain.far && s.bar(960.0).near == plain.near
     assert step(mut s, .Update) == .Some(.Visit(.Download))
     // Without an answer later, what is known stays.
     let _ = hear(mut s, .Newest { version: .None, asked: false })
@@ -426,4 +426,152 @@ test "the switch for this computer's own screen asks the host, and shows what th
     assert step(mut s, .Share { on: true }) == .None
     let _ = hear(mut s, .Sharing(.None))
     assert s.sharing == .None
+}
+
+priv fn screen(number: u16, label: u16, left: i32, width: u32, height: u32) -> bloodmoon.wire.ScreenInfo {
+    bloodmoon.wire.ScreenInfo { number, label, left, top: if left == 0 { 0 } else { -200 }, size: bloodmoon.picture.Size { width, height }, is_main: left == 0 }
+}
+priv fn two() -> Vec<bloodmoon.wire.ScreenInfo> { [screen(41, 1, -1440, 1440, 2560), screen(700, 2, 0, 3840, 2160)] }
+/// What a session tells.
+priv fn told(mut s: State, screens: Vec<bloodmoon.wire.ScreenInfo>, shown: u16, chosen: u16) {
+    let session = s.session
+    assert hear(mut s, .News { session, news: .Screens(bloodmoon.session.ScreensNow { list: bloodmoon.wire.ScreenList { screens: screens.clone() }, shown, chosen, gone: .None }) }) is .None
+}
+/// A session with these screens, and its first picture.
+priv fn live_with(screens: Vec<bloodmoon.wire.ScreenInfo>, shown: u16) -> State {
+    let s = some()
+    let _ = step(mut s, .Open { at: 0 })
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: false, version: 4 } })
+    told(mut s, screens, shown, 0)
+    let _ = hear(mut s, .Picture { session: 1 })
+    assert s.is_live()
+    s
+}
+/// So many screens, numbered like on a computer.
+priv fn many(n: u64) -> Vec<bloodmoon.wire.ScreenInfo> { [screen(100 + i.to_u16(), i.to_u16() + 1, i.to_i32() * 1920, 1920, 1080) for i in 0..n] }
+
+test "screens are offered only when there are two, and only while connected" {
+    let old = some()
+    let _ = step(mut old, .Open { at: 0 })
+    let _ = hear(mut old, .News { session: 1, news: .Connected { resumed: false, version: 3 } })
+    let _ = hear(mut old, .Picture { session: 1 })
+    let plain = old.bar(2000.0)
+    assert !old.offers_screens() && old.offer(2000.0) == .Nothing
+    let one = live_with(many(1), 100)
+    assert one.offer(2000.0) == .Nothing && one.bar(2000.0) == plain
+    assert step(mut one, .Screens) is .None && !one.picking
+    assert step(mut one, .Screen { number: 100 }) is .None
+    let s = live_with(two(), 700)
+    assert s.offer(2000.0) == .Each && s.screen_word(0) == "Screen 1" && s.screen_word(1) == "Screen 2"
+    // The buttons aren't part of what moves the window.
+    assert s.bar(2000.0).far > plain.far && s.bar(2000.0).near == plain.near
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    assert s.offer(2000.0) == .Nothing && step(mut s, .Screen { number: 41 }) is .None
+    // Back in the same session, with the same screen in the picture.
+    let _ = hear(mut s, .News { session: 1, news: .Connected { resumed: true, version: 4 } })
+    assert s.offer(2000.0) == .Each && s.shown == 700
+    // One is pulled out, and there is nothing to choose any more.
+    told(mut s, [two()[1]], 700, 0)
+    assert s.offer(2000.0) == .Nothing
+    let _ = step(mut s, .Leave)
+    assert s.screens.is_empty() && s.shown == 0
+}
+
+test "every screen has its button while they fit, and else one button has them all" {
+    for n in 2..17u64 {
+        let s = live_with(many(n), 100)
+        let each = false
+        for w in 64..400u64 {
+            let wide = (w * 10).to_f32()
+            let now = s.offer(wide)
+            assert now != .Nothing
+            // Once they fit, they do in every wider window.
+            assert !each || now == .Each
+            each = now == .Each
+            // The Mac's own buttons and some of the name stay free, also in the smallest window.
+            assert wide - s.bar(wide).far >= 86.0 + (if each { NAME_LEAST } else { 0.0 })
+        }
+        assert each
+    }
+    let s = live_with(many(3), 101)
+    assert s.offer(900.0) == .Each && s.offer(640.0) == .Together
+    // An open list stays one while the window is pulled, and keys and pointer are this computer's.
+    assert step(mut s, .Screens) is .None && s.picking
+    assert s.offer(900.0) == .Together && !s.has_hands() && s.strip() > 10_000.0
+    s.full = true
+    assert s.has_strip()
+    assert step(mut s, .Settings) is .None && !s.picking && s.settings
+    assert step(mut s, .Screens) is .None && s.picking && !s.settings
+    assert step(mut s, .Screen { number: 102 }) == .Some(.Screen { number: 102 })
+    assert !s.picking && s.has_hands()
+    let _ = step(mut s, .Screens)
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    assert !s.picking
+}
+
+test "a switch is asked for once, and only one that takes long is worth a word" {
+    let s = live_with(two(), 700)
+    // The one that is there already.
+    assert step(mut s, .Screen { number: 700 }) is .None && s.going is .None
+    assert step(mut s, .Screen { number: 5 }) is .None
+    assert step(mut s, .Screen { number: 41 }) == .Some(.Screen { number: 41 })
+    assert step(mut s, .Screen { number: 41 }) is .None
+    told(mut s, two(), 700, 41)
+    for _ in 0..SLOW - 1 { let _ = step(mut s, .Beat); assert s.slow_screen() == "" }
+    let _ = step(mut s, .Beat)
+    // The picture below is still a live one: it isn't darker, and keys go on to it.
+    assert s.slow_screen() == "Screen 1" && !s.is_dim() && s.has_hands()
+    told(mut s, two(), 41, 41)
+    assert s.going is .None && s.slow_screen() == "" && s.shown == 41
+    // Away and back before the other one came.
+    assert step(mut s, .Screen { number: 700 }) == .Some(.Screen { number: 700 }) && s.slow_screen() == ""
+    assert step(mut s, .Screen { number: 41 }) == .Some(.Screen { number: 41 }) && s.going is .None
+    // One that never comes isn't waited for for ever, and can be asked for again.
+    assert step(mut s, .Screen { number: 700 }) is .Some(_)
+    for _ in 0..NEVER_CAME { let _ = step(mut s, .Beat) }
+    assert s.going is .None && s.slow_screen() == "" && s.is_live()
+    assert step(mut s, .Screen { number: 700 }) is .Some(_)
+    // What is wrong with the picture itself is said instead.
+    for _ in 0..SLOW { let _ = step(mut s, .Beat) }
+    let _ = hear(mut s, .News { session: 1, news: .Status(.Starting) })
+    assert s.is_dim() && s.slow_screen() == ""
+    let _ = hear(mut s, .News { session: 1, news: .Lost })
+    assert s.going is .None
+}
+
+test "a screen that is pulled out while it is shown leads to the main one" {
+    let s = live_with(many(3), 100)
+    told(mut s, many(3), 102, 102)
+    // The list comes before the other picture.
+    told(mut s, many(2), 102, 0)
+    assert s.going == .Some(100) && s.screens.len() == 2
+    for _ in 0..SLOW { let _ = step(mut s, .Beat) }
+    assert s.slow_screen() == "Screen 1"
+    told(mut s, many(2), 100, 0)
+    assert s.going is .None && s.shown == 100
+    // One that is on its way is pulled out.
+    let _ = step(mut s, .Screen { number: 101 })
+    told(mut s, many(3).filter({ x => x.number != 101 }), 100, 0)
+    assert s.going is .None && s.offers_screens()
+}
+
+test "while Windows asks something on another screen, the one that stays can still be changed" {
+    let s = live_with(many(3), 100)
+    told(mut s, many(3), 101, 101)
+    // The question is on the main screen, and nobody clicked.
+    told(mut s, many(3), 100, 101)
+    assert s.going is .None && s.shown == 100
+    // It is to stay there.
+    assert step(mut s, .Screen { number: 100 }) == .Some(.Screen { number: 100 }) && s.going is .None
+    told(mut s, many(3), 100, 100)
+    assert step(mut s, .Screen { number: 100 }) is .None
+}
+
+test "screens without a number of their own, or with the same one, are counted" {
+    let s = live_with([screen(5, 0, 0, 1920, 1080), screen(6, 4, 1920, 1920, 1080)], 5)
+    assert s.screen_word(0) == "Screen 1" && s.screen_word(1) == "Screen 2"
+    told(mut s, [screen(5, 4, 0, 1920, 1080), screen(6, 4, 1920, 1920, 1080)], 5, 0)
+    assert s.screen_word(1) == "Screen 2"
+    told(mut s, [screen(5, 2, 0, 1920, 1080), screen(6, 4, 1920, 1920, 1080)], 5, 0)
+    assert s.screen_word(0) == "Screen 2" && s.screen_word(1) == "Screen 4"
 }

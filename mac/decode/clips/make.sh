@@ -46,6 +46,8 @@ stripes="rgbtestsrc=size=640x360:complement=1"
 still stripes709 "$stripes" yuv420p bt709 tv
 still stripes601 "$stripes" yuv420p smpte170m pc
 still stripes444 "$stripes" yuv444p smpte170m tv
+# The same on screens of other shapes: a turned one, a wide one and an old one.
+for s in 360x640 640x272 320x240; do still "screen$s" "rgbtestsrc=size=${s}:complement=1" yuv420p bt709 tv; done
 still lines444 "color=black:size=640x360,format=gbrp,geq=r='255*mod(X,2)':g=0:b='255*(1-mod(X,2))'" yuv444p bt709 tv
 
 # nvenc.clip and nvenc444.clip come from the RTX 2060 SUPER in the AI PC, with ffmpeg 9.1 there, and aren't made here:

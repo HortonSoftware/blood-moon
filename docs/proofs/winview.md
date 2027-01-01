@@ -66,3 +66,5 @@ The AI PC was taken by other work from 3:18 PM on, before the list in the test m
 - **AMD and Intel cards: there is none here.** The decoder asks for the standard DXVA modes for HEVC and nothing of NVIDIA's. Where 4:4:4 isn't offered, the next try is 4:2:0, then H.264, for which
   there is no decoder, and then a message. That way was tested without a card only.
 - A computer without any HEVC decoder.
+- **Another screen of the other computer.** Written on a Mac and only checked by the compiler for Windows: not linked, not started. New there: `Board.picture` takes the new size when the stream
+  begins. `host-do.txt` has `screens N` and `do.txt` has `screen N` and `screens` for it; the steps are at the end of `vm-steps.txt`.

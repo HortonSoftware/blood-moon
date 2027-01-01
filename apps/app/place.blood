@@ -102,10 +102,57 @@ priv fn wide_of(word: str) -> f32 { std.f32.ceil(word.len().to_f32() * 8.4) + 22
 priv fn update_word(s: State) -> str { if s.newest is .Some(v) { "Update to ${v.text()}" } else { "" } }
 priv fn full_word(s: State) -> str { if s.full { "Exit full screen" } else { "Full screen" } }
 
-pub fn State.bar(s: State) -> Bar {
+/// How much of the strip's left the Mac's three buttons take, and how much stays free elsewhere.
+priv fn strip_left(s: State) -> f32 { if s.full || !s.lights { 14.0 } else { 86.0 } }
+
+/// How the other computer's screens are offered in the strip.
+@derive(Copy, Eq, Show)
+pub enum Offer {
+    Nothing,
+    /// A button for each.
+    Each,
+    /// They don't all fit, so there is one button with a list.
+    Together,
+}
+
+/// The least room for the other computer's name.
+priv const NAME_LEAST: f32 = 110.0
+
+/// The buttons that are always there.
+priv fn keys_wide(s: State) -> f32 { wide_of("Settings") + APART + wide_of(full_word(s)) + APART + wide_of("Disconnect") }
+/// What the strip has for the name and the screens, next to everything else that is in it.
+priv fn strip_room(s: State, wide: f32) -> f32 { wide - strip_left(s) - EDGE - keys_wide(s) - APART - (if s.looks { text_wide("Looking only") + APART } else { 0.0 }) }
+/// A word in the strip that isn't a button, with the air at its sides.
+priv fn text_wide(word: str) -> f32 { std.f32.ceil(word.len().to_f32() * 8.4) + 16.0 }
+
+/// `wide` is the window's.
+pub fn State.offer(s: State, wide: f32) -> Offer {
+    if !s.offers_screens() { return .Nothing }
+    let each = 0.0
+    for i in 0..s.screens.len() { each += wide_of(s.screen_word(i)) + APART }
+    let said = if s.answer == .Nothing { 0.0 } else { text_wide(s.answer_text()) + APART }
+    // An open list stays what it is while the window is pulled.
+    if !s.picking && each + said + NAME_LEAST <= strip_room(s, wide) { .Each } else { .Together }
+}
+
+/// The button for all of them: the one in the picture, with the same sign as `Advanced` in the settings for what opens and closes.
+priv fn shown_word(s: State) -> str { "${if s.picking { "-" } else { "+" }} ${shown_name(s)}" }
+priv fn shown_name(s: State) -> str { match s.screens.find_index({ x => x.number == s.shown }) { .Some(i) => s.screen_word(i), .None => "Screens" } }
+
+/// How wide what `offer` says is, with the gap after it.
+priv fn screens_wide(s: State, wide: f32) -> f32 {
+    match s.offer(wide) {
+        .Nothing => 0.0
+        .Each => { let all = 0.0; for i in 0..s.screens.len() { all += wide_of(s.screen_word(i)) + APART }; all }
+        .Together => wide_of(shown_word(s)) + APART
+    }
+}
+
+/// `wide` is the window's.
+pub fn State.bar(s: State, wide: f32) -> Bar {
     let one = wide_of("Settings")
     let update = if s.newest is .Some(_) { wide_of(update_word(s)) + APART } else { 0.0 }
     if !s.has_screen() { return Bar { high: if s.full { 0.0 } else { BAR }, near: EDGE, far: EDGE + one + update, top: EDGE, foot: EDGE + KEY } }
-    let all = one + APART + wide_of(full_word(s)) + APART + wide_of("Disconnect")
+    let all = keys_wide(s) + screens_wide(s, wide)
     Bar { high: if s.full { 0.0 } else { STRIP }, near: EDGE, far: EDGE + all, top: 4.0, foot: 4.0 + KEY }
 }

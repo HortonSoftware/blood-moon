@@ -9,6 +9,8 @@ pub service Showing {
 
 /// Passes the news on, and looks for the end.
 pub layer Reporter(j: Job): bloodmoon.view.Watcher needs { std.sys.Stdio, Showing, Bell } {
+    /// The screen in the picture, or 0.
+    let seen: std.sync.Shared<std.sync.Mutex<u16>> = std.sync.Shared.new_mutex<u16>(0)
     fn should_stop() -> bool { Showing.is_closed() }
     fn wish() -> Option<bloodmoon.wire.PictureWish> {
         in_mail<Option<bloodmoon.wire.PictureWish>>(j.mail, { mut m =>
@@ -18,10 +20,27 @@ pub layer Reporter(j: Job): bloodmoon.view.Watcher needs { std.sys.Stdio, Showin
             }
         })
     }
+    fn screen() -> Option<u16> {
+        in_mail<Option<u16>>(j.mail, { mut m =>
+            match m.show {
+                .Some((to, number)) => if to == j.session { m.show = .None; .Some(number) } else { .None }
+                .None => .None
+            }
+        })
+    }
     fn hear(news: bloodmoon.view.News) {
-        if news is .Connected { .. } | .Lost { bloodmoon.hands.tell_connection(j.news) }
+        let lets_go = match news {
+            .Connected { .. } | .Lost => true
+            // With another screen the other computer lets go of every key and button, as it does after a break.
+            .Screens(now) => {
+                let before = std.sync.Shared.with_mutex<u16, u16>(seen, { mut n => std.mem.replace(mut n, now.shown) })
+                before != 0 && now.shown != 0 && before != now.shown
+            }
+            _ => false
+        }
+        if lets_go { bloodmoon.hands.tell_connection(j.news) }
         if j.how >= MEASURE && news is .Stream(_) { std.sys.Stdio.eprintln("$news") }
-        post(j.mail, .News { session: j.session, news })
+        post(j.mail, .News { session: j.session, news: news.clone() })
     }
 }
 

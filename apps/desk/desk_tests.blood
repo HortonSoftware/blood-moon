@@ -58,3 +58,23 @@ test "a check's words" {
     assert read_check(["7", "Studio", "hevc420"]) is .Ok(d) && d.how() == MEASURE_420 && d.choices.is_empty()
     assert read_check(["7", "Studio", "high+nonsense"]) is .Err(word) && word == "nonsense"
 }
+
+test "a screen that the person picked reaches only that session, once, and another one in the picture lets go of everything" {
+    let mail = open_mail(0)
+    let s = bloodmoon.app.State { session: 3 }
+    tell_screen(mail, s, 41)
+    let j = Job { mail, place: 0, board: 0, inbox: 0, news: bloodmoon.hands.new_news(), session: 2, address: 0, how: CONTROL }
+    provide { NoBell, NeverClosed, std.sys.SystemStdio } {
+        provide { Reporter(j) } { assert bloodmoon.view.Watcher.screen() == .None }
+        provide { Reporter(Job { session: 3, ..j }) } {
+            assert bloodmoon.view.Watcher.screen() == .Some(41) && bloodmoon.view.Watcher.screen() == .None
+            let now = bloodmoon.session.ScreensNow { list: bloodmoon.wire.ScreenList.empty(), shown: 0, chosen: 0, gone: .None }
+            // The first one, and a screen that is only asked for, change nothing in the picture.
+            for (shown, chosen, times) in [(0u16, 0u16, 0u64), (700, 0, 0), (700, 41, 0), (41, 41, 1), (41, 41, 1), (700, 41, 2)] {
+                bloodmoon.view.Watcher.hear(.Screens(bloodmoon.session.ScreensNow { shown, chosen, ..now.clone() }))
+                assert bloodmoon.hands.read_news(j.news) == times
+            }
+        }
+    }
+    assert in_mail<u64>(mail, { mut m => m.notes.len() }) == 6
+}

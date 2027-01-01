@@ -37,6 +37,8 @@ pub struct Mail {
     pub bell: u64,
     /// How the person wants the picture now, for the session with this number.
     pub wish: Option<(u64, bloodmoon.wire.PictureWish)>,
+    /// The screen of the other computer that the person picked, by its number, for the session with this number.
+    pub show: Option<(u64, u16)>,
     /// The list isn't to be seen, so nobody needs to look for computers.
     pub busy: bool,
     /// The person asked for a newer version.
@@ -45,7 +47,7 @@ pub struct Mail {
     pub closing: bool,
 }
 
-pub fn open_mail(bell: u64) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, wish: .None, busy: false, check: false, closing: false }) }
+pub fn open_mail(bell: u64) -> u64 { std.hot.box_new_shared<Mail>(Mail { notes: [], over: [], bell, wish: .None, show: .None, busy: false, check: false, closing: false }) }
 
 /// Works on the mailbox. Another thread holds it for a moment at most, so this tries until it is free.
 pub fn in_mail<R>(mail: u64, f: (mut Mail) -> R) -> R {

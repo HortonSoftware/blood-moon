@@ -70,6 +70,10 @@ pub enum Msg {
     Rate(u16),
     Lines(u16),
     Codec(bloodmoon.wire.Codec),
+    /// Opens the list of the other computer's screens where they don't all fit into the strip, or closes it.
+    Screens,
+    /// Shows this one of them, by its number.
+    Screen { number: u16 },
     /// Opens what helps with an empty list.
     Visit(Where),
     /// A click that only must not reach what lies below.
@@ -129,6 +133,8 @@ pub enum Act {
     FullScreen,
     /// `State.choice` is another one: keep it, and tell the session.
     Chosen,
+    /// Asks the other computer for this one of its screens.
+    Screen { number: u16 },
     Visit(Where),
     /// `State.removed` is another one: keep it.
     Removed,
@@ -205,6 +211,15 @@ pub struct State {
     pub screen: Option<bloodmoon.picture.Size> = .None,
     /// Its program is too old to change the picture.
     pub fixed: bool = false,
+    /// The other computer's screens, and the numbers of the one in the picture and of the one that was asked for last, 0 for the main one.
+    pub screens: Vec<bloodmoon.wire.ScreenInfo> = [],
+    pub shown: u16 = 0,
+    pub chosen: u16 = 0,
+    /// The list of them is open.
+    pub picking: bool = false,
+    /// The one that is on its way into the picture, and for how many `Beat`s.
+    pub going: Option<u16> = .None,
+    pub waited: u64 = 0,
     pub art: Art = Art {},
     /// `.None` where this program can't share a screen, as on the Mac.
     pub sharing: Option<Sharing> = .None,
@@ -218,6 +233,10 @@ pub const BEAT_MS: u64 = 66
 pub const PATIENCE: u64 = 150
 /// How many until a lost computer counts as gone: 5 minutes. A restart of Windows takes less, most of the time.
 pub const GONE: u64 = 4500
+/// How many until another screen that isn't there yet is worth a word: a second. And how many until nobody waits for it any more, for example
+/// because Windows asks something on the screen that is shown.
+pub const SLOW: u64 = 15
+pub const NEVER_CAME: u64 = 150
 
 /// The person did something.
 pub fn step(mut s: State, msg: Msg) -> Option<Act> {
@@ -244,9 +263,9 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
             s.target = .None
             if running { .Some(.End) } else { .None }
         }
-        .FullScreen => .Some(.FullScreen)
+        .FullScreen => { s.picking = false; .Some(.FullScreen) }
         .Top(on) => { s.top = on; .None }
-        .Settings => { s.settings = !s.settings; s.adding = false; .None }
+        .Settings => { s.settings = !s.settings; s.adding = false; s.picking = false; .None }
         .Add => { s.adding = !s.adding && s.stage == .List; s.settings = false; s.copied = false; .None }
         .CopySite => { s.copied = true; .Some(.CopySite) }
         .Menu { at } => {
@@ -277,12 +296,18 @@ pub fn step(mut s: State, msg: Msg) -> Option<Act> {
         .Rate(n) => { let old = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { rate: n, ..old }) }
         .Lines(n) => { let old = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { lines: n, ..old }) }
         .Codec(to) => { let old = s.choice.numbers(); number(mut s, bloodmoon.choice.Custom { codec: to, ..old }) }
+        .Screens => { s.picking = !s.picking && s.offers_screens(); s.settings = false; .None }
+        .Screen { number } => pick_screen(mut s, number)
         .Visit(to) => .Some(.Visit(to))
         .Nothing => .None
         .Beat => {
             if s.stage == (.Live { lost: true }) {
                 s.beats += 1
                 return if s.beats < GONE { .None } else { stop(mut s, .Failed(.Gone)) }
+            }
+            if s.going is .Some(_) {
+                s.waited += 1
+                if s.waited >= NEVER_CAME { s.going = .None }
             }
             if s.stage != .Connecting { return .None }
             s.beats += 1
@@ -322,6 +347,63 @@ pub fn State.answer_text(s: State) -> str {
         .NoAnswer => "GitHub can't be reached"
         .Newer => if s.newest is .Some(v) { "Version ${v.text()} is out" } else { "" }
     }
+}
+
+/// There is something to choose: at least two screens, and a connection to ask on.
+pub fn State.offers_screens(s: State) -> bool { s.is_live() && s.screens.len() >= 2 }
+
+/// The one that stays when nothing else happens.
+priv fn State.main_screen(s: State) -> u16 { match s.screens.find_index({ x => x.is_main }) { .Some(i) => s.screens[i].number, .None => 0 } }
+
+priv fn pick_screen(mut s: State, number: u16) -> Option<Act> {
+    s.picking = false
+    if !s.offers_screens() || !s.screens.any({ x => x.number == number }) || s.going == .Some(number) { return .None }
+    // While Windows asks something on another screen, the one in the picture isn't the one that stays.
+    let stays = if s.chosen != 0 { s.chosen } else { s.main_screen() }
+    if s.going is .None && number == s.shown && number == stays { return .None }
+    s.going = if number == s.shown { .None } else { .Some(number) }
+    s.waited = 0
+    .Some(.Screen { number })
+}
+
+/// The other computer's screens changed, or the one in the picture did.
+priv fn screens_are(mut s: State, now: bloodmoon.session.ScreensNow) {
+    if now.shown != s.shown { s.going = .None }
+    s.screens = now.list.screens.clone()
+    s.shown = now.shown
+    s.chosen = now.chosen
+    if s.screens.len() < 2 { s.picking = false }
+    if s.going is .Some(n) && !now.list.has(n) { s.going = .None }
+    // It was pulled out while it was shown, so the main one comes.
+    if s.going is .None && s.is_live() && now.shown != 0 && !now.list.has(now.shown) && now.list.main() is .Some(to) {
+        s.going = .Some(to.number)
+        s.waited = 0
+    }
+}
+
+/// What a screen is called: as Windows calls it, or by its place when it has no number there or shares it.
+pub fn State.screen_word(s: State, i: u64) -> str {
+    let named = true
+    for a in 0..s.screens.len() {
+        if s.screens[a].label == 0 { named = false }
+        for b in 0..a { if s.screens[a].label == s.screens[b].label { named = false } }
+    }
+    "Screen ${if named { s.screens[i].label.to_u64() } else { i + 1 }}"
+}
+
+/// Which screen takes long, or nothing. What there is to say about the picture itself comes first.
+pub fn State.slow_screen(s: State) -> str {
+    if s.is_dim() || s.waited < SLOW { return "" }
+    let .Some(n) = s.going else { return "" }
+    match s.screens.find_index({ x => x.number == n }) { .Some(i) => s.screen_word(i), .None => "" }
+}
+
+priv fn no_screens(mut s: State) {
+    s.screens = []
+    s.shown = 0
+    s.chosen = 0
+    s.picking = false
+    s.going = .None
 }
 
 priv fn choose(mut s: State, c: bloodmoon.choice.Choice) -> Option<Act> {
@@ -389,6 +471,7 @@ priv fn begin(mut s: State) -> Option<Act> {
     s.fixed = false
     s.settings = false
     s.adding = false
+    no_screens(mut s)
     .Some(.Begin { session: s.session, address })
 }
 
@@ -401,6 +484,7 @@ priv fn leave(mut s: State, to: Stage) {
     s.top = false
     s.used = .None
     s.fixed = false
+    no_screens(mut s)
 }
 
 /// Something came from outside.
@@ -439,7 +523,8 @@ priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
         .Stream(c) => { s.screen = .Some(c.screen); .None }
         .Picture(use) => { s.used = .Some(use); s.fixed = false; .None }
         .PictureFixed => { s.fixed = true; .None }
-        .Lost => { if s.stage == (.Live { lost: false }) { s.stage = .Live { lost: true }; s.beats = 0; s.old = true }; .None }
+        .Screens(now) => { screens_are(mut s, now); .None }
+        .Lost => { s.picking = false; s.going = .None; if s.stage == (.Live { lost: false }) { s.stage = .Live { lost: true }; s.beats = 0; s.old = true }; .None }
         .Status(now) => { s.status = now; if !s.has_flow() { s.old = true }; .None }
         .SinkFailed(.NoDecoder) => stop(mut s, .Failed(.NoPicture))
         // The session asks for another picture by itself.
@@ -460,10 +545,11 @@ priv fn news_of(mut s: State, news: bloodmoon.view.News) -> Option<Act> {
 
 /// The person's keys and pointer belong to the other computer now.
 pub fn State.is_live(s: State) -> bool { s.stage == .Live { lost: false } }
-/// While the settings are open, keys and pointer are this computer's.
-pub fn State.has_hands(s: State) -> bool { s.is_live() && !s.settings }
+/// Something of this app lies over the picture: the settings or the list of screens. Keys and pointer are this computer's then.
+pub fn State.has_sheet(s: State) -> bool { s.settings || s.picking }
+pub fn State.has_hands(s: State) -> bool { s.is_live() && !s.has_sheet() }
 /// The strip lies over the picture in full screen.
-pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.settings }
+pub fn State.has_strip(s: State) -> bool { !s.full || s.top || s.has_sheet() }
 /// The other computer's screen is in the window, perhaps as it was last seen.
 pub fn State.has_screen(s: State) -> bool { s.stage is .Live { .. } }
 /// The other computer sends pictures. The lock screen is one like any other.
@@ -473,6 +559,6 @@ pub fn State.is_dim(s: State) -> bool { s.has_screen() && (!s.is_live() || s.old
 /// How much of the window's top the strip takes from the picture. In full screen it lies over the picture.
 pub fn State.inset(s: State) -> f32 { if s.full { 0.0 } else { STRIP } }
 /// How far down from the top edge the pointer belongs to the strip.
-pub fn State.strip(s: State) -> f32 { if s.settings { ALL } else if s.full { if s.top { STRIP + s.menu } else { 0.0 } } else { STRIP } }
+pub fn State.strip(s: State) -> f32 { if s.has_sheet() { ALL } else if s.full { if s.top { STRIP + s.menu } else { 0.0 } } else { STRIP } }
 /// Farther down than any window reaches.
 priv const ALL: f32 = 100_000.0

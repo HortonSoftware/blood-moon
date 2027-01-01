@@ -163,6 +163,11 @@ priv fn fault_of_open(mut s: Stage, stream: bloodmoon.wire.StreamConfig) -> Opti
     stop_stream(mut s)
     s.config = stream.config
     s.screen = stream.screen
+    // The mouse belongs to the new screen from here on, which may have another shape, and its first picture is still to come. Before the very
+    // first picture the board says that there is none.
+    if s.place is .Inside { board, .. } {
+        Board.change(board) { mut b => if b.picture.width != 0 { b.picture = stream.size } }
+    }
     try {
         if s.window is .None {
             s.window = .Some(match s.place { .Own { title, visible } => Window.open(title, stream.size, visible)?, .Inside { window, .. } => Window.borrow(window)? })
