@@ -38,9 +38,13 @@ pub layer VideoToolbox(bell: u64): Encoder needs { std.Unsafe, Apple } {
     fn has_full_color() -> bool {
         std.sync.Shared.with_mutex<Desk, bool>(desk, { mut d =>
             if d.full_color is .Some(known) { return known }
-            let can = try { prove_full_color()? } catch { _ => false }
-            d.full_color = .Some(can)
-            can
+            let asked: Result<bool, NoCoder> = try prove_full_color()
+            match asked {
+                .Ok(can) => { d.full_color = .Some(can); can }
+                .Err(.NotThis) => { d.full_color = .Some(false); false }
+                // The system was busy, which says nothing about this Mac. It is asked again next time.
+                .Err(.System { .. }) => false
+            }
         })
     }
     fn open(size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, rate: u16, bits_per_second: u32) -> Opened fails { NoCoder } {
@@ -320,7 +324,9 @@ priv fn read_sample(sample: u64) -> Outcome needs { std.Unsafe, Apple } {
     let raw: Vec<u8> = Vec.filled(len, 0u8)
     if len > 0 && Apple.copy_block(block, 0, len, mut raw) != 0 { raw.clear() }
     let sets = if complete { parameter_sets(Apple.format_of(sample)) } else { Vec<Vec<u8>>.new() }
-    try { bloodmoon.annexb.write(mut data, sets, raw, complete)? } catch { _ => data.clear() }
+    // An empty frame is the answer for one that can't be written, and `Chain` refuses it.
+    let written: Result<(), bloodmoon.annexb.BadPicture> = try bloodmoon.annexb.write(mut data, sets, raw, complete)
+    if written is .Err(_) { data.clear() }
     .Frame { data: move data, token }
 }
 
