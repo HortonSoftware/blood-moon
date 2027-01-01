@@ -302,6 +302,9 @@ priv fn on_disk(at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(again) = hold(at) else { assert false; return }
     again.drop()
     assert put_wish(at, .On) && put_wish(at, .Renew) && wish(at) == .Renew
+    // What can't be opened says nothing, and that isn't "off".
+    std.sys.Fs.make_dir_all("$at/odd/running")?
+    assert is_running("$at/odd")
     assert std.sys.Fs.stat("$at/wish")?.mode & 0o777 == 0o600 && std.sys.Fs.stat("$at/running")?.mode & 0o077 == 0
 }
 
