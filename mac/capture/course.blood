@@ -1,0 +1,297 @@
+/// What capture does next, and what becomes of each picture. Nothing here calls the system, so all of it is tested with made-up pictures.
+///
+/// Two sides use it, under one lock: the caller of `Capture`, who never waits, and the system's own threads. The caller only says what it wants. `Course.next`
+/// then names one step after the other for the one thread that talks to the system, so at most one stream is there at a time, and each one is ended.
+namespace bloodmoon.mac.capture
+
+/// How long the system may say nothing at all after `open`. After that it counts as failed, and the caller may try again.
+pub const SILENT_US: u64 = 10_000_000
+/// How long a stream may be stopped without a reason. The reason comes on another way, and it can be the person's own stop.
+pub const REASON_US: u64 = 1_000_000
+
+/// What was asked for with `Capture.open`.
+@derive(Copy, Eq, Show)
+pub struct Want { pub display: u32, pub size: bloodmoon.picture.Size, pub codec: bloodmoon.wire.Codec, pub pointer: bool }
+
+/// The four letters of Apple's names for pixels: `420v` and `BGRA`.
+pub const PIXELS_420V: u32 = 0x3432_3076
+pub const PIXELS_BGRA: u32 = 0x4247_5241
+
+/// What the system is told about the pictures.
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    pub width: u64,
+    pub height: u64,
+    pub pixels: u32,
+    /// Only for `420v`: `BGRA` has no matrix.
+    pub matrix: bool,
+    pub pointer: bool,
+    pub buffers: i64,
+    /// The most pictures a second. 0 is as many as the display shows.
+    pub most: u32,
+}
+
+/// `.None` for what this Mac's capture can't give.
+pub fn Want.settings(w: Want, most: u32) -> Option<Settings> {
+    let pixels = match w.codec { .Hevc420 => PIXELS_420V, .Hevc444 => PIXELS_BGRA, .H264 => return .None }
+    if !w.size.is_usable() || w.size.width % 2 != 0 || w.size.height % 2 != 0 { return .None }
+    .Some(Settings {
+        width: w.size.width.to_u64(), height: w.size.height.to_u64(), pixels, matrix: pixels == PIXELS_420V, pointer: w.pointer, buffers: BUFFERS.to_i64(), most,
+    })
+}
+
+/// What an error of the system means here. `of_capture`: it comes from ScreenCaptureKit itself, because others use the same numbers.
+pub fn NoCapture.from_error(of_capture: bool, code: i64) -> NoCapture {
+    let why: Why = if !of_capture { .Failed } else { match code {
+        -3801 => .Forbidden
+        -3817 => .StoppedHere
+        // No display list, and nothing to capture.
+        -3814 => .NoScreen
+        -3815 => .NoScreen
+        _ => .Failed
+    } }
+    NoCapture { why, code }
+}
+
+/// One message of the system about the picture.
+@derive(Copy, Eq, Show)
+pub struct Sample {
+    /// `SCFrameStatus`, or `.None` when it says none.
+    pub status: Option<i64>,
+    /// A `CVPixelBuffer` with one reference for `Course`, or 0.
+    pub buffer: u64,
+    pub size: bloodmoon.picture.Size,
+    pub pixels: u32,
+    /// When it came, on `PacketClock`.
+    pub now_us: u64,
+    /// The system's own clock: when it came, and when the display showed it, if that is said.
+    pub display_now_us: u64,
+    pub display_us: Option<u64>,
+}
+
+/// What a message led to. `give_back` has to be released, and then the bell is rung.
+@derive(Copy, Eq, Show)
+pub struct Heard { pub give_back: Option<u64>, pub ring: bool }
+
+/// The next step for the thread that talks to the system.
+@derive(Copy, Eq, Show)
+pub enum Do {
+    Nothing,
+    /// Turn the display on, and keep it on.
+    Wake,
+    LetSleep,
+    /// Ask which displays there are. The answer goes to `answer` with this number.
+    Ask { ask: u64 },
+    /// Release this answer: nobody needs it.
+    Drop { content: u64 },
+    /// Make a stream out of this answer, tell `began`, release the answer, and start the stream if there is one.
+    Begin { content: u64, round: u64, want: Want },
+    /// Release this stream. Stop it before that if it may still run.
+    End { stream: u64, running: bool },
+}
+
+/// How often each message came, since the program began.
+@derive(Copy, Eq, Show)
+pub struct Counts {
+    pub pictures: u64 = 0,
+    /// Pictures that nobody took before the next one.
+    pub replaced: u64 = 0,
+    pub idle: u64 = 0,
+    pub blank: u64 = 0,
+    pub suspended: u64 = 0,
+    /// Of `pictures`: the first one of a stream.
+    pub started: u64 = 0,
+    pub stopped: u64 = 0,
+    pub other: u64 = 0,
+}
+
+/// A picture that came, with its one reference.
+@derive(Copy, Eq, Show)
+pub struct Waiting { pub buffer: u64, pub shown_us: u64, pub ready_us: u64 }
+
+pub struct Course {
+    /// Rises with each `open` and `close`.
+    priv round: u64,
+    priv want: Option<Want>,
+    priv opened_us: u64,
+    /// The system has said something since then.
+    priv heard: bool,
+    /// The rounds for which the display was turned on, and a stream was tried.
+    priv woken: u64,
+    priv begun: u64,
+    priv awake: bool,
+    /// The number of the last question, and whether its answer is still to come.
+    priv ask: u64,
+    priv asking: bool,
+    priv content: u64,
+    priv stream: u64,
+    priv stream_round: u64,
+    priv running: bool,
+    priv waiting: Option<Waiting>,
+    priv over: Option<NoCapture>,
+    priv stopped_us: Option<u64>,
+    priv blank: bool,
+    /// The person stopped it in the menu bar. Nothing is opened after that.
+    priv stopped_here: bool,
+    priv counts: Counts,
+}
+
+pub fn Course.new() -> Course {
+    Course {
+        round: 0, want: .None, opened_us: 0, heard: false, woken: 0, begun: 0, awake: false, ask: 0, asking: false, content: 0, stream: 0, stream_round: 0, running: false,
+        waiting: .None, over: .None, stopped_us: .None, blank: false, stopped_here: false, counts: Counts {},
+    }
+}
+
+/// From now on only pictures for `want` count. Gives the buffer that waited, to release.
+pub fn Course.open(mut c: Course, want: Want, now_us: u64) -> Option<u64> fails { NoCapture } {
+    if c.stopped_here { fail NoCapture { why: .StoppedHere, code: -3817 } }
+    if want.display == 0 { fail NoCapture { why: .NoScreen, code: 0 } }
+    if want.settings(0) is .None { fail NoCapture { why: .Failed, code: 0 } }
+    let old = c.close()
+    c.want = .Some(want)
+    c.opened_us = now_us
+    c.heard = false
+    c.over = .None
+    c.stopped_us = .None
+    old
+}
+
+/// No picture is there after it. Why it was over before stays. Gives the buffer that waited, to release.
+pub fn Course.close(mut c: Course) -> Option<u64> {
+    c.round += 1
+    c.want = .None
+    c.blank = false
+    c.drop_waiting()
+}
+
+priv fn Course.drop_waiting(mut c: Course) -> Option<u64> {
+    let w = c.waiting
+    c.waiting = .None
+    w.map({ move w => w.buffer })
+}
+
+/// The newest picture. The caller holds its reference from here on, and makes a `Shot` of it.
+pub fn Course.take(mut c: Course) -> Option<Waiting> {
+    let w = c.waiting
+    c.waiting = .None
+    w
+}
+
+/// What went wrong since the last `open`. It is looked at here too whether the system is silent for too long. `next` may have something to do after it.
+pub fn Course.is_over(mut c: Course, now_us: u64) -> Option<NoCapture> {
+    if c.over is .None && c.want is .Some(_) {
+        let silent = !c.heard && now_us >= c.opened_us + SILENT_US
+        let stopped = if c.stopped_us is .Some(t) { now_us >= t + REASON_US } else { false }
+        if silent || stopped {
+            c.over = .Some(NoCapture { why: .Failed, code: 0 })
+            // An answer that comes after all is for nobody, and the next round asks again.
+            c.asking = false
+        }
+    }
+    c.over
+}
+pub fn Course.is_blank(c: Course) -> bool { c.blank }
+pub fn Course.counts(c: Course) -> Counts { c.counts }
+priv fn Course.is_open(c: Course) -> bool { c.want is .Some(_) && c.over is .None }
+
+/// Call it until it says `.Nothing`, and do each step before the next call. `Ask` and `Begin` are answered later, or at once.
+pub fn Course.next(mut c: Course) -> Do {
+    if c.stream != 0 && (c.stream_round != c.round || !c.is_open()) {
+        let out: Do = .End { stream: c.stream, running: c.running }
+        c.stream = 0
+        c.running = false
+        return out
+    }
+    if c.want is .Some(_) && c.woken != c.round && c.over is .None { c.woken = c.round; c.awake = true; return .Wake }
+    if c.want is .None && c.awake { c.awake = false; return .LetSleep }
+    let wanted = c.is_open() && c.stream == 0 && c.begun != c.round
+    if c.content != 0 {
+        let content = c.content
+        c.content = 0
+        if c.want is .Some(want) && wanted { c.begun = c.round; return .Begin { content, round: c.round, want } }
+        return .Drop { content }
+    }
+    if wanted && !c.asking { c.asking = true; c.ask += 1; return .Ask { ask: c.ask } }
+    .Nothing
+}
+
+/// The system's answer to question `ask`: which displays there are, with a reference for `Course`, or why it doesn't say. Gives back what must be released, if nobody waits for it.
+pub fn Course.answer(mut c: Course, ask: u64, content: u64, problem: Option<NoCapture>) -> Heard {
+    let mine = ask == c.ask && c.asking
+    if mine { c.asking = false }
+    if problem is .Some(p) { return Heard { give_back: if content != 0 { .Some(content) } else { .None }, ring: mine && c.end(p) } }
+    if !mine || content == 0 { return Heard { give_back: if content != 0 { .Some(content) } else { .None }, ring: false } }
+    c.content = content
+    Heard { give_back: .None, ring: false }
+}
+
+/// A stream was made for `round`, with a reference for `Course`, or it couldn't be made. True when the bell has to ring.
+pub fn Course.began(mut c: Course, round: u64, stream: u64, problem: Option<NoCapture>) -> bool {
+    if stream != 0 {
+        c.stream = stream
+        c.stream_round = round
+        c.running = true
+    }
+    if problem is .Some(p) && round == c.round { c.end(p) } else { false }
+}
+
+/// The system answered the start of the stream for `round`.
+pub fn Course.started(mut c: Course, round: u64, problem: Option<NoCapture>) -> bool {
+    if problem is .Some(p) { return if round == c.round || p.why == .StoppedHere { c.end(p) } else { false } }
+    if round == c.round { c.heard = true }
+    false
+}
+
+/// A stream ended by itself. The person's stop counts for every stream, also for one that was just closed: whoever stops it means all of it.
+pub fn Course.stopped(mut c: Course, stream: u64, why: NoCapture) -> bool {
+    let mine = stream == c.stream && stream != 0
+    if mine { c.running = false }
+    if why.why == .StoppedHere || (mine && c.stream_round == c.round) { c.end(why) } else { false }
+}
+
+/// The first reason counts, but a real one replaces one that says nothing, and the person's stop replaces all.
+priv fn Course.end(mut c: Course, why: NoCapture) -> bool {
+    if why.why == .StoppedHere { c.stopped_here = true }
+    let counts = match c.over { .None => why.why == .StoppedHere || c.want is .Some(_), .Some(o) => o != why && (why.why == .StoppedHere || o == NoCapture { why: .Failed, code: 0 }) }
+    if counts { c.over = .Some(why) }
+    counts
+}
+
+/// A message of `stream`. Each buffer that comes here leaves exactly once: with `take`, or as something to release.
+pub fn Course.sample(mut c: Course, stream: u64, s: Sample) -> Heard {
+    let back: Option<u64> = if s.buffer != 0 { .Some(s.buffer) } else { .None }
+    if stream == 0 || stream != c.stream || c.stream_round != c.round || !c.is_open() { return Heard { give_back: back, ring: false } }
+    c.heard = true
+    match s.status {
+        // Complete, and the first one after the start.
+        .Some(0) => if s.buffer != 0 { return c.picture(s) }
+        .Some(4) => { c.counts.started += 1; if s.buffer != 0 { return c.picture(s) } }
+        .Some(1) => c.counts.idle += 1
+        .Some(2) => {
+            c.counts.blank += 1
+            let was = c.blank
+            c.blank = true
+            return Heard { give_back: back, ring: !was }
+        }
+        .Some(3) => c.counts.suspended += 1
+        .Some(5) => { c.counts.stopped += 1; if c.stopped_us is .None { c.stopped_us = .Some(s.now_us) } }
+        _ => c.counts.other += 1
+    }
+    Heard { give_back: back, ring: false }
+}
+
+priv fn Course.picture(mut c: Course, s: Sample) -> Heard {
+    let .Some(want) = c.want else { return Heard { give_back: .Some(s.buffer), ring: false } }
+    let .Some(asked) = want.settings(0) else { return Heard { give_back: .Some(s.buffer), ring: false } }
+    // The encoder was told another picture.
+    if s.size != want.size || s.pixels != asked.pixels { return Heard { give_back: .Some(s.buffer), ring: c.end(NoCapture { why: .Failed, code: 0 }) } }
+    c.counts.pictures += 1
+    c.blank = false
+    let old = c.drop_waiting()
+    if old is .Some(_) { c.counts.replaced += 1 }
+    // The first picture of a screen that rests was shown long ago, but nobody could see it here before `open`.
+    let shown = match s.display_us { .Some(d) => std.num.max(bloodmoon.annexb.shown_at(s.now_us, s.display_now_us, d), c.opened_us), .None => s.now_us }
+    c.waiting = .Some(Waiting { buffer: s.buffer, shown_us: shown, ready_us: s.now_us })
+    Heard { give_back: old, ring: true }
+}

@@ -53,6 +53,8 @@ scripts/to-windows.sh 'call scripts\env.cmd && blood build bloodmoon.NAME.main -
 scripts/to-windows.sh 'scripts\build-setup.cmd'  # out\bloodmoon-setup.exe, the one file for Windows. Installs nothing
 scripts/build-share.sh                    # once in each checkout, and after changes: builds the host's program on the AI PC
 mac/view/try.sh offscreen desktop 60      # shows nothing, prints numbers
+mac/capproof/try.sh screens               # this Mac's screens as a viewer would see them. Needs no permission
+mac/capproof/try.sh capture 10            # NEEDS THE PERMISSION to record the screen, and ends at once without it. Counts pictures, keeps none
 mac/app/check.sh                          # the whole app against the AI PC, without showing it
 mac/app/open.sh look                      # OPENS THE APP here and takes the focus. It only looks
 mac/app/open.sh control                   # the same, and this keyboard and mouse work on the PC. Ask at both computers first
@@ -105,7 +107,9 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
 | `mac/hands`, `mac/sight` | `bloodmoon.mac.hands`, `bloodmoon.mac.sight` | Sharing a Mac, see [MACHOST.md](MACHOST.md): what the viewer's keys and mouse are there, and when nothing may be pressed or seen | done, without the calls to the system |
 | `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | the program is missing |
-| `mac/capture`, `mac/encode` | `bloodmoon.mac.capture`, `bloodmoon.mac.encode` | Sharing a Mac: screens, pictures, pointer and encoder | only what the parts agree on |
+| `mac/capture` | `bloodmoon.mac.capture` | Sharing a Mac: screens, pictures and pointer | built, not run with a real picture |
+| `mac/capproof` | `bloodmoon.mac.capproof` | Not shipped: counts the real screen's pictures and their times | needs the permission |
+| `mac/encode` | `bloodmoon.mac.encode` | Sharing a Mac: the encoder | only what the parts agree on |
 | `apps/shots` | `bloodmoon.shots` | Draws every state into a picture | done |
 
 Any new folder with a `package.blood` under `pkg`, `win`, `mac` or `apps` is found by itself. Sound, clipboard

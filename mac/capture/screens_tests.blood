@@ -1,0 +1,129 @@
+namespace bloodmoon.mac.capture
+
+priv fn size(width: u32, height: u32) -> bloodmoon.picture.Size { bloodmoon.picture.Size { width, height } }
+/// The inner display of a laptop with two pixels to a point.
+priv fn inner() -> Display { Display { display: 1, id: (0xAAAA0000_BBBB1111, 0xCCCC2222_DDDD3333), left: 0.0, top: 0.0, width: 1512.0, height: 982.0, pixels: size(3024, 1964), is_main: true, repeats: false } }
+/// One beside it, with one pixel to a point.
+priv fn beside() -> Display { Display { display: 3, id: (0x11112222_33334444, 0x55556666_77778888), left: 1512.0, top: -98.0, width: 1920.0, height: 1080.0, pixels: size(1920, 1080), is_main: false, repeats: false } }
+priv fn number_of(b: Book, display: u32) -> u16 { for s in b.shown { if s.display == display { return s.number } }; 0 }
+
+test "a display keeps its number" {
+    let b = Book.new()
+    b.look([inner(), beside()])
+    let (first, second) = (number_of(b, 1), number_of(b, 3))
+    assert first != 0 && second != 0 && first != second
+    // Pulled out, and plugged in again elsewhere: the system calls it otherwise, and it lies on the other side.
+    b.look([inner()])
+    assert number_of(b, 1) == first && b.find(second) is .None
+    let again = Display { display: 7, left: -1920.0, ..beside() }
+    b.look([again, inner()])
+    assert number_of(b, 7) == second && number_of(b, 1) == first
+    // The next program finds the same ones.
+    let next = Book.new()
+    next.look([beside()])
+    assert number_of(next, 3) == second
+    // Two that say the same UUID are two screens.
+    b.look([inner(), again, Display { display: 9, ..again }])
+    assert number_of(b, 7) == second && number_of(b, 9) != second && number_of(b, 9) != 0 && number_of(b, 9) != first
+    // One without a UUID has a number too.
+    b.look([Display { id: (0, 0), ..inner() }])
+    assert number_of(b, 1) != 0
+}
+
+test "numbers that fall together stay apart, and each display keeps its own" {
+    let b = Book.new()
+    let numbers: Map<u64, u16> = Map.new()
+    // 3000 displays, 10 at a time, find some with the same 16 bits.
+    for round in 0..300u64 {
+        let all: Vec<Display> = []
+        for i in 0..10u64 { all.push(Display { display: (i + 1).to_u32(), id: (round, i + 1), is_main: i == 0, ..beside() }) }
+        b.look(all)
+        for i in 0..b.shown.len() {
+            let s = b.shown[i]
+            assert s.number != 0
+            for other in b.shown[..i] { assert other.number != s.number }
+            numbers.insert(round * 100 + s.display.to_u64(), s.number)
+        }
+        let before = b.shown.clone()
+        b.look([])
+        b.look(all)
+        assert b.shown == before
+    }
+    assert numbers.len() == 3000 && b.known.len() <= MOST_KNOWN
+}
+
+test "the list says real pixels, and a place in points" {
+    let b = Book.new()
+    b.look([beside(), inner()])
+    let list = b.list()
+    assert list.is_right() && list.left_out == 0 && list.screens.len() == 2
+    let a = list.screens[0]
+    assert a.label == 1 && a.is_main && a.size == size(3024, 1964) && a.left == 0 && a.top == 0
+    let c = list.screens[1]
+    assert c.label == 2 && !c.is_main && c.size == size(1920, 1080) && c.left == 1512 && c.top == -98
+    let main = b.find(0) ?? panic_shown()
+    assert main.scale == 2.0 && main.is_main && main.number == a.number && b.find(a.number) == .Some(main)
+    let other = b.find(c.number) ?? panic_shown()
+    assert other.scale == 1.0 && other.left == 1512.0 && other.top == -98.0 && other.display == 3
+    // A turned one, whose mode is still the panel's.
+    b.look([Display { width: 1080.0, height: 1920.0, pixels: size(3840, 2160), ..beside() }])
+    assert b.shown[0].size == size(2160, 3840) && b.shown[0].scale == 2.0
+    // Wider than any picture of ours: a point is one pixel then.
+    b.look([Display { width: 5120.0, height: 1440.0, pixels: size(10240, 2880), ..beside() }])
+    assert b.shown[0].size == size(5120, 1440) && b.shown[0].scale == 1.0 && b.list().is_right()
+}
+priv fn panic_shown() -> Shown { Shown { number: 0, display: 0, left: 0.0, top: 0.0, size: size(1, 1), scale: 0.0, is_main: false } }
+
+test "a display that sleeps stays in the list, and one that is gone doesn't" {
+    let b = Book.new()
+    b.look([inner()])
+    let before = b.list()
+    let changes = b.changes()
+    b.look([inner()])
+    assert b.changes() == changes
+    // Asleep it may not say its size.
+    b.look([Display { width: 0.0, height: 0.0, pixels: size(0, 0), ..inner() }])
+    assert b.list() == before && b.changes() == changes
+    b.look([])
+    assert b.list() == bloodmoon.wire.ScreenList.empty() && b.find(0) is .None && b.changes() == changes + 1
+    // One that never said its size can't be shown.
+    b.look([Display { width: 0.0, pixels: size(0, 0), ..beside() }])
+    assert b.list().screens.is_empty() && b.list().left_out == 1
+    // One that only repeats another has nothing of its own.
+    b.look([inner(), Display { repeats: true, ..beside() }])
+    assert b.list() == before
+    // Another resolution is a change.
+    let n = b.changes()
+    b.look([Display { width: 1800.0, height: 1169.0, pixels: size(3600, 2338), ..inner() }])
+    assert b.changes() == n + 1 && b.find(0) is .Some(_)
+}
+
+test "the main screen is always among those that the list can hold" {
+    let all: Vec<Display> = []
+    for i in 1..=20u64 { all.push(Display { display: i.to_u32(), id: (0, i), left: i.to_f64() * 1920.0, is_main: i == 19, ..beside() }) }
+    let b = Book.new()
+    b.look(all)
+    assert b.list().is_right() && b.list().left_out == 4
+    let main = b.find(0) ?? panic_shown()
+    assert main.display == 19 && b.list().has(main.number)
+}
+
+@target(os: "macos")
+test "this Mac's displays can be read, and news of a change is counted" {
+    provide { std.Unsafe, Apple, SystemScreens } {
+        // Without a display, or without somebody signed in, there are none.
+        let list = Screens.list()
+        let main = Screens.find(0)
+        assert list.screens.is_empty() || (list.is_right() && main is .Some(_))
+        for s in list.screens {
+            let m = Screens.find(s.number) ?? panic_shown()
+            assert m.number == s.number && m.size == s.size && m.scale >= 1.0 && m.scale <= 4.0
+        }
+        assert Screens.changes() == Screens.changes()
+        let count = new_count()
+        on_displays(1, 1, count)
+        assert std.ffi.Ptr.from_raw<u32>(count).read() == 0
+        on_displays(1, 1 << 12, count)
+        assert std.ffi.Ptr.from_raw<u32>(count).read() == 1
+    }
+}

@@ -99,7 +99,7 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | `mac/net` | `MacHostNet`, next to the viewer's `MacNet`, which is a connected socket for one peer (`mac/net/net.blood:45`) | system | G |
 | `pkg/who` | `MacApi`: the three ways to ask a Mac's Tailscale. `OwnedDoor`: the rule, tied to the owner | reading pure, asking system | built |
 | `mac/door` | `DoorThread` as in `win/door/door.blood`, on a pthread and a semaphore of `mac/threads` | system | H |
-| `mac/capture` | Screens, pictures, pointer | system | declared, J and M |
+| `mac/capture` | Screens, pictures, pointer. `screens.blood`, `course.blood` and the first half of `pointer.blood` decide and are pure, `apple.blood` and `kit.blood` call the system | pure, and calling is system | built. **No real picture has come yet**: `mac/capproof` |
 | `pkg/annexb` | What Apple's encoder gives, turned into what goes over the wire, and which frames may be built on | pure | built |
 | `mac/encode` | VideoToolbox and the layer `MacSource` | system | declared, K |
 | `pkg/keys` | `to_mac`, `MacTyping` | pure | built |
@@ -213,6 +213,8 @@ pub service PointerDesk {
     fn has_images() -> bool;
     fn place() -> Option<bloodmoon.wire.PointerPlace>;
     fn shape() -> Option<bloodmoon.wire.PointerImage>;
+    /// For each `start` of `MacSource`: the session keeps only 16 images for the next viewer.
+    fn forget();
 }
 ```
 
@@ -412,24 +414,31 @@ know which one is added. `mac/app` still drops `Act.Share`.
 | Setting | Value | Why |
 |---|---|---|
 | Size | `StreamConfig.size`, both sides made even | Capture scales, so the encoder gets what it announces |
-| Pixels | `420v` for 4:2:0, `BGRA` for 4:4:4 | [pixelFormat](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/pixelformat) *(study)*: no 4:4:4 among them |
+| Pixels | `420v` for 4:2:0, `BGRA` for 4:4:4 | [pixelFormat](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/pixelformat) *(study)*: no 4:4:4 among them. The header of macOS 27 also names `xf44`, 10 bits and 4:4:4: nobody tried it |
 | Colour | `colorMatrix` BT.709, `colorSpaceName` sRGB, no HDR | The colours that we announce already |
 | `minimumFrameInterval` | 0, and our own `Pace` | A third party lost 7 of 60 pictures with 1/60: [report](https://github.com/dollarkillerx/NexaDesk/blob/main/docs/spikes/M0-report.md) *(study)*. Compare 0, 1/120 and 1/60 **(Mac)** |
 | `queueDepth` | 6 | At most 5 are out (section 3). Apple's header allows 8. Holding all of them stops capture: [WWDC22](https://developer.apple.com/videos/play/wwdc2022/10155/) *(study)* |
 | Pointer in the picture | no | It goes on its own, as from Windows. Way B below |
 | Sound | no | |
+| Scaling | `scalesToFit` yes, `preservesAspectRatio` no, `captureResolution` best | The picture fills what was announced, without bars |
 
 Only pictures with status complete or started count. `shown_us` is our clock now, minus how long ago [`displayTime`](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime) was, and never later than now. Two clocks, so
-`annexb.shown_at` works it out for each picture.
+`annexb.shown_at` works it out for each picture. It is also never earlier than `open`: the first picture of a screen that rests was shown long ago.
+
+**How it ends** (`mac/capture/course.blood`). An error has its reason from Apple's number. What the system only hints at becomes `.Failed`: it says nothing for 10 seconds after `open`, or a stream says that it stopped and gives no reason within a second, or a picture
+has another size or other pixels than asked for. **The person's stop is for good**: it also counts when it comes from a stream that was just closed, replaces every other reason, and every later `open` of the same layer fails with `.StoppedHere`.
+All calls to ScreenCaptureKit run on one queue of ours, so `open` and `close` never wait for the system. At most one stream exists at a time.
 
 **A display that sleeps** gives none: capture then says [blank](https://developer.apple.com/documentation/screencapturekit/scframestatus). Windows had the same trap (LOCKSCREEN.md, "Display off"). So `Capture.open`, which is only called while the Mac is unlocked, turns the display on with `IOPMAssertionDeclareUserActivity`
 ("causes the display to power on", [IOPMLib.h](https://raw.githubusercontent.com/alexey-lysiuk/macos-sdk/main/MacOSX26.5.sdk/System/Library/Frameworks/IOKit.framework/Versions/A/Headers/pwr_mgt/IOPMLib.h)), then keeps it on with `kIOPMAssertPreventUserIdleDisplaySleep` until `close`. While it stays blank the viewer hears `Starting`. Question 0.6.
 
-**Screens.** The number is made from the display's UUID, so that it is the same after plugging it in again. Labels are counted. Sizes are in real pixels, left and top in points: they only put the buttons in order. The list is said
+**Screens.** The number is made from the display's UUID, so that it is the same after plugging it in again. The system's list of *connected* displays counts, not of active ones, because a display that sleeps isn't active
+and would be gone just when somebody wants to turn it on. A mirror of another one isn't said. Labels are counted. Sizes are in real pixels (a screen with more than 8192 on a side: in points), left and top in points: they only put the buttons in order. The list is said
 before the first `Stream`.
 
 **Pointer.** Way A: place from `CGEventGetLocation`, image from `NSCursor.currentSystem`, sent when it changes, at most 10 new ones a second. Apple marks it as deprecated in macOS 27.0 and points to `showsCursor`:
 [Apple](https://developer.apple.com/documentation/appkit/nscursor/currentsystem). Way B: the pointer is in the picture, and shape 0 is sent. The host uses B by itself when A gives no image (`PointerDesk.has_images`). Never a private call.
+"No image" means 5 looks in a row, and back 10 in a row, a tenth of a second apart, because each change opens capture anew. An image that hides the pointer is empty, and is sent as shape 0. An image keeps its number for 256 others.
 
 ### Making it small
 

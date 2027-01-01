@@ -1,0 +1,17 @@
+/// Mac, development only: counts the pictures that the screen gives, and their times. It keeps none and prints numbers only.
+Package {
+    name: "bloodmoon.mac.capproof"
+    entry: "bloodmoon.mac.capproof.main"
+    deps: [
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.meter" },
+        Dep { name: "bloodmoon.mac.capture", allow_ffi: true }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "clock_gettime_nsec_np", "CFRunLoopRunInMode", "kCFRunLoopDefaultMode",
+            "CVPixelBufferLockBaseAddress", "CVPixelBufferUnlockBaseAddress", "CVPixelBufferGetBaseAddressOfPlane", "CVPixelBufferGetBytesPerRowOfPlane",
+            "CVPixelBufferGetPlaneCount", "CVPixelBufferGetBaseAddress", "CVPixelBufferGetBytesPerRow",
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "CoreVideo"] }
+    }
+}
