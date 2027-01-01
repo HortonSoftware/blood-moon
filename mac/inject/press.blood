@@ -96,6 +96,9 @@ priv fn pointer_now() -> (f64, f64) needs { Keys } {
 /// More units of a text than this don't fit into one event (from memory: the header names no limit).
 priv const MOST_UNITS: u64 = 20
 
+/// The key whose events carry a text. Its own character is never typed.
+priv const TEXT_KEY: u16 = 0
+
 /// The system's events for `act`, in order, and not sent. Whoever asks releases each.
 priv fn made(source: Option<Thing>, act: bloodmoon.mac.hands.Act) -> Vec<Thing> needs { Keys } {
     let out: Vec<Thing> = []
@@ -113,7 +116,7 @@ priv fn made(source: Option<Thing>, act: bloodmoon.mac.hands.Act) -> Vec<Thing> 
                 // Not between the two halves of one character.
                 if to < units.len() && units[to] >= 0xDC00 && units[to] < 0xE000 { to -= 1 }
                 for down in [true, false] {
-                    let .Some(e) = Keys.key(source, 0, down) else { continue }
+                    let .Some(e) = Keys.key(source, TEXT_KEY, down) else { continue }
                     Keys.set_flags(e, 0)
                     Keys.set_text(e, to - from, units[from..to])
                     out.push(e)

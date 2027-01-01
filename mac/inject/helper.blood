@@ -17,7 +17,7 @@ pub service HostLine {
     fn greet();
     /// Waits at most `wait_us`.
     fn hear(wait_us: u64) -> Heard;
-    /// Only waits, after the host is gone. News of the lock arrive in that time.
+    /// Only waits, when the host is gone or hangs. News of the lock arrive in that time, and in no other.
     fn rest(us: u64);
 }
 
@@ -26,6 +26,8 @@ pub const SILENT_US: u64 = 3_000_000
 /// How often the helper looks while something is down, and while nothing is.
 priv const LOOK_US: u64 = 250_000
 priv const IDLE_US: u64 = 5_000_000
+/// Long enough to hear news of the lock that came while the helper listened to the host.
+priv const NEWS_US: u64 = 10_000
 /// How long it goes on once keys may be pressed: after that a new host may hold the same key.
 priv const LAST_US: u64 = 2_000_000
 /// From then on it looks only once a second, and at the end it gives up: nobody has unlocked the Mac, or the permission is gone.
@@ -36,8 +38,9 @@ priv const MOST_US: u64 = 43_200_000_000
 pub fn help() needs { HostLine, bloodmoon.mac.hands.MacInjector, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock } {
     let l = Ledger.new()
     let heard_us = bloodmoon.seams.PacketClock.now_us()
-    // The host said nothing for too long, and everything was let go of.
+    // The host said nothing for too long, so everything is let go of. `due` is what hasn't arrived yet.
     let silent = false
+    let due: Vec<Due> = []
     HostLine.greet()
     loop {
         match HostLine.hear(if l.held.is_empty() { IDLE_US } else { LOOK_US }) {
@@ -47,11 +50,17 @@ pub fn help() needs { HostLine, bloodmoon.mac.hands.MacInjector, bloodmoon.mac.s
                 silent = false
             }
             .Quiet => {
-                if l.held.is_empty() || silent { continue }
-                if std.u64.saturating_sub(bloodmoon.seams.PacketClock.now_us(), heard_us) < SILENT_US { continue }
-                // It stays in the ledger: if the host never comes back, it is let go of once more at the end.
-                for what in latest_first(l.held) { bloodmoon.mac.hands.MacInjector.send(end_of(what)) }
-                silent = true
+                if l.held.is_empty() { continue }
+                if !silent {
+                    if std.u64.saturating_sub(bloodmoon.seams.PacketClock.now_us(), heard_us) < SILENT_US { continue }
+                    // It stays in the ledger: if the host never comes back, it is let go of once more at the end.
+                    due = all_held(l)
+                    silent = true
+                }
+                // Nobody may ever end that host. So what went into a lock is sent again after unlocking, here too.
+                if due.is_empty() { continue }
+                HostLine.rest(NEWS_US)
+                due = one_round(due, is_open(), false)
             }
             .Gone => break
         }
@@ -70,9 +79,18 @@ priv struct Due {
     while_open: bool,
 }
 
+priv fn all_held(l: Ledger) -> Vec<Due> { [Due { what, held: true, sent_us: .None, while_open: false } for what in latest_first(l.held)] }
+priv fn is_open() -> bool needs { bloodmoon.mac.hands.MacInjector, bloodmoon.mac.sight.Sight } { bloodmoon.mac.sight.Sight.may_be_seen() && bloodmoon.mac.hands.MacInjector.may_type() }
+/// What is left after looking at each once.
+priv fn one_round(due: Vec<Due>, open: bool, first: bool) -> Vec<Due> needs { bloodmoon.mac.hands.MacInjector, bloodmoon.seams.PacketClock } {
+    let left: Vec<Due> = []
+    for d in due { if settle(d, open, first) is .Some(next) { left.push(next) } }
+    left
+}
+
 /// Lets go of everything that may be down, and looks whether it worked. While the Mac is locked it may not, so it goes on until after that.
 priv fn let_go(l: Ledger) needs { HostLine, bloodmoon.mac.hands.MacInjector, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock } {
-    let due: Vec<Due> = [Due { what, held: true, sent_us: .None, while_open: false } for what in latest_first(l.held)]
+    let due = all_held(l)
     for what in latest_first(l.was) {
         // The host let go of it. Where nobody can say whether that arrived, a modifier or a button is let go of once more: the others do no harm.
         let again = match bloodmoon.mac.hands.MacInjector.is_down(what) { .Some(down) => down, .None => match what { .Key(code) => is_modifier(code), .Button(_) => true } }
@@ -83,12 +101,10 @@ priv fn let_go(l: Ledger) needs { HostLine, bloodmoon.mac.hands.MacInjector, blo
     // The news of the lock are only as new as the last rest. So what is sent in the first round doesn't count as sent while the Mac is open.
     let first = true
     loop {
-        let open = bloodmoon.mac.sight.Sight.may_be_seen() && bloodmoon.mac.hands.MacInjector.may_type()
+        let open = is_open()
         let now = bloodmoon.seams.PacketClock.now_us()
         if open && opened is .None && !first { opened = .Some(now) }
-        let left: Vec<Due> = []
-        for d in due { if settle(d, open, first) is .Some(next) { left.push(next) } }
-        due = left
+        due = one_round(due, open, first)
         if due.is_empty() { return }
         if opened is .Some(at) { if now - at >= LAST_US { return } }
         let gone = std.u64.saturating_sub(now, began)

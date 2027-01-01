@@ -344,9 +344,9 @@ pub layer NotedMacInjector: MacInjector, Noted
 ```
 
 - **The real injector** gets American key codes, so it puts them through `plain_code` in `send`, `is_down` and `is_held_here`. `is_down` must give `.None`, and not false, if the session's state doesn't show events from our source (0.5): else each release counts as done at once, also while the Mac is locked.
-- So it says `false` only after the state once showed one of ours of the same kind (ordinary key, modifier, button) down, which no finger held and which wasn't there before.
-- **Nothing goes down that the helper hasn't heard of.** `may_type` is no until a helper is there and ready. One that is gone is replaced, at most once a second, and the next one hears what is down. The line has two bytes a word: see `mac/inject/words.blood`.
-- **While something is down the host says each second that it lives.** After 3 seconds without a word the helper lets go, and once more when the host is gone. For that the program has to go on calling `HandsCare.settle` in every round.
+- So it says `false` only after the state once showed one of ours of the same kind (ordinary key, modifier, button) down, which no finger has held since it was pressed and which wasn't there before.
+- **Nothing goes down that the helper hasn't heard of**, a text's key included. `may_type` is no until a helper is there and ready. One that is gone is replaced, at most once a second, and the next one hears what is down. The line has two bytes a word: see `mac/inject/words.blood`.
+- **While something is down the host says each second that it lives.** After 3 seconds without a word the helper lets go, as it does after the host's end: a finger's key is left alone, and what went into a lock is sent again after unlocking, also if nobody ever ends that host. Once more when the host is gone. For that the program has to go on calling `HandsCare.settle` in every round.
 - After the host's end the helper goes on until each key was let go of while the Mac was open, for 2 seconds after that at most, and for 12 hours in a Mac that stays locked. It also sends the end of modifiers and buttons again that the host had let go of, where nobody can say whether that arrived.
 - `Sight`, `may_type` and `screen` are asked at every event and every move, so the real ones answer from memory or at once. `screen` is `Screens.find`.
 

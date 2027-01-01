@@ -31,9 +31,10 @@ pub service Front {
 /// Ordinary keys, modifiers and buttons: a Mac could show one kind and not the other.
 priv fn kind_of(what: bloodmoon.mac.hands.Hold) -> u64 { match what { .Key(code) => if is_modifier(code) { 1 } else { 0 }, .Button(_) => 2 } }
 
-/// Something of ours that is down.
+/// Something of ours that is down. `others`: it was there before, or a finger was seen on it since. Then it proves nothing, also after that finger has gone: the
+/// devices may know of its end a moment before the session does.
 @derive(Copy)
-priv struct Down { what: bloodmoon.mac.hands.Hold, was_there: bool }
+priv struct Down { what: bloodmoon.mac.hands.Hold, others: bool }
 
 /// Whether the session's state shows events of our source at all. Nobody promises it (0.5 in `docs/MACHOST.md`), and if it doesn't, each key looks up at
 /// once, also one that is stuck. So "up" counts only after one of ours of the same kind was seen down there, which no finger held and which wasn't there before.
@@ -71,9 +72,10 @@ priv fn Seeing.choose(mut s: Seeing, what: bloodmoon.mac.hands.Hold, european: b
 
 /// Looks at what is down now, where it isn't known yet whether that kind shows.
 priv fn Seeing.look(mut s: Seeing) needs { Press } {
-    for d in s.down {
+    for d in mut s.down {
         let kind = kind_of(d.what)
-        if s.shows[kind] || d.was_there { continue }
+        if s.shows[kind] || d.others { continue }
+        if Press.finger_has(d.what) { d.others = true; continue }
         if Press.session_has(d.what) && !Press.finger_has(d.what) { s.shows[kind] = true }
     }
 }
@@ -96,7 +98,7 @@ priv fn Seeing.press(mut s: Seeing, act: bloodmoon.mac.hands.Act, what: bloodmoo
     if s.down.any({ d => d.what == own }) { Press.send(with_code(act, own)); return }
     own = s.choose(what, Press.is_european())
     if !Guard.tell(.Down(own)) { return }
-    s.down.push(Down { what: own, was_there: Press.session_has(own) })
+    s.down.push(Down { what: own, others: Press.session_has(own) })
     Press.send(with_code(act, own))
 }
 
@@ -107,6 +109,15 @@ priv fn Seeing.let_go(mut s: Seeing, act: bloodmoon.mac.hands.Act, what: bloodmo
     Press.send(with_code(act, own))
     s.down.retain({ d => d.what != own })
     let _ = Guard.tell(.Up(own))
+}
+
+/// A text goes down and up with key 0, so the helper hears of that one too, unless it knows of it already because the viewer holds it.
+priv fn Seeing.write(mut s: Seeing, act: bloodmoon.mac.hands.Act) needs { Press, Guard } {
+    let what: bloodmoon.mac.hands.Hold = .Key(TEXT_KEY)
+    if s.down.any({ d => d.what == what }) { Press.send(act); return }
+    if !Guard.tell(.Down(what)) { return }
+    Press.send(act)
+    let _ = Guard.tell(.Up(what))
 }
 
 priv fn Seeing.may_type(mut s: Seeing, now: u64) -> bool needs { Press } {
@@ -125,7 +136,8 @@ pub layer CarefulInjector: bloodmoon.mac.hands.MacInjector needs { Press, Guard,
             match act {
                 .Key(k) => if k.down { s.press(act, .Key(k.code)) } else { s.let_go(act, .Key(k.code)) }
                 .Button { button, down, .. } => if down { s.press(act, .Button(button)) } else { s.let_go(act, .Button(button)) }
-                .Move { .. } | .Scroll { .. } | .Text(_) => Press.send(act)
+                .Text(_) => s.write(act)
+                .Move { .. } | .Scroll { .. } => Press.send(act)
             }
         })
     }

@@ -16,7 +16,7 @@ priv fn told() -> str needs { bloodmoon.mac.hands.Noted } { std.text.join([a.bri
 
 // ---- The helper, with a line that follows a plan
 
-priv enum Step { Say(Vec<Word>), Nothing(u64), End }
+priv enum Step { Say(Vec<Word>), Nothing(u64), Then(Turn), IsDown(Vec<bloodmoon.mac.hands.Hold>), End }
 /// What happens while the helper waits after the host's end.
 @derive(Copy)
 priv enum Turn { Unlock, Hearing, NoFingers, Permission }
@@ -38,20 +38,23 @@ priv layer PlannedLine: HostLine, Planned needs { bloodmoon.sim.ClockControl, bl
         match step {
             .Say(words) => .Words(words.clone())
             .Nothing(us) => { assert us <= wait_us; bloodmoon.sim.ClockControl.advance(us); .Quiet }
+            .Then(t) => { turn(t); .Quiet }
+            .IsDown(all) => { assert bloodmoon.mac.hands.Noted.down() == all; .Quiet }
             .End => .Gone
         }
     }
     fn rest(us: u64) {
         bloodmoon.sim.ClockControl.advance(us)
         let turns = std.sync.Shared.with_mutex<Plan, Vec<Turn>>(plan, { mut p => { p.rests += 1; [t.1 for t in p.turns if t.0 == p.rests] } })
-        for t in turns {
-            match t {
-                .Unlock => bloodmoon.mac.sight.SightControl.set_seen(true)
-                .Hearing => bloodmoon.mac.hands.Noted.set_deaf(false)
-                .NoFingers => bloodmoon.mac.hands.Noted.set_fingers([])
-                .Permission => bloodmoon.mac.hands.Noted.set_may_type(true)
-            }
-        }
+        for t in turns { turn(t) }
+    }
+}
+priv fn turn(t: Turn) needs { bloodmoon.mac.sight.SightControl, bloodmoon.mac.hands.Noted } {
+    match t {
+        .Unlock => bloodmoon.mac.sight.SightControl.set_seen(true)
+        .Hearing => bloodmoon.mac.hands.Noted.set_deaf(false)
+        .NoFingers => bloodmoon.mac.hands.Noted.set_fingers([])
+        .Permission => bloodmoon.mac.hands.Noted.set_may_type(true)
     }
 }
 
@@ -107,6 +110,41 @@ test "a host that says nothing for three seconds loses its keys, and one that go
         Planned.plan(move long, [])
         help()
         assert told() == "-56 -56" && bloodmoon.mac.hands.Noted.down().is_empty()
+    }
+}
+
+test "a host that hangs while the Mac is locked loses its keys after unlocking, though nobody ends it" {
+    for answers in [true, false] {
+        provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+            bloodmoon.mac.hands.Noted.set_answers(answers)
+            pressed([SHIFT])
+            bloodmoon.mac.hands.Noted.set_deaf(true)
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            let steps: Vec<Step> = [.Say([.Down(SHIFT)])]
+            for _ in 0..20u64 { steps.push(.Nothing(250_000)) }
+            for s in [Step.IsDown([SHIFT]), .Then(.Hearing), .Nothing(250_000), .Nothing(250_000), .IsDown([])] { steps.push(s.clone()) }
+            for _ in 0..20u64 { steps.push(.Nothing(250_000)) }
+            // The news of the unlocking come while the helper waits, so it has to do that before the host's end too.
+            Planned.plan(move steps, [(12, .Unlock)])
+            help()
+            // Where nobody can say: once into the lock, once after it, and twice at the host's end. Else it goes on until the key is up.
+            let sent = bloodmoon.mac.hands.Noted.take().len()
+            assert if answers { sent > 4 } else { sent == 4 }
+        }
+    }
+}
+
+test "a host that hangs doesn't cost a finger its key" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, PlannedLine } {
+        pressed([SHIFT, KEY_A])
+        bloodmoon.mac.hands.Noted.set_fingers([SHIFT])
+        let steps: Vec<Step> = [.Say([.Down(SHIFT), .Down(KEY_A)])]
+        for _ in 0..20u64 { steps.push(.Nothing(250_000)) }
+        for s in [Step.IsDown([SHIFT]), .Then(.NoFingers), .IsDown([])] { steps.push(s.clone()) }
+        Planned.plan(move steps, [])
+        help()
+        // The finger's key waits until the host is gone. The other one is sent once more then.
+        assert told() == "-0 -0 -56"
     }
 }
 
@@ -290,6 +328,36 @@ test "a key is up only for a Mac that has shown one of ours down" {
         bloodmoon.mac.hands.MacInjector.send(strike(LEFT, true))
         bloodmoon.mac.hands.MacInjector.send(strike(LEFT, false))
         assert bloodmoon.mac.hands.MacInjector.is_down(LEFT) == .Some(false)
+    }
+}
+
+test "a finger that has just left the key proves nothing either" {
+    provide { bloodmoon.sim.ManualClock, MadeUpMac, OneScreen, CarefulInjector } {
+        Table.set({ mut b => b.shows = false })
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, true))
+        // It comes after our press, and the devices know of its end before the session does.
+        Table.set({ mut b => b.fingers = [SHIFT] })
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        Table.set({ mut b => { b.fingers = []; b.session = [SHIFT] } })
+        let _ = bloodmoon.mac.hands.MacInjector.may_type()
+        bloodmoon.mac.hands.MacInjector.send(strike(SHIFT, false))
+        Table.set({ mut b => b.session = [] })
+        assert bloodmoon.mac.hands.MacInjector.is_down(SHIFT) is .None
+    }
+}
+
+test "the helper knows of a text's key too, and without a helper no text is typed" {
+    provide { bloodmoon.sim.ManualClock, MadeUpMac, OneScreen, CarefulInjector } {
+        bloodmoon.mac.hands.MacInjector.send(.Text("x"))
+        assert Table.log() == "[+0] text [-0]"
+        // The viewer holds that key already, so the helper knows of it, and has to go on knowing.
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, true))
+        bloodmoon.mac.hands.MacInjector.send(.Text("x"))
+        bloodmoon.mac.hands.MacInjector.send(strike(KEY_A, false))
+        assert Table.log() == "[+0] +0 text -0 [-0]"
+        Table.set({ mut b => b.helper = false })
+        bloodmoon.mac.hands.MacInjector.send(.Text("x"))
+        assert Table.log() == ""
     }
 }
 
