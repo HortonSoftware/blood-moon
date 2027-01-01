@@ -152,10 +152,7 @@ priv fn shorten(s: str) -> str {
 
 /// Those that can be opened first, then those that are on. By name within that, so that nothing jumps about.
 pub fn sort(mut all: Vec<Computer>) {
-    all.sort_by({ (a: Computer, b: Computer) -> Ordering =>
-        let first = rank(a.can).cmp(rank(b.can))
-        if first == .Equal { std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name)) } else { first }
-    })
+    all.sort_by_key({ c => (rank(c.can), std.text.ascii_lower_str(c.name)) })
 }
 
 priv fn rank(c: Can) -> u64 { match c { .Open => 0, .Silent => 1, .Offline => 2 } }

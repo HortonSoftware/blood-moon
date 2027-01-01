@@ -384,12 +384,8 @@ priv fn pick_screen(mut s: State, number: u16) -> Option<Act> {
 priv fn screens_are(mut s: State, now: bloodmoon.session.ScreensNow) {
     // Only the one that is waited for ends the wait: after a quick second choice the first may still come.
     if s.going == .Some(now.shown) { s.going = .None }
-    s.screens = now.list.screens.clone()
     // As they stand, from the left, so that the left button is the left screen whatever Windows calls it.
-    s.screens.sort_by({ (a: bloodmoon.wire.ScreenInfo, b: bloodmoon.wire.ScreenInfo) -> Ordering =>
-        let first = a.left.cmp(b.left)
-        if first == .Equal { a.top.cmp(b.top) } else { first }
-    })
+    s.screens = now.list.screens.clone().sorted_by_key({ x => (x.left, x.top) })
     s.shown = now.shown
     s.chosen = now.chosen
     if s.screens.len() < 2 { s.picking = false }
