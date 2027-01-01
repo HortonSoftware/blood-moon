@@ -44,3 +44,17 @@ test "every address on the page works below a folder" {
     let html = said()
     assert !html.contains("src=\"/") && !html.contains("href=\"/") && !html.contains("srcset=\"/")
 }
+
+test "a page that names a file which is not there, or has a picture without words, is not written" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("d")?
+        for f in ["a.png", "b.woff2"] { std.sys.Fs.write("d/$f", [])? }
+        let good = "<p id=\"x\"><a href=\"#x\">x</a><a href=\"https://blood-lang.org/\">y</a><img src=\"a.png?12\" alt=\"\" width=\"1\" height=\"1\"></p>"
+        assert wrong("d", good, "url(b.woff2) url(#ink)")? == []
+        assert wrong("d", good, "url(c.woff2)")? == ["no file c.woff2"]
+        assert wrong("d", "<source srcset=\"e.png\">", "")? == ["no file e.png"]
+        assert wrong("d", "<img src=\"a.png\" width=\"1\" height=\"1\">", "")?.len() == 1
+        assert wrong("d", "<a href=\"#gone\">x</a>", "")?.len() == 1
+        assert wrong("d", "<script>1</script>", "")?.len() == 1
+    }
+}

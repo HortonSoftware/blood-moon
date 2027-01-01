@@ -8,7 +8,7 @@ What this page is made of, and whose it is
 This page
   Copyright (c) 2026 Horton Software, MIT License. Unofficial: not connected with Anomaly, the makers of Blood.
 
-blood-web, https://github.com/anomalyco/blood-web, commit 3f68a548e224f9cdfcc4398dd1dc1cbd0d3f14cd
+blood-web, https://github.com/anomalyco/blood-web, commit 3d09b9d3a2099c84f9745422fa05c2d1a091cdfa
   It is compiled into page.wasm, and the files in js/ are copies of its own, unchanged. Its licence is below.
 
 Blood, https://github.com/anomalyco/blood
