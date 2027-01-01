@@ -215,6 +215,13 @@ test "the port and the password count only when root owns them" {
         for port in ["", "0", "05001", "+5001", "5001 ", "65536", "70537", "x", "../5001", "18446744073709551617"] {
             assert verdict(with_thing("/Library/Tailscale/ipnport", thing(.Link, port)))? == .Refused(.Unknown)
         }
+        // A folder or a link that we may not read is no reason to ask Tailscale's program either.
+        for path in ["/Library/Tailscale", "/Library/Tailscale/ipnport"] {
+            let m = with_thing(path, .Err(.Denied))
+            m.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
+            let (said, asked) = knock(m, ours())?
+            assert said == .Refused(.Unknown) && asked.is_empty()
+        }
         for password in ["", "\n", "aa 11", "aa11\r\nX-Y: z", "a".repeat(65)] {
             assert verdict(with_thing("/Library/Tailscale/sameuserproof-5001", thing(.File, password)))? == .Refused(.Unknown)
         }
@@ -250,6 +257,8 @@ test "the password that can only read is taken first" {
         // One that isn't the system's isn't passed over for the other.
         let n = with_thing("/Library/Tailscale/sameuserproof-ro-5001", .Ok(Thing { kind: .File, owner: 501, others_write: false, bytes: std.bytes.of_str("bb22\n") }))
         assert verdict(n)? == .Refused(.Unknown)
+        // One that we may not read is passed over: here the other one is the right one.
+        assert verdict(with_thing("/Library/Tailscale/sameuserproof-ro-5001", .Err(.Denied)))? == yes()
         // Neither can be read: Tailscale's own program is asked.
         let p = with_thing("/Library/Tailscale/sameuserproof-5001", .Err(.Denied))
         p.program = .Some(Program { signed: true, exit: .Code { code: 0 } })
@@ -285,6 +294,16 @@ test "another port between the two questions is a no" {
         n.ports = [(5001, "aa11", Service { user: .Some(0), says: .Truth })]
         n.later = [(1, Change.NoSocket)]
         assert verdict(n)? == .Refused(.Unknown)
+        // A round that didn't begin well isn't the one before it.
+        let gone = with_socket()
+        gone.later = [(1, Change.NoSocket)]
+        provide { Pretended(gone) } {
+            provide { MacApi } {
+                assert LocalApi.get("/localapi/v0/status?peers=false")?.len() > 0
+                assert (try LocalApi.get("/localapi/v0/status?peers=false")) is .Err(_)
+                assert (try LocalApi.get("/localapi/v0/whois?addr=100.64.0.2")) == .Err(.Untrusted)
+            }
+        }
         // Without a round that has begun nobody is asked who is calling.
         provide { Pretended(with_port()) } {
             provide { MacApi } {
@@ -370,12 +389,29 @@ test "another Tailscale person on this Mac ends the sharing" {
                 assert still_belongs(ours()) == .Some(true)
             }
         }
-        // It changes while the person turns sharing on.
-        let n = with_port()
-        n.later = [(1, Change.Status(theirs))]
-        provide { Pretended(n) } { provide { MacApi } { assert read_owner() is .None } }
+        // It changes while the person turns sharing on. The same number on another device is another server's.
+        for text in [theirs, ME.replace("nHostCNTRL", "nOtherCNTRL")] {
+            let n = with_port()
+            n.later = [(1, Change.Status(text.clone()))]
+            provide { Pretended(n) } { provide { MacApi } { assert read_owner() is .None } }
+        }
         // No answer isn't another person.
         provide { Pretended(bare()) } { provide { MacApi } { assert still_belongs(ours()) is .None && read_owner() is .None } }
+    }
+}
+
+/// A list that can't be read.
+priv layer NoBlocks: Blocks { fn blocked() -> Option<Vec<str>> { .None } }
+
+test "a blocked device stays out on a Mac too" {
+    provide { NoProgram } {
+        let ip = at("100.64.0.2")?
+        provide { Pretended(with_port()) } {
+            provide { MacApi, FixedBlocks([ANY_ID.clone()]), OwnedDoor(ours()) } { assert bloodmoon.seams.Door.admit(ip) == .Refused(.Blocked) }
+            provide { MacApi, FixedBlocks(["nLostCNTRL"]), OwnedDoor(ours()) } { assert bloodmoon.seams.Door.admit(ip) == yes() }
+            // Anybody may be on a list that can't be read.
+            provide { MacApi, NoBlocks, OwnedDoor(ours()) } { assert bloodmoon.seams.Door.admit(ip) == .Refused(.Unknown) }
+        }
     }
 }
 
