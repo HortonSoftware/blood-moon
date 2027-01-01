@@ -98,5 +98,6 @@ One packet in each run was counted as lost: the host's repeated greeting, which 
 
 - A real computer with two screens: Hyper-V gives its machine one. A screen that is really turned.
 - A card that is lost while a picture runs, a second screen here with another scale, real frames over a real network, and hours of use. Whether a picture tears was not measured.
-- **AMD and Intel cards: there is none here.** The decoder asks for the standard DXVA modes for HEVC and nothing of NVIDIA's. Where 4:4:4 isn't offered, the next try is 4:2:0, then H.264, for which
-  there is no decoder, and then a message. That way was tested without a card only.
+- **AMD and Intel cards: there is none here.** The decoder asks for the standard DXVA modes for HEVC and nothing of NVIDIA's. Where 4:4:4 isn't offered, the session goes on in 4:2:0 by itself, and only
+  where that is missing too does the window say "Can't decode the picture here". H.264 isn't offered on Windows, because there is no decoder for it. That way was tested with made-up cards and in the
+  test machine, never with a real card that lacks 4:4:4.
