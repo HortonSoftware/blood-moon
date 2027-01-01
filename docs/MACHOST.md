@@ -212,6 +212,8 @@ pub service PointerDesk {
     fn has_images() -> bool;
     fn place() -> Option<bloodmoon.wire.PointerPlace>;
     fn shape() -> Option<bloodmoon.wire.PointerImage>;
+    /// For each `start` of `MacSource`: the session keeps only 16 images for the next viewer.
+    fn forget();
 }
 ```
 

@@ -2,7 +2,7 @@ namespace bloodmoon.mac.capture
 
 priv fn size(width: u32, height: u32) -> bloodmoon.picture.Size { bloodmoon.picture.Size { width, height } }
 /// The inner display of a laptop with two pixels to a point.
-priv fn inner() -> Display { Display { display: 1, id: (0x37D8832A_2D6602CA, 0xB9F78F30_A301B230), left: 0.0, top: 0.0, width: 1512.0, height: 982.0, pixels: size(3024, 1964), is_main: true, repeats: false } }
+priv fn inner() -> Display { Display { display: 1, id: (0xAAAA0000_BBBB1111, 0xCCCC2222_DDDD3333), left: 0.0, top: 0.0, width: 1512.0, height: 982.0, pixels: size(3024, 1964), is_main: true, repeats: false } }
 /// One beside it, with one pixel to a point.
 priv fn beside() -> Display { Display { display: 3, id: (0x11112222_33334444, 0x55556666_77778888), left: 1512.0, top: -98.0, width: 1920.0, height: 1080.0, pixels: size(1920, 1080), is_main: false, repeats: false } }
 priv fn number_of(b: Book, display: u32) -> u16 { for s in b.shown { if s.display == display { return s.number } }; 0 }

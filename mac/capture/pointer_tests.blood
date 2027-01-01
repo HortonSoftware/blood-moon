@@ -123,3 +123,28 @@ test "the place of this Mac's pointer is on one of its screens" {
         }
     }
 }
+
+test "after a time in the picture the place is said again, also when the pointer rests" {
+    let p = Pointers.new()
+    p.saw(image(0))
+    let _ = p.shape()
+    let here = p.place(screens(), 5.0, 5.0)
+    assert here is .Some(_) && p.place(screens(), 5.0, 5.0) is .None
+    // Meanwhile the viewer is told by others that there is none to draw, and nobody asks for the place.
+    for _ in 0..5 { p.saw(.None) }
+    assert !p.has_images()
+    for _ in 0..10 { p.saw(image(0)) }
+    assert p.has_images() && p.place(screens(), 5.0, 5.0) == here
+}
+
+test "for somebody else each image is given again, with a new number" {
+    let p = Pointers.new()
+    p.saw(image(0))
+    assert (p.shape() ?? panic_image()).shape == 1
+    let here = p.place(screens(), 5.0, 5.0) ?? bloodmoon.wire.PointerPlace { shape: 9, x: 0, y: 0 }
+    p.forget()
+    p.saw(image(0))
+    assert (p.shape() ?? panic_image()).shape == 2
+    assert p.place(screens(), 5.0, 5.0) == .Some(bloodmoon.wire.PointerPlace { shape: 2, ..here })
+    assert p.has_images()
+}

@@ -11,6 +11,8 @@ pub service PointerDesk {
     /// An image that `place` names and that wasn't given yet. Ask before `place`. Numbers begin at 1 and rise for as long as the program runs, and the same image keeps its
     /// number for at least 256 others. At most 10 new ones a second.
     fn shape() -> Option<bloodmoon.wire.PointerImage>;
+    /// Somebody else watches now, who has no image yet: each one is given again, with a new number, and the place is said again.
+    fn forget();
 }
 
 /// An image of the pointer, with straight alpha: blue, green, red and alpha for each pixel.
@@ -79,7 +81,12 @@ pub fn Pointers.saw(mut p: Pointers, move image: Option<Drawn>) {
     // The first look counts at once.
     if !p.looked { p.looked = true; p.images = there }
     p.against = if there == p.images { 0 } else { p.against + 1 }
-    if p.against >= (if p.images { MISSES } else { HITS }) { p.images = there; p.against = 0 }
+    if p.against >= (if p.images { MISSES } else { HITS }) {
+        p.images = there
+        p.against = 0
+        // While the pointer is in the picture `MacSource` says that there is none to draw, so the place is news after that.
+        p.told = .None
+    }
     let .Some(d) = move image else { return () }
     p.fresh = .None
     // Nothing to see at all: a program hides the pointer.
@@ -92,6 +99,14 @@ pub fn Pointers.saw(mut p: Pointers, move image: Option<Drawn>) {
         return ()
     }
     p.fresh = .Some(move d)
+}
+
+/// The next viewer has none of the images, and hasn't heard of any place.
+pub fn Pointers.forget(mut p: Pointers) {
+    p.kept.clear()
+    p.fresh = .None
+    p.now = 0
+    p.told = .None
 }
 
 pub fn Pointers.has_images(p: Pointers) -> bool { p.images }
@@ -246,5 +261,7 @@ pub layer SystemPointer: PointerDesk needs { std.Unsafe, Apple, Kit, PointerKit,
         std.sync.Shared.with_mutex<Watch, Option<bloodmoon.wire.PointerPlace>>(state, { mut w => w.refresh(); w.pointers.place(w.screens, at.0, at.1) })
     }
     fn shape() -> Option<bloodmoon.wire.PointerImage> { std.sync.Shared.with_mutex<Watch, Option<bloodmoon.wire.PointerImage>>(state, { mut w => w.look(); w.pointers.shape() }) }
+    // The next question looks at once, so that the image comes before a place without one.
+    fn forget() { std.sync.Shared.with_mutex<Watch, ()>(state, { mut w => w.pointers.forget(); w.next_us = 0 }) }
 }
 priv fn new_watch() -> std.sync.Shared<std.sync.Mutex<Watch>> { std.sync.Shared.new_mutex<Watch>(Watch { pointers: Pointers.new(), next_us: 0, screens: [], changes: .None }) }
