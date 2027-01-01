@@ -49,8 +49,11 @@ pub service MacEnds {
     fn ask(at: End, request: [u8], ms: u64) -> Reply fails { NoAnswer };
 }
 
-/// Whether the program at `path` is signed by Tailscale's own team.
-pub service Signed { fn is_tailscale(path: str) -> bool; }
+pub service Signed {
+    /// `.None` unless the program at `path` is signed by Tailscale's own team. Else what tells it and its place from everything else: two equal ones mean
+    /// that nothing else was at `path` in between, not even for a moment.
+    fn mark(path: str) -> Option<Vec<u8>>;
+}
 
 pub const MAC_SOCKET: str = "/var/run/tailscaled.socket"
 pub const MAC_FOLDER: str = "/Library/Tailscale"
@@ -231,7 +234,7 @@ priv fn system_thing(path: str, kind: ThingKind, or_denied: bool) -> Option<Vec<
 
 /// The program's answer has no HTTP around it. Only when it ended well does it get the line that `body` wants to see.
 priv fn ask_tool(q: Question, until: u64) -> Vec<u8> needs { Signed, std.sys.Process, std.sys.Clock } fails { NoAnswer } {
-    if !Signed.is_tailscale(MAC_TOOL) { fail .Untrusted }
+    let .Some(before) = Signed.mark(MAC_TOOL) else { fail .Untrusted }
     let c = std.sys.command(MAC_TOOL)
     for w in words_of(q) { std.sys.arg(mut c, w) }
     // Nothing of our own surroundings goes along. The first one makes the app's program its command line.
@@ -248,7 +251,7 @@ priv fn ask_tool(q: Question, until: u64) -> Vec<u8> needs { Signed, std.sys.Pro
             } else { fail .Broken { code: 0 } }
             if o.stdout.len() > REPLY_LEN { fail .TooLong }
             // Still the program that was looked at, and not one that was there only while it ran.
-            if !Signed.is_tailscale(MAC_TOOL) { fail .Untrusted }
+            if Signed.mark(MAC_TOOL) != .Some(before.clone()) { fail .Untrusted }
             std.bytes.of_str("HTTP/1.0 200 OK\r\n\r\n${o.stdout}")
         }
         .Err(e) => match e.kind {

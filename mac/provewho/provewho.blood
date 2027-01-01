@@ -11,7 +11,7 @@ layer NoFiles: bloodmoon.who.MacFiles {
 }
 
 /// No program is started, so an answer came from the socket or the port.
-layer NoTool: bloodmoon.who.Signed { fn is_tailscale(_path: str) -> bool { false } }
+layer NoTool: bloodmoon.who.Signed { fn mark(_path: str) -> Option<Vec<u8>> { .None } }
 
 /// The last address that Tailscale could give to anybody. If some day a device has it, the round has more to say and isn't shorter.
 const NOBODY: str = "100.127.255.254"
@@ -88,7 +88,7 @@ pub fn main() -> u8 {
         provide { NoFiles, bloodmoon.who.SystemSigned, bloodmoon.who.MacApi } {
             for i in 0..3u64 {
                 let began = std.sys.Clock.now()
-                let signed = bloodmoon.who.Signed.is_tailscale(bloodmoon.who.MAC_TOOL)
+                let signed = bloodmoon.who.Signed.mark(bloodmoon.who.MAC_TOOL) is .Some(_)
                 say("  signed by Tailscale: ${yes(signed)}, look ${i + 1}: ${tenths(std.sys.Clock.now() - began)} ms")
             }
             let owner = all(rounds)

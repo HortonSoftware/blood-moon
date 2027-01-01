@@ -10,7 +10,7 @@ pub shareable extern service MacSys {
     fn read(file: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn read_link(file: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "freadlink"
     fn look(file: i32, @ptr mut about: [u8]) -> i32 fails { std.os.Errno } = "fstat"
-    fn look_at(path: std.ffi.CStr, @ptr mut about: [u8]) -> i32 fails { std.os.Errno } = "stat"
+    fn look_at(path: std.ffi.CStr, @ptr mut about: [u8]) -> i32 fails { std.os.Errno } = "lstat"
     fn rights(file: i32, kind: u32) -> u64 = "acl_get_fd_np"
     fn right(rights: u64, which: i32, mut entry: u64) -> i32 = "acl_get_entry"
     fn right_kind(entry: u64, mut kind: i32) -> i32 = "acl_get_tag_type"
@@ -261,21 +261,39 @@ priv fn nothing_known() -> std.sync.Shared<std.sync.Mutex<(str, Vec<u8>)>> { std
 
 /// A yes is remembered for as long as the file is the very same one. The time of its last change is set by the system and can't be set back, so a
 /// file that was written to, or moved here, is looked at again. A no isn't remembered.
+/// The mark also has every folder above the file. An administrator's program may rename the whole app, which the file itself doesn't show, and the
+/// folder it lies in does.
 /// The rest of the app isn't looked at again: the system itself loads only Tailscale's and Apple's own code into this program.
 pub layer SystemSigned: Signed needs { MacSys, Signature } {
     let known: std.sync.Shared<std.sync.Mutex<(str, Vec<u8>)>> = nothing_known()
-    fn is_tailscale(path: str) -> bool {
-        let .Some(now) = file_now(path) else { return false }
-        if std.sync.Shared.with_mutex<(str, Vec<u8>), bool>(known, { mut k => k.0 == path && k.1 == now }) { return true }
-        if !Signature.fits(path, TAILSCALE_RULE) { return false }
+    fn mark(path: str) -> Option<Vec<u8>> {
+        let place = place_now(path)?
+        let now = file_now(path)?
+        if std.sync.Shared.with_mutex<(str, Vec<u8>), bool>(known, { mut k => k.0 == path && k.1 == now }) { return .Some(place) }
+        if !Signature.fits(path, TAILSCALE_RULE) { return .None }
         // Another one since: nobody knows which of them was looked at.
-        if file_now(path) != .Some(now.clone()) { return false }
+        if file_now(path) != .Some(now.clone()) || place_now(path) != .Some(place.clone()) { return .None }
         std.sync.Shared.with_mutex<(str, Vec<u8>), ()>(known, { mut k => k = (path.clone(), now.clone()) })
-        true
+        .Some(place)
     }
 }
 
-/// All that the system says about a file, without the time of its last reading.
+/// What the system says about each folder on the way to `path`, and about the file. `.None` when one of them is a link: where that leads can change
+/// without a trace here.
+priv fn place_now(path: str) -> Option<Vec<u8>> needs { MacSys } {
+    let out: Vec<u8> = []
+    let at = ""
+    for name in path.split("/") {
+        if name.is_empty() { continue }
+        at = "${at}/${name}"
+        let about = file_now(at)?
+        if about[5] & 0xf0 == 0xa0 { return .None }
+        out.push_bytes(about)
+    }
+    .Some(out)
+}
+
+/// All that the system says about the thing itself at `path`, without the time of its last reading.
 priv fn file_now(path: str) -> Option<Vec<u8>> needs { MacSys } {
     provide { std.mem.Arena } {
         let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(path)

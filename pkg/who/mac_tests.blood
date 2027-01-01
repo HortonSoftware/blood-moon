@@ -10,7 +10,7 @@ priv enum Says { Truth, Fault(NoAnswer) }
 
 /// Tailscale's program, and how it ends.
 @derive(Copy, Eq)
-priv struct Program { signed: bool, exit: std.sys.Exit, timed_out: bool = false, signed_for: u64 = std.u64.MAX }
+priv struct Program { signed: bool, exit: std.sys.Exit, timed_out: bool = false, signed_for: u64 = std.u64.MAX, moved_at: u64 = std.u64.MAX }
 
 @derive(Eq)
 priv struct Mac {
@@ -68,11 +68,12 @@ priv layer Pretended(move mac: Mac): MacFiles, MacEnds, Signed, std.sys.Process,
             .Err(why) => fail why
         }
     }
-    fn is_tailscale(path: str) -> bool {
-        std.sync.Shared.with_mutex<Stage, bool>(stage, { mut s =>
+    fn mark(path: str) -> Option<Vec<u8>> {
+        std.sync.Shared.with_mutex<Stage, Option<Vec<u8>>>(stage, { mut s =>
             s.now_ms += s.mac.signature_ms
             s.looks += 1
-            path == MAC_TOOL && s.mac.program is .Some(p) && p.signed && s.looks <= p.signed_for
+            if path == MAC_TOOL && s.mac.program is .Some(p) && p.signed && s.looks <= p.signed_for { .Some([if s.looks < p.moved_at { 1u8 } else { 2 }]) }
+                else { Option<Vec<u8>>.None }
         })
     }
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
@@ -561,6 +562,14 @@ test "a program that isn't Tailscale's isn't asked" {
         }
         let n = with_tool()
         n.program = .Some(Program { signed: true, exit: .Code { code: 0 }, signed_for: 8 })
+        assert verdict(n)? == yes()
+        // Tailscale's again after the answer, but something else was there meanwhile.
+        for looks in [2u64, 4, 6, 8] {
+            n.program = .Some(Program { signed: true, exit: .Code { code: 0 }, moved_at: looks })
+            assert verdict(n)? == .Refused(.Unknown)
+        }
+        // Between two answers nobody was asked, so that is no harm.
+        n.program = .Some(Program { signed: true, exit: .Code { code: 0 }, moved_at: 3 })
         assert verdict(n)? == yes()
     }
 }

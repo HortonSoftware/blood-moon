@@ -178,20 +178,54 @@ priv layer Counted(yes: bool): Signature, Looks {
     fn answer(yes: bool) { std.sync.Shared.with_mutex<(u64, bool), ()>(state, { mut s => s.1 = yes }) }
 }
 
+priv fn is_signed(path: str) -> bool needs { Signed } { Signed.mark(path) is .Some(_) }
+/// The folder for tests lies behind a link.
+priv fn real_path(dir: std.r#test.TempDir) -> str needs { std.sys.Process } { run("/bin/realpath", std.r#test.TempDir.path(dir)).trim() }
+
+@target(os: "macos")
+test "a program that took the other one's place for a moment leaves another mark" {
+    provide { std.sys.Host, MacSys, Counted(true), SystemSigned } {
+        let dir = std.r#test.TempDir.with_prefix("bm-who")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = real_path(dir)
+        let _ = run("/bin/mkdir", "-p|${root}/Good.app/MacOS|${root}/Bad.app/MacOS")
+        let file = "${root}/Good.app/MacOS/program"
+        std.sys.Fs.write(file, std.bytes.of_str("good"))?
+        std.sys.Fs.write("${root}/Bad.app/MacOS/program", std.bytes.of_str("bad"))?
+        let before = Signed.mark(file)
+        assert before is .Some(_) && Signed.mark(file) == before
+        let same = file_now(file)
+        // The whole app is renamed, and everything is put back. The file itself shows nothing of it.
+        for names in ["Good|Kept", "Bad|Good", "Good|Bad", "Kept|Good"] {
+            let two = names.split("|")
+            let _ = run("/bin/mv", "${root}/${two[0]}.app|${root}/${two[1]}.app")
+        }
+        assert std.sys.Fs.read(file)? == std.bytes.of_str("good") && file_now(file) == same
+        let after = Signed.mark(file)
+        assert after is .Some(_) && after != before
+        // It is still the file whose signature was good.
+        assert Looks.count() == 1
+        // Where a link leads can change elsewhere.
+        let _ = run("/bin/ln", "-s|${root}/Good.app|${root}/Link.app")
+        assert Signed.mark("${root}/Link.app/MacOS/program") is .None && Looks.count() == 1
+    }
+}
+
 @target(os: "macos")
 test "a signature is remembered only for the very same file, and only when it was good" {
     provide { std.sys.Host, MacSys, Counted(true), SystemSigned } {
         let dir = std.r#test.TempDir.with_prefix("bm-who")?
         defer std.r#test.TempDir.close(move dir)?
-        let file = std.r#test.TempDir.join(dir, "program")?
-        let other = std.r#test.TempDir.join(dir, "other")?
-        assert !Signed.is_tailscale(file) && Looks.count() == 0
+        let root = real_path(dir)
+        let file = "${root}/program"
+        let other = "${root}/other"
+        assert !is_signed(file) && Looks.count() == 0
         std.sys.Fs.write(file, std.bytes.of_str("one"))?
-        for _i in 0..3u64 { assert Signed.is_tailscale(file) }
+        for _i in 0..3u64 { assert is_signed(file) }
         assert Looks.count() == 1
         // Reading it changes nothing.
         let _ = std.sys.Fs.read(file)?
-        assert Signed.is_tailscale(file) && Looks.count() == 1
+        assert is_signed(file) && Looks.count() == 1
         Looks.answer(false)
         // Other bytes of the same length in the same file, and the old time put back: only the time of the change says so.
         let _ = run("/usr/bin/touch", "-r|${file}|${other}")
@@ -199,17 +233,17 @@ test "a signature is remembered only for the very same file, and only when it wa
         std.sys.Fs.write(two, std.bytes.of_str("two"))?
         let _ = run("/bin/dd", "if=${two}|of=${file}|conv=notrunc")
         let _ = run("/usr/bin/touch", "-r|${other}|${file}")
-        assert !Signed.is_tailscale(file) && Looks.count() == 2
+        assert !is_signed(file) && Looks.count() == 2
         // A no isn't remembered.
-        assert !Signed.is_tailscale(file) && Looks.count() == 3
+        assert !is_signed(file) && Looks.count() == 3
         Looks.answer(true)
-        assert Signed.is_tailscale(file) && Looks.count() == 4
+        assert is_signed(file) && Looks.count() == 4
         // Another file moved to its place, and a yes for one path is none for another.
         let _ = run("/bin/cp", "-p|${file}|${other}")
         Looks.answer(false)
-        assert !Signed.is_tailscale(other) && Looks.count() == 5
+        assert !is_signed(other) && Looks.count() == 5
         let _ = run("/bin/mv", "-f|${other}|${file}")
-        assert !Signed.is_tailscale(file) && Looks.count() == 6
+        assert !is_signed(file) && Looks.count() == 6
     }
 }
 
@@ -218,7 +252,7 @@ test "only a whole program that the rule names fits it" {
     provide { std.sys.Host, MacSys, MacSec, SystemSignature, SystemSigned } {
         // Apple's own, which is no more Tailscale's than one without any signature.
         assert Signature.fits("/bin/ls", "anchor apple")
-        assert !Signature.fits("/bin/ls", TAILSCALE_RULE) && !Signed.is_tailscale("/bin/ls")
+        assert !Signature.fits("/bin/ls", TAILSCALE_RULE) && !is_signed("/bin/ls")
         assert !Signature.fits("/bin/ls", "anchor apple and") && !Signature.fits("/bin/ls", "")
         assert !Signature.fits("/bin/nothing-here", "anchor apple")
         let dir = std.r#test.TempDir.with_prefix("bm-who")?
@@ -233,6 +267,6 @@ test "only a whole program that the rule names fits it" {
         std.sys.Fs.write(copy, bytes)?
         assert !Signature.fits(copy, "anchor apple")
         std.sys.Fs.write(copy, std.bytes.of_str("#!/bin/sh\nexit 0\n"))?
-        assert !Signature.fits(copy, "anchor apple") && !Signed.is_tailscale(copy)
+        assert !Signature.fits(copy, "anchor apple") && !is_signed(copy)
     }
 }

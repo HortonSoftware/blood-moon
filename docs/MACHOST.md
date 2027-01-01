@@ -166,8 +166,8 @@ namespace bloodmoon.who
 pub service MacFiles { fn read(path: str) -> Thing fails { NoAnswer }; }
 /// Asks a socket in the file system or a port on 127.0.0.1, and says whose the other end is.
 pub service MacEnds { fn ask(at: End, request: [u8], ms: u64) -> Reply fails { NoAnswer }; }
-/// Whether the program at `path` is signed by Tailscale's own team.
-pub service Signed { fn is_tailscale(path: str) -> bool; }
+/// Whether the program at `path` is signed by Tailscale's own team, and a mark of it and its place: another one when something else was there in between.
+pub service Signed { fn mark(path: str) -> Option<Vec<u8>>; }
 /// The first of the three kinds where somebody is there. It remembers which way the round began: see section 7.
 pub layer MacApi: LocalApi needs { MacFiles, MacEnds, Signed, std.sys.Process, std.sys.Clock }
 
@@ -525,7 +525,7 @@ Tailscale comes in [three kinds](https://tailscale.com/docs/concepts/macos-varia
 |---|---|---|
 | Open source `tailscaled` | `/var/run/tailscaled.socket` | The other end is root |
 | Tailscale's own download | Port: where the link `/Library/Tailscale/ipnport` points. Password: `sameuserproof-ro-PORT`, or else `sameuserproof-PORT`, next to it ([source](https://raw.githubusercontent.com/tailscale/tailscale/main/safesocket/safesocket_darwin.go)) | Link, file and folder belong to root, and nobody else may write to folder and file. The first file only reads, is for everybody, and only newer versions have it. The second can also change things, and is for root and administrators. We take the one that can do less |
-| App Store, or neither file can be read | `/Applications/Tailscale.app/Contents/MacOS/Tailscale` with `TAILSCALE_BE_CLI=1`: `status --json --peers=false`, `whois --json ADDRESS`, `debug prefs` | Signed by Tailscale's own team, before the answer and after it, ends with 0 |
+| App Store, or neither file can be read | `/Applications/Tailscale.app/Contents/MacOS/Tailscale` with `TAILSCALE_BE_CLI=1`: `status --json --peers=false`, `whois --json ADDRESS`, `debug prefs` | Signed by Tailscale's own team, before the answer and after it, nothing else there in between, ends with 0 |
 
 - The tool's answer has no HTTP around it. Its layer puts `HTTP/1.0 200 OK` in front, so `judge` and `body` stay one piece of code for both systems. Nothing but an end with 0 gets that line.
 - **Four questions for each caller:** `status`, `prefs`, `whois`, `prefs`. The server is looked at twice, so that a switch to another account in between is seen; the second look comes only after a yes. All four go to the same Tailscale.
@@ -539,6 +539,7 @@ Tailscale comes in [three kinds](https://tailscale.com/docs/concepts/macos-varia
   | Tailscale's program | about 200 ms | 254 ms | about 340 ms, 83 of them for the signature |
 
   So nothing but the signature is remembered: for the very same file (device, number, size, times, owner, rights), and only a yes. Everything else is asked anew each time.
+- **Nothing else there in between:** an administrator's program may rename the whole app, put its own there, and put everything back before the second look. The file's own times don't show that, so the times of each folder above it are compared too, and no part of the way may be a link. An app that is installed in just that moment makes one answer a no.
 - **Never** `/usr/local/bin` or `/opt/homebrew/bin`, where `mac/app/find.blood` looks for the list: a program of the person's can write there. For the list that is fine, for this it isn't.
 - **The owner is fixed when the person turns the switch on.** `TailscaleDoor` compares a caller with whoever this Mac belongs to *now*. A program of the person's could sign this Mac in to another account (`tailscale switch`, `tailscale login --auth-key`:
   [Tailscale](https://tailscale.com/docs/reference/tailscale-cli)), and that account's devices would get the screen and the keys, which the program itself may not have. So the click stores the `Owner`, `OwnedDoor` refuses everybody while this Mac belongs to another one, which ends a session at once, and with `still_belongs` the port is shut, and the switch asks again.

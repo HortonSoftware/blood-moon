@@ -22,7 +22,7 @@ Package {
             "memcpy",
             // A Mac.
             "__error", "accept", "acl_free", "acl_get_entry", "acl_get_fd_np", "acl_get_tag_type", "bind", "close", "connect", "fcntl", "freadlink", "fstat", "getpeereid",
-            "getsockname", "getsockopt", "listen", "open", "poll", "read", "recv", "send", "setsockopt", "socket", "stat",
+            "getsockname", "getsockopt", "listen", "open", "poll", "read", "recv", "send", "setsockopt", "socket", "lstat",
             "CFRelease", "CFStringCreateWithCString", "CFURLCreateFromFileSystemRepresentation", "SecRequirementCreateWithString",
             "SecStaticCodeCheckValidity", "SecStaticCodeCreateWithPath", "objc_autoreleasePoolPop", "objc_autoreleasePoolPush",
         ]
