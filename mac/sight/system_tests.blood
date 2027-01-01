@@ -1,0 +1,64 @@
+namespace bloodmoon.mac.sight
+
+/// What the dictionary says, made up.
+priv service Said { fn set(s: Signs); fn looks() -> u64; }
+priv fn at_first() -> (Signs, u64) { (open(), 0) }
+priv layer MadeUpSession: Session, Said {
+    let now: std.sync.Shared<std.sync.Mutex<(Signs, u64)>> = std.sync.Shared.new_mutex<(Signs, u64)>(at_first())
+    fn look() -> Signs { std.sync.Shared.with_mutex<(Signs, u64), Signs>(now, { mut n => { n.1 += 1; n.0 } }) }
+    fn set(s: Signs) { std.sync.Shared.with_mutex<(Signs, u64), ()>(now, { mut n => n.0 = s }) }
+    fn looks() -> u64 { std.sync.Shared.with_mutex<(Signs, u64), u64>(now, { mut n => n.1 }) }
+}
+
+@target(os: "macos")
+test "before the first thread watches, nothing may be seen" {
+    provide { std.Unsafe, System } {
+        let news = new_news()
+        provide { bloodmoon.sim.ManualClock, MadeUpSession, SystemSight(501, news) } {
+            bloodmoon.sim.ClockControl.advance(1_000_000)
+            assert !Sight.may_be_seen()
+            // The open session alone is no yes.
+            assert may_be_seen(Session.look(), 501)
+            watch_for(news, c"com.hortonsoftware.bloodmoon.test.locked", c"com.hortonsoftware.bloodmoon.test.unlocked")
+            assert Sight.may_be_seen()
+        }
+        // Another person's session.
+        provide { bloodmoon.sim.ManualClock, MadeUpSession, SystemSight(502, news) } { assert !Sight.may_be_seen() }
+    }
+}
+
+@target(os: "macos")
+test "a lock that was told counts at once, and a yes only for one batch of keys" {
+    provide { std.Unsafe, System } {
+        let news = new_news()
+        watch_for(news, c"com.hortonsoftware.bloodmoon.test.locked", c"com.hortonsoftware.bloodmoon.test.unlocked")
+        provide { bloodmoon.sim.ManualClock, MadeUpSession, SystemSight(501, news) } {
+            bloodmoon.sim.ClockControl.advance(1_000_000)
+            for _ in 0..50u64 { assert Sight.may_be_seen() }
+            assert Said.looks() == 1
+            // In the middle of a batch.
+            on_locked(.None, news, .None, .None, .None)
+            assert !Sight.may_be_seen()
+            on_unlocked(.None, news, .None, .None, .None)
+            let open = Session.look()
+            Said.set(Signs { lock_key: true, ..open })
+            bloodmoon.sim.ClockControl.advance(4000)
+            let before = Said.looks()
+            assert !Sight.may_be_seen() && !Sight.may_be_seen()
+            // A no is asked again each time, so unlocking counts at once.
+            assert Said.looks() == before + 2
+            Said.set(open)
+            assert Sight.may_be_seen()
+        }
+    }
+}
+
+@target(os: "macos")
+test "the system's own dictionary is read" {
+    provide { std.Unsafe, System, SystemSession } {
+        // It may be missing, for a program outside of a person's session. What is there is whole.
+        let s = Session.look()
+        assert !s.told_locked
+        if s.there { assert s.user is .Some(_) && s.on_console is .Some(_) && s.login_done is .Some(_) } else { assert s.user is .None && !may_be_seen(s, System.me()) }
+    }
+}

@@ -1,0 +1,26 @@
+/// The real ones put together, for the program. Nothing here runs in a test.
+///
+/// The host:
+///
+///     let (lock, front) = (bloodmoon.mac.sight.new_news(), new_front())
+///     bloodmoon.mac.sight.watch(lock); let _ = watch(front)      // on the first thread, before its main run loop
+///     // on the thread that serves the viewer, with `Screens` and the clock:
+///     provide {
+///         bloodmoon.mac.sight.SystemSession, bloodmoon.mac.sight.SystemSight(bloodmoon.mac.sight.System.me(), lock)
+///         HelperGuard(own_path, helper_arguments(own_path)), FrontNews(front), RealMacInjector, bloodmoon.mac.hands.MacHands
+///     } { .. }
+///
+/// The helper, which is the same program with `HELPER_WORD` and the host's process number: `be_helper(host)`.
+namespace bloodmoon.mac.inject
+
+/// The real injector. It presses keys.
+pub layer RealMacInjector = { SystemPress, CarefulInjector }
+
+/// The helper's whole life, on the first thread. Nothing else may run in that process. It comes back when nothing is down any more.
+pub fn be_helper(host: i32) needs { std.Unsafe, Lines, Keys, bloodmoon.mac.sight.System, bloodmoon.seams.PacketClock } {
+    let news = bloodmoon.mac.sight.new_news()
+    bloodmoon.mac.sight.watch(news)
+    provide {
+        bloodmoon.mac.sight.SystemSession, bloodmoon.mac.sight.SystemSight(bloodmoon.mac.sight.System.me(), news), SocketLine(0, .Some(host)), SystemPress, HelperInjector
+    } { help() }
+}

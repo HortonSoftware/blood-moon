@@ -105,7 +105,9 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `win/app`, `win/view` | `bloodmoon.win.app`, `bloodmoon.win.view` | The app's program on Windows, and other computers' screens in it | done |
 | `win/apptrial` | `bloodmoon.win.apptrial` | Not shipped: how `ui` works on Windows | done |
 | `mac/app`, `mac/bundle` | `bloodmoon.mac.app`, `bloodmoon.mac.bundle` | The app's program on the Mac, and its bundle | done |
-| `mac/hands`, `mac/sight` | `bloodmoon.mac.hands`, `bloodmoon.mac.sight` | Sharing a Mac, see [MACHOST.md](MACHOST.md): what the viewer's keys and mouse are there, and when nothing may be pressed or seen | done, without the calls to the system |
+| `mac/hands`, `mac/sight` | `bloodmoon.mac.hands`, `bloodmoon.mac.sight` | Sharing a Mac, see [MACHOST.md](MACHOST.md): what the viewer's keys and mouse are there, and when nothing may be pressed or seen | done. A real lock was never tried |
+| `mac/inject` | `bloodmoon.mac.inject` | Sharing a Mac: presses the keys, and the helper that lets go of them when the host is gone | done, and never pressed a real key |
+| `mac/injectproof` | `bloodmoon.mac.injectproof` | Not shipped: host and helper as real processes that press nothing. `mac/injectproof/try.sh` | done |
 | `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | the program is missing |
 | `mac/capture` | `bloodmoon.mac.capture` | Sharing a Mac: screens, pictures and pointer | built, not run with a real picture |
 | `mac/capproof` | `bloodmoon.mac.capproof` | Not shipped: counts the real screen's pictures and their times | needs the permission |

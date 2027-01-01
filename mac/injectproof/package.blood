@@ -1,0 +1,13 @@
+/// Mac: a host and its helper as two real processes, with an injector that writes into a file instead of pressing keys. For proofs, and not shipped.
+Package {
+    name: "bloodmoon.mac.injectproof"
+    entry: "bloodmoon.mac.injectproof.main"
+    deps: [
+        Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.mac.capture" }, Dep { name: "bloodmoon.mac.sight", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.hands", allow_ffi: true }, Dep { name: "bloodmoon.mac.inject", allow_ffi: true }, Dep { name: "bloodmoon.mac.decode", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["CFNotificationCenterGetDistributedCenter", "CFNotificationCenterPostNotification", "CFStringCreateWithCString"]
+        macos: Link { frameworks: ["CoreFoundation"] }
+    }
+}

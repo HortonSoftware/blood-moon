@@ -1,0 +1,149 @@
+/// The calls that press keys and move the mouse of this Mac. **No test and no check ever provides `SystemPress`**: what it gives to the system is made by
+/// `made`, and that can be looked at without sending it.
+namespace bloodmoon.mac.inject
+
+/// Any CoreFoundation object.
+@derive(Copy) @repr(transparent)
+pub struct Thing { priv raw: u64 }
+
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Point { pub x: f64, pub y: f64 }
+
+/// Facts about these are from `CGEvent.h`, `CGEventSource.h`, `CGEventTypes.h` and `CGRemoteOperation.h` of the SDK of macOS 27.
+pub extern service Keys {
+    fn new_source(state: i32) -> Option<Thing> = "CGEventSourceCreate"
+    fn keyboard(source: Option<Thing>) -> u32 = "CGEventSourceGetKeyboardType"
+    fn shape(keyboard: i16) -> u32 = "KBGetLayoutType"
+    fn hold_back(source: Option<Thing>, seconds: f64) = "CGEventSourceSetLocalEventsSuppressionInterval"
+    fn held_back(source: Option<Thing>) -> f64 = "CGEventSourceGetLocalEventsSuppressionInterval"
+    fn let_through(source: Option<Thing>, mask: u32, state: u32) = "CGEventSourceSetLocalEventsFilterDuringSuppressionState"
+    fn has_key(state: i32, code: u16) -> bool = "CGEventSourceKeyState"
+    fn has_button(state: i32, button: u32) -> bool = "CGEventSourceButtonState"
+
+    fn event(source: Option<Thing>) -> Option<Thing> = "CGEventCreate"
+    fn key(source: Option<Thing>, code: u16, down: bool) -> Option<Thing> = "CGEventCreateKeyboardEvent"
+    fn mouse(source: Option<Thing>, kind: u32, move at: Point, button: u32) -> Option<Thing> = "CGEventCreateMouseEvent"
+    fn scroll(source: Option<Thing>, units: u32, wheels: u32, down: i32, across: i32, third: i32) -> Option<Thing> = "CGEventCreateScrollWheelEvent2"
+    fn set_text(e: Thing, count: u64, @ptr units: [u16]) = "CGEventKeyboardSetUnicodeString"
+    fn set_flags(e: Thing, flags: u64) = "CGEventSetFlags"
+    fn set(e: Thing, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    fn place(e: Thing) -> Point = "CGEventGetLocation"
+    fn post(tap: u32, e: Thing) = "CGEventPost"
+    fn release(o: Thing) = "CFRelease"
+
+    /// Looks, and never asks the person: "Checks whether the current process already has event synthesizing access".
+    fn may_post() -> bool = "CGPreflightPostEventAccess"
+
+    fn kind(e: Thing) -> u32 = "CGEventGetType"
+    fn flags(e: Thing) -> u64 = "CGEventGetFlags"
+    fn get(e: Thing, field: u32) -> i64 = "CGEventGetIntegerValueField"
+    fn text(e: Thing, most: u64, mut count: u64, @ptr mut units: [u16]) = "CGEventKeyboardGetUnicodeString"
+}
+
+/// `kCGEventSourceStatePrivate`: "remote control programs may want to generate and track event source state independent of other processes".
+priv const OWN_STATE: i32 = -1
+/// `kCGEventSourceStateCombinedSessionState` and `kCGEventSourceStateHIDSystemState`
+priv const SESSION: i32 = 0
+priv const DEVICES: i32 = 1
+/// `kCGSessionEventTap`. Not the one of the devices, or our own keys could look like a finger's.
+priv const SESSION_TAP: u32 = 1
+/// `kKeyboardISO`, which is "ISO ".
+priv const EUROPEAN: u32 = 0x4953_4F20
+
+priv const CLICKS: u32 = 1
+priv const AGAIN: u32 = 8
+
+/// Where all our events come from. By default the system holds the Mac's own keyboard and mouse back for a quarter of a second after each event (read from a
+/// fresh source: 0.25 s, and a filter that lets nothing through). A person at the Mac would lose keys, and above all ends of keys.
+priv fn open_source() -> Option<Thing> needs { Keys } {
+    let s = Keys.new_source(OWN_STATE)
+    Keys.hold_back(s, 0.0)
+    // Mouse, keyboard and the special keys, for the time after an event and while we drag.
+    for state in 0..2u32 { Keys.let_through(s, 7, state) }
+    s
+}
+priv fn close_source(s: Option<Thing>) needs { Keys } { if s is .Some(o) { Keys.release(o) } }
+
+/// The one that presses. Give it to nothing but the real host and its helper.
+pub layer SystemPress: Press needs { Keys } {
+    let source: Option<Thing> = open_source()
+    defer close_source(source)
+    fn send(act: bloodmoon.mac.hands.Act) {
+        for e in made(source, act) {
+            Keys.post(SESSION_TAP, e)
+            Keys.release(e)
+        }
+    }
+    fn session_has(what: bloodmoon.mac.hands.Hold) -> bool { has(SESSION, what) }
+    fn finger_has(what: bloodmoon.mac.hands.Hold) -> bool { has(DEVICES, what) }
+    fn is_european() -> bool { Keys.shape(Keys.keyboard(source).to_i16()) == EUROPEAN }
+    fn may_send() -> bool { Keys.may_post() }
+    fn pointer() -> (f64, f64) { pointer_now() }
+}
+
+priv fn has(state: i32, what: bloodmoon.mac.hands.Hold) -> bool needs { Keys } {
+    match what { .Key(code) => Keys.has_key(state, code), .Button(b) => Keys.has_button(state, button_number(b)) }
+}
+
+/// A new event without a source is where the pointer is.
+priv fn pointer_now() -> (f64, f64) needs { Keys } {
+    let .Some(e) = Keys.event(.None) else { return (0.0, 0.0) }
+    let at = Keys.place(e)
+    Keys.release(e)
+    (at.x, at.y)
+}
+
+/// More units of a text than this don't fit into one event (from memory: the header names no limit).
+priv const MOST_UNITS: u64 = 20
+
+/// The key whose events carry a text. Its own character is never typed.
+priv const TEXT_KEY: u16 = 0
+
+/// The system's events for `act`, in order, and not sent. Whoever asks releases each.
+priv fn made(source: Option<Thing>, act: bloodmoon.mac.hands.Act) -> Vec<Thing> needs { Keys } {
+    let out: Vec<Thing> = []
+    match act {
+        .Key(k) => if Keys.key(source, k.code, k.down) is .Some(e) {
+            Keys.set_flags(e, k.flags)
+            if k.again { Keys.set(e, AGAIN, 1) }
+            out.push(e)
+        }
+        .Text(text) => {
+            let units = std.utf16.utf8_to_utf16(text)
+            let from: u64 = 0
+            while from < units.len() {
+                let to = std.num.min(from + MOST_UNITS, units.len())
+                // Not between the two halves of one character.
+                if to < units.len() && units[to] >= 0xDC00 && units[to] < 0xE000 { to -= 1 }
+                for down in [true, false] {
+                    let .Some(e) = Keys.key(source, TEXT_KEY, down) else { continue }
+                    Keys.set_flags(e, 0)
+                    Keys.set_text(e, to - from, units[from..to])
+                    out.push(e)
+                }
+                from = to
+            }
+        }
+        .Move { x, y, held, flags } => {
+            let (kind, number): (u32, u32) = match held { .None => (5, 0), .Some(.Left) => (6, 0), .Some(.Right) => (7, 1), .Some(b) => (27, button_number(b)) }
+            push_mouse(source, kind, Point { x, y }, number, 0, flags, mut out)
+        }
+        .Button { button, down, x, y, clicks, flags } => {
+            let kind: u32 = match button { .Left => if down { 1 } else { 2 }, .Right => if down { 3 } else { 4 }, _ => if down { 25 } else { 26 } }
+            push_mouse(source, kind, Point { x, y }, button_number(button), clicks, flags, mut out)
+        }
+        // `kCGScrollEventUnitPixel`. The system calls points that.
+        .Scroll { across, down, flags } => if Keys.scroll(source, 0, 2, down, across, 0) is .Some(e) {
+            Keys.set_flags(e, flags)
+            out.push(e)
+        }
+    }
+    out
+}
+
+priv fn push_mouse(source: Option<Thing>, kind: u32, at: Point, number: u32, clicks: u8, flags: u64, mut out: Vec<Thing>) needs { Keys } {
+    let .Some(e) = Keys.mouse(source, kind, at, number) else { return }
+    Keys.set_flags(e, flags)
+    if clicks > 0 { Keys.set(e, CLICKS, clicks.to_i64()) }
+    out.push(e)
+}
