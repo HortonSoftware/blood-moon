@@ -1,0 +1,46 @@
+/// When the host begins and why it ends. Before every end it says goodbye and lets go of all keys.
+namespace bloodmoon.mac.host
+
+@derive(Copy, Eq, Show)
+pub enum End {
+    /// The person wants it off, or wants a new process.
+    Unwished,
+    /// The person stopped it in the menu bar.
+    StoppedHere,
+    /// SIGTERM: signing out, or switched off under Login Items.
+    Told,
+    /// A permission is there now, and counts only for a new process.
+    Allowed,
+    /// Another host lives, perhaps one that is just ending.
+    Second,
+}
+
+/// launchd starts the host again after every end but one with 0.
+pub fn End.code(e: End) -> u8 { match e { .Unwished | .StoppedHere | .Told => 0, .Allowed | .Second => 75 } }
+
+/// What the host noticed in this round.
+@derive(Copy)
+pub struct Signs { pub told: bool = false, pub stopped_here: bool = false, pub allowed: bool = false }
+
+/// The wish as the host saw it last.
+pub struct Life { priv wish: Wish }
+
+/// Before anything else: before `hold`, and before the socket is opened. `.None`: nothing is shared, and it ends with `.Unwished`.
+pub fn Life.begin(folder: str) -> Option<Life> needs { std.sys.Fs } {
+    match wish(folder) {
+        .Off => .None
+        // `Renew` is from a window that broke off after the old host's end. This process is a new one.
+        w => .Some(Life { wish: w })
+    }
+}
+
+/// Asked in every round.
+pub fn Life.end(mut l: Life, folder: str, signs: Signs) -> Option<End> needs { std.sys.Fs } {
+    // So it stays off after the next sign-in.
+    if signs.stopped_here { let _ = put_wish(folder, .Off); return .Some(.StoppedHere) }
+    if signs.told { return .Some(.Told) }
+    let before = l.wish
+    l.wish = wish(folder)
+    if l.wish == .Off || (l.wish == .Renew && before != .Renew) { return .Some(.Unwished) }
+    if signs.allowed { .Some(.Allowed) } else { .None }
+}

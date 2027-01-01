@@ -193,7 +193,7 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
         if bloodmoon.desk.see_picture(mut a.s, w.board.picture_wide != 0, w.board.old != 0) { r.invalidate_all() }
     }
     let b = a.s.bar(match r.window(ui.app.MAIN) { .Some(w) => w.w, .None => 0.0 })
-    bloodmoon.mac.input.catch_bar(a.catcher, bloodmoon.mac.input.Bar { high: b.high.to_f64(), near: b.near.to_f64(), far: b.far.to_f64(), top: b.top.to_f64(), foot: b.foot.to_f64() })
+    bloodmoon.mac.input.catch_bar(a.catcher, bloodmoon.mac.input.Bar { high: b.high.to_f64(), near: b.near.to_f64(), far: b.far.to_f64(), top: b.top.to_f64(), foot: b.foot.to_f64(), from: b.from.to_f64(), to: b.to.to_f64() })
     a.pictures.refresh(mut a.s, mut r)
 }
 
@@ -203,6 +203,13 @@ priv fn visit(to: bloodmoon.app.Where) needs { std.sys.Process } {
     match to {
         .Download => { let _ = open(bloodmoon.product.DOWNLOAD, false) }
         .GetTailscale => { let _ = open(page, false) }
+        .Allow(what) => {
+            let _ = open("x-apple.systempreferences:${match what {
+                .Background => "com.apple.LoginItems-Settings.extension"
+                .Screen => "com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
+                .Keys => "com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+            }}", false)
+        }
         // Without the app, only its command line is here, and the page says how to go on.
         .Tailscale => if !open("Tailscale", true) { let _ = open(page, false) }
     }

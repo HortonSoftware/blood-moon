@@ -22,3 +22,15 @@ test "the app's own description has the product's name and identifier" {
 }
 
 priv fn u32_at(b: Vec<u8>, at: u64) -> u64 { (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64() }
+
+test "the host's own description names the program in the bundle" {
+    let text = agent()
+    // The same file that `make` writes, from the bundle's own folder and not from any other place.
+    let named = "<key>BundleProgram</key>\n    <string>Contents/MacOS/"
+    assert info().contains("<key>CFBundleExecutable</key>\n    <string>${bloodmoon.product.NAME}</string>")
+    assert text.contains("$named${bloodmoon.product.NAME}</string>") && !text.contains("<string>/")
+    assert text.contains("<string>${bloodmoon.mac.host.WORD}</string>\n    </array>")
+    assert bloodmoon.mac.host.agent_file() == "${bloodmoon.product.BUNDLE_ID}.host.plist" && text.contains("<string>${bloodmoon.mac.host.label()}</string>")
+    // It comes back after a crash and after the end that asks for a new process, and after no other.
+    assert text.contains("<key>SuccessfulExit</key>\n        <false/>")
+}

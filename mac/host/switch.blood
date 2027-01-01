@@ -1,0 +1,147 @@
+/// The window's side: turns the host on and off, and says how it is. The wish in the file is the truth, and not whether launchd knows the host. So whatever
+/// breaks off in the middle is finished by the next window, and never in the other direction.
+namespace bloodmoon.mac.host
+
+/// What launchd has of the host.
+@derive(Copy, Eq, Show)
+pub enum Known {
+    No,
+    Yes,
+    /// The person turned it off under Login Items.
+    Barred,
+}
+
+/// launchd, as `SMAppService` reaches it.
+pub service Agent {
+    fn known() -> Known
+    /// Starts the host now and at each sign-in. False when launchd doesn't take it.
+    fn register() -> bool
+    /// Ends a host that still lives, by force, and waits for launchd's answer. True also when there was none to forget.
+    fn unregister() -> bool
+}
+
+/// Who this Mac belongs to in Tailscale.
+pub service OwnerKeep {
+    /// Keeps whoever it is now. False when nobody can say, or it can't be kept.
+    fn keep() -> bool
+}
+
+/// How long a host gets to say goodbye, and how long launchd gets to start one.
+priv const GOODBYE_NS: u64 = 5_000_000_000
+priv const START_NS: u64 = 15_000_000_000
+
+@derive(Copy, Eq, Show)
+priv enum Step { New, Rest, Stopping { since: u64 }, Renewing { since: u64 } }
+
+pub struct Switch {
+    priv folder: str,
+    priv version: str,
+    priv in_place: bool,
+    priv macos: bloodmoon.app.MacOs,
+    priv step: Step,
+    /// When the host was last seen, or launchd was asked for it.
+    priv seen: u64,
+    priv no_owner: bool,
+    /// The last host was ended by force while it may have held keys.
+    priv forced: bool,
+    /// The wish wasn't `off` in the last round.
+    priv wanted: bool,
+    /// launchd said no. It isn't asked again before this.
+    priv not_before: u64,
+}
+
+/// Whether the program at `path` lies where it will stay. launchd remembers its place, and a disk image or a download goes away.
+pub fn is_in_place(path: str, home: str) -> bool { path.starts_with("/Applications/") || path.starts_with("$home/Applications/") }
+
+/// `version` is this program's own.
+pub fn Switch.new(folder: str, version: str, in_place: bool, macos: bloodmoon.app.MacOs, now: u64) -> Switch {
+    Switch { folder: folder.clone(), version: version.clone(), in_place, macos, step: .New, seen: now, no_owner: false, forced: false, wanted: false, not_before: 0 }
+}
+
+/// The person's click, and nothing else calls it.
+pub fn Switch.turn(mut w: Switch, on: bool, now: u64) needs { std.sys.Fs, Agent, OwnerKeep } {
+    if !on {
+        let _ = put_wish(w.folder, .Off)
+        w.step = .Stopping { since: now }
+        return
+    }
+    if !w.in_place || w.step != .Rest || wish(w.folder) != .Off || is_running(w.folder) { return }
+    w.forced = false
+    w.no_owner = !OwnerKeep.keep()
+    // A wish comes after the owner, or a host could begin without one. And launchd comes last, because the host ends at once without a wish.
+    if w.no_owner || !make_folder(w.folder) || !put_wish(w.folder, .On) { return }
+    w.start(now)
+}
+
+priv fn Switch.start(mut w: Switch, now: u64) needs { std.sys.Fs, Agent } {
+    w.seen = now
+    if Agent.register() { let _ = put(w.folder, "registered", w.version) }
+}
+
+/// Goes on with what was begun, and says how it is. Call it several times a second, on a thread that may wait for launchd.
+pub fn Switch.round(mut w: Switch, now: u64) -> bloodmoon.app.MacHost needs { std.sys.Fs, Agent } {
+    if w.step == .New { w.first(now) }
+    match w.step {
+        .Stopping { since } => w.stop(since, now)
+        .Renewing { since } => w.renew(since, now)
+        // The host wrote it, because the person stopped it in the menu bar.
+        .Rest => if w.wanted && wish(w.folder) == .Off { w.step = .Stopping { since: now } }
+        .New => ()
+    }
+    let alive = is_running(w.folder)
+    if alive { w.seen = now }
+    let on = wish(w.folder) != .Off
+    w.wanted = on
+    let told = status(w.folder)
+    let said: Option<bloodmoon.app.Said> = .None
+    if w.step is .Renewing { .. } { said = .Some(.Starting) } else if told is .Some(s) && s.is_new(now) { said = .Some(s.said.clone()) }
+    let stopping = w.step is .Stopping { .. }
+    bloodmoon.app.MacHost {
+        // While the wish can't be written, the host may come back.
+        wish: on && !stopping, alive: alive || (on && stopping), said, late: now - w.seen > START_NS, barred: on && !alive && Agent.known() == .Barred,
+        key_down: w.forced || (alive && told is .Some(s) && s.key_down), no_owner: w.no_owner, in_place: w.in_place, macos: w.macos,
+    }
+}
+
+/// What an earlier window left.
+priv fn Switch.first(mut w: Switch, now: u64) needs { std.sys.Fs, Agent } {
+    w.step = .Rest
+    // From a disk image launchd would get a place that goes away.
+    if !w.in_place { return }
+    match wish(w.folder) {
+        .Off => if Agent.known() != .No { w.step = .Stopping { since: now } }
+        .Renew => w.step = .Renewing { since: now }
+        .On => {
+            let old = get(w.folder, "registered") != w.version || (is_running(w.folder) && status(w.folder) is .Some(s) && s.version != w.version)
+            if old { if put_wish(w.folder, .Renew) { w.step = .Renewing { since: now } } }
+            else if Agent.known() == .No { w.start(now) }
+        }
+    }
+}
+
+priv fn Switch.stop(mut w: Switch, since: u64, now: u64) needs { std.sys.Fs, Agent } {
+    if wish(w.folder) != .Off && !put_wish(w.folder, .Off) { return }
+    let alive = is_running(w.folder)
+    if alive && (now - since < GOODBYE_NS || now < w.not_before) { return }
+    // Without anybody at it, it holds nothing.
+    let may_hold = match status(w.folder) { .Some(s) => s.said is .Connected(_), .None => true }
+    if Agent.unregister() {
+        w.forced = alive && may_hold
+        w.step = .Rest
+    } else if alive { w.not_before = now + GOODBYE_NS }
+    // Without a host the next window does it, and one that launchd starts meanwhile reads the wish and ends.
+    else { w.step = .Rest }
+}
+
+priv fn Switch.renew(mut w: Switch, since: u64, now: u64) needs { std.sys.Fs, Agent } {
+    // Stopped in the menu bar meanwhile.
+    if wish(w.folder) == .Off { w.step = .Stopping { since: now }; return }
+    w.seen = now
+    if now < w.not_before || (is_running(w.folder) && now - since < GOODBYE_NS) { return }
+    // Only after launchd's answer may it be registered again.
+    if !Agent.unregister() { w.not_before = now + GOODBYE_NS; return }
+    if wish(w.folder) == .Off { w.step = .Stopping { since: now }; return }
+    if !put_wish(w.folder, .On) { return }
+    w.step = .Rest
+    w.start(now)
+}

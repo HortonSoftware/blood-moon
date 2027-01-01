@@ -1,0 +1,250 @@
+namespace bloodmoon.mac.host
+
+priv const AT: str = "/home/bloodmoon"
+priv const S: u64 = 1_000_000_000
+
+/// What launchd was asked, in order, and what it says.
+priv service Asked { fn all() -> Vec<str>; fn refuse(on: bool); fn bar(on: bool); }
+priv struct Told { asked: Vec<str>, known: Known, refuses: bool, barred: bool }
+priv layer Launchd: Agent, Asked {
+    let t: std.sync.Shared<std.sync.Mutex<Told>> = std.sync.Shared.new_mutex<Told>(Told { asked: [], known: .No, refuses: false, barred: false })
+    fn known() -> Known { std.sync.Shared.with_mutex<Told, Known>(t, { mut t => if t.barred { .Barred } else { t.known } }) }
+    fn register() -> bool { std.sync.Shared.with_mutex<Told, bool>(t, { mut t => { t.asked.push("register"); if t.refuses || t.barred { false } else { t.known = .Yes; true } } }) }
+    fn unregister() -> bool { std.sync.Shared.with_mutex<Told, bool>(t, { mut t => { t.asked.push("unregister"); if t.refuses { false } else { t.known = .No; true } } }) }
+    fn all() -> Vec<str> { std.sync.Shared.with_mutex<Told, Vec<str>>(t, { mut t => t.asked.clone() }) }
+    fn refuse(on: bool) { std.sync.Shared.with_mutex<Told, ()>(t, { mut t => t.refuses = on }) }
+    fn bar(on: bool) { std.sync.Shared.with_mutex<Told, ()>(t, { mut t => t.barred = on }) }
+}
+priv layer Owner: OwnerKeep { fn keep() -> bool { true } }
+priv layer Nobody: OwnerKeep { fn keep() -> bool { false } }
+
+priv fn window(now: u64, version: str = "2.0.0", in_place: bool = true) -> Switch { Switch.new(AT, version, in_place, bloodmoon.app.MacOs { major: 27, minor: 3 }, now) }
+/// A host that lives and says this.
+priv fn says(at: u64, said: bloodmoon.app.Said, version: str = "2.0.0") needs { std.sys.Fs } { assert put_status(AT, Status { at, version: version.clone(), said: said.clone() }) }
+
+test "without a wish nothing is shared" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        // Nothing is there yet, and the window makes nothing by only looking.
+        assert Life.begin(AT) is .None
+        let w = window(0)
+        let now = w.round(0)
+        assert !now.wish && !now.alive && !now.sharing().on && now.sharing().can
+        assert Asked.all().is_empty() && !(std.sys.Fs.exists(AT)?)
+        assert make_folder(AT)
+        for bad in ["", "on", "On\n", "on\non\n", "off\n"] {
+            std.sys.write_text("$AT/wish", bad)?
+            assert Life.begin(AT) is .None && !w.round(1).sharing().on
+        }
+        assert Asked.all().is_empty()
+        // The click, and the wish is there before launchd is asked.
+        w.turn(true, 2)
+        assert wish(AT) == .On && Asked.all() == ["register"] && Life.begin(AT) is .Some(_)
+        assert w.round(2).sharing().line == "Starting" && w.round(20 * S).sharing().line == "Doesn't start"
+    }
+    // Without an owner, and from a disk image, there is no wish either.
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Nobody } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        assert wish(AT) == .Off && Asked.all().is_empty() && w.round(1).sharing().warns
+    }
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0, "2.0.0", false)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        assert wish(AT) == .Off && Asked.all().is_empty() && !w.round(1).sharing().can
+    }
+}
+
+test "a wish of off outlives a switch-off that broke in the middle" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        let .Some(life) = Life.begin(AT) else { assert false; return }
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(S, .Ready)
+        assert w.round(S).sharing().on && life.end(AT, Signs {}) is .None
+        // The person switches it off, and the window is closed before the host is gone.
+        w.turn(false, 2 * S)
+        let now = w.round(2 * S).sharing()
+        assert now.on && now.line == "Stopping" && Asked.all() == ["register"]
+        assert life.end(AT, Signs { allowed: true }) == .Some(.Unwished)
+        held.drop()
+        // At the next sign-in launchd starts it once more, because nobody told it otherwise.
+        assert Agent.known() == .Yes && Life.begin(AT) is .None
+        // The next window ends what the first one began, and turns nothing on.
+        let next = window(3 * S)
+        assert !next.round(3 * S).sharing().on
+        assert Asked.all() == ["register", "unregister"] && Agent.known() == .No && wish(AT) == .Off
+    }
+}
+
+test "a host that hangs is ended by force after five seconds, and only its end is off" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(S, .Connected("Laptop"))
+        w.turn(false, 2 * S)
+        assert w.round(6 * S).sharing().line == "Stopping" && Asked.all() == ["register"]
+        // launchd refuses, so it is asked again, but not in every round.
+        Asked.refuse(true)
+        for i in 0..10u64 { assert w.round(7 * S + i).sharing().on }
+        assert Asked.all() == ["register", "unregister"]
+        Asked.refuse(false)
+        assert w.round(13 * S).sharing().on && Asked.all().len() == 3
+        held.drop()
+        let gone = w.round(14 * S).sharing()
+        // Somebody was at the keys, and nobody let go of them.
+        assert !gone.on && gone.warns && gone.line.contains("key")
+    }
+}
+
+test "stopped in the menu bar it stays off, and launchd forgets it" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        let _ = w.round(1)
+        let .Some(life) = Life.begin(AT) else { assert false; return }
+        assert life.end(AT, Signs { stopped_here: true }) == .Some(.StoppedHere) && wish(AT) == .Off
+        let _ = w.round(2)
+        assert !w.round(3).sharing().on && Asked.all() == ["register", "unregister"] && Life.begin(AT) is .None
+    }
+}
+
+test "each end has its code" {
+    for e in [End.Unwished, .StoppedHere, .Told] { assert e.code() == 0 }
+    // Those that launchd has to start again.
+    for e in [End.Allowed, .Second] { assert e.code() == 75 }
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(AT)?
+        assert put_wish(AT, .On)
+        let .Some(l) = Life.begin(AT) else { assert false; return }
+        assert l.end(AT, Signs {}) is .None && l.end(AT, Signs { allowed: true }) == .Some(.Allowed) && l.end(AT, Signs { told: true }) == .Some(.Told)
+        // A new process is wished for while it lives. The one that finds that wish is the new process.
+        assert put_wish(AT, .Renew) && l.end(AT, Signs {}) == .Some(.Unwished)
+        let .Some(new) = Life.begin(AT) else { assert false; return }
+        assert new.end(AT, Signs {}) is .None && put_wish(AT, .On) && new.end(AT, Signs {}) is .None
+        assert put_wish(AT, .Renew) && new.end(AT, Signs {}) == .Some(.Unwished)
+        // Off comes before a permission, or launchd would start it again.
+        assert put_wish(AT, .Off) && new.end(AT, Signs { allowed: true }) == .Some(.Unwished)
+    }
+}
+
+test "an old status of a living host isn't off" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(10 * S)
+        let _ = w.round(10 * S)
+        w.turn(true, 10 * S)
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(20 * S, .Ready)
+        assert w.round(25 * S).sharing().line == "Ready while unlocked"
+        let old = w.round(25 * S + 1).sharing()
+        assert old.on && old.line == "Doesn't answer"
+        // From before the Mac was started again, and no status at all.
+        says(99 * S, .Ready)
+        assert w.round(26 * S).sharing().line == "Doesn't answer"
+        let removed: Result<(), std.sys.IoError> = try std.sys.Fs.remove("$AT/status")
+        assert removed is .Ok(_)
+        assert w.round(26 * S).sharing().on
+        held.drop()
+        // Gone, and still wished for: launchd starts it again.
+        assert w.round(27 * S).sharing().on && w.round(27 * S).sharing().line == "Starting"
+    }
+}
+
+test "half a status file counts as none" {
+    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .PortTaken("guest"), .OtherAccount, .Missing(.Screen), .Missing(.Keys)] {
+        for key_down in [true, false] {
+            let s = Status { at: 1234567, version: "2.0.0", said: said.clone(), key_down }
+            let text = s.text()
+            assert status_from(text) == .Some(s)
+            for n in 0..text.len() { assert status_from(text[..n].clone()) is .None }
+            assert status_from("${text}x") is .None && status_from(text.replace("bloodmoon 1", "bloodmoon 2")) is .None
+        }
+    }
+    // A name can't write lines of its own.
+    let odd = Status { at: 1, version: "2.0.0", said: .Connected("a\nend\n") }
+    assert status_from(odd.text()) is .Some(s) && s.said == .Connected("")
+}
+
+test "a new version takes the old host's place, and only after launchd let go of it" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let old = window(0, "1.0.0")
+        let _ = old.round(0)
+        old.turn(true, 0)
+        let .Some(life) = Life.begin(AT) else { assert false; return }
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(S, .Ready, "1.0.0")
+        assert old.round(S).sharing().on && Asked.all() == ["register"]
+        // The updated window, which is closed right away.
+        let short = window(2 * S)
+        assert short.round(2 * S).sharing().line == "Starting" && wish(AT) == .Renew
+        assert life.end(AT, Signs {}) == .Some(.Unwished)
+        let w = window(3 * S)
+        assert w.round(3 * S).sharing().on && Asked.all() == ["register"]
+        held.drop()
+        let _ = w.round(4 * S)
+        assert Asked.all() == ["register", "unregister", "register"] && wish(AT) == .On
+        // Done once, also for the next window.
+        says(5 * S, .Ready)
+        let next = window(5 * S)
+        let _ = next.round(5 * S)
+        let _ = next.round(6 * S)
+        assert Asked.all().len() == 3 && wish(AT) == .On
+    }
+}
+
+test "switched off under Login Items the window asks for that" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        Asked.bar(true)
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        assert w.round(1).sharing().need is .Some(n) && n.what == .Background
+    }
+}
+
+test "only a program that stays where it is can be shared from" {
+    assert is_in_place("/Applications/Blood Moon.app/Contents/MacOS/Blood Moon", "/Users/a") && is_in_place("/Users/a/Applications/Blood Moon.app/Contents/MacOS/Blood Moon", "/Users/a")
+    for p in ["/Volumes/Blood Moon/Blood Moon.app/Contents/MacOS/Blood Moon", "/private/var/folders/x/AppTranslocation/y/d/Blood Moon.app/Contents/MacOS/Blood Moon", "/Users/a/Downloads/Blood Moon.app/Contents/MacOS/Blood Moon", ""] { assert !is_in_place(p, "/Users/a") }
+}
+
+/// On a real disk.
+priv fn on_disk(at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    assert make_folder(at) && make_folder(at) && std.sys.Fs.stat(at)?.mode & 0o777 == 0o700
+    assert !is_running(at)
+    let .Some(held) = hold(at) else { assert false; return }
+    assert is_running(at) && is_running(at)
+    let second = hold(at)
+    if move second is .Some(h) { h.drop(); assert false }
+    held.drop()
+    assert !is_running(at)
+    let .Some(again) = hold(at) else { assert false; return }
+    again.drop()
+    assert put_wish(at, .On) && put_wish(at, .Renew) && wish(at) == .Renew
+    assert std.sys.Fs.stat("$at/wish")?.mode & 0o777 == 0o600 && std.sys.Fs.stat("$at/running")?.mode & 0o077 == 0
+}
+
+@target(os: "macos")
+test "the host's hold is seen from outside, looking doesn't take it, and nobody else may read the files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        let at = "${temp.path()}/bloodmoon"
+        let went: Result<(), std.sys.IoError> = try on_disk(at)
+        temp.close()?
+        assert went is .Ok(_)
+    }
+}

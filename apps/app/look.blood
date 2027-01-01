@@ -41,6 +41,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Taken => moonlit(s, p, mut v, "Open on another device", "Use here")
         }
         if !s.has_screen() { corner(s, mut v) }
+        if s.stage == .List && s.sharing is .Some(now) && now.need is .Some(need) { needs_word(s, need, mut v) }
         if s.settings { settings(s, mut v) }
         if s.adding { adding(s, mut v) }
         if s.picking { screen_list(s, mut v) }
@@ -294,8 +295,8 @@ priv fn answer(s: State, mut v: ui.View<Msg>) {
 /// The way to the settings where there is no strip, and to a newer version when there is one. At the left the switch for this computer's own screen, where
 /// there is one.
 priv fn corner(s: State, mut v: ui.View<Msg>) {
-    v.row("corner", ui.Box { justify: .End, align: .Center, gap: APART, pad: ui.Insets { left: if s.sharing is .Some(_) { EDGE } else { 0.0 }, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
-        if s.sharing is .Some(now) { sharing(now, mut v) }
+    v.row("corner", ui.Box { justify: .End, align: .Center, gap: APART, pad: ui.Insets { left: if s.sharing is .Some(_) { share_left(s) } else { 0.0 }, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+        if s.sharing is .Some(now) { sharing(s, now, mut v) }
         // The button says it already.
         if s.answer is .UpToDate | .NoAnswer { answer(s, mut v) }
         if s.newest is .Some(_) { button(mut v, "update", update_word(s), wide_of(update_word(s)), KEY, 14.0, false, .Update) }
@@ -304,23 +305,39 @@ priv fn corner(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Off needs no words, and what is wrong stands beside it.
-priv fn sharing(now: Sharing, mut v: ui.View<Msg>) {
+priv fn sharing(s: State, now: Sharing, mut v: ui.View<Msg>) {
     let plate = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), hover_bg: if now.can { .Some(color(LIFTED)) } else { .None }, pressed_bg: if now.can { .Some(color(PRESSED)) } else { .None } })
     let look = v.style(words(14.0, PLAIN, if !now.can { FAINT } else if now.on { INK } else { QUIET }))
-    v.row("share", ui.Box { w: .Fixed { pt: SWITCH_WIDE + 8.0 + wide_of(SHARE_WORDS) - 10.0 }, h: .Fixed { pt: KEY }, gap: 8.0, align: .Center, style: plate }) { mut v =>
+    v.row("share", ui.Box { w: .Fixed { pt: share_wide(s) }, h: .Fixed { pt: KEY }, gap: 8.0, align: .Center, style: plate }) { mut v =>
         if now.can { v.on_click(.Share { on: !now.on }) }
         let track = v.style(ui.Style { bg: .Some(color(if now.on { RED } else { PLATE })), border_w: 1.0, border: .Some(color(if now.on { RED } else { RIM })), pad: ui.Insets.all(3.0) })
         let knob = v.style(ui.Style { bg: .Some(color(if now.on { 0 } else if now.can { QUIET } else { RIM })) })
         v.row("switch", ui.Box { w: .Fixed { pt: SWITCH_WIDE }, h: .Fixed { pt: 16.0 }, justify: if now.on { .End } else { .Start }, style: track }) { mut v =>
             v.row("knob", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: knob }) { _ => () }
         }
-        v.text("words", SHARE_WORDS, look)
+        v.text("words", share_words(s), look)
     }
-    let quiet = v.style(words(13.0, PLAIN, FAINT))
-    v.text_box("how", if now.on || !now.can { now.line } else { "" }, .Fill, .Fixed { pt: 20.0 }, quiet)
+    let quiet = v.style(words(13.0, PLAIN, if now.warns { HOT } else { FAINT }))
+    v.text_box("how", if now.on || !now.can || now.warns { now.line } else { "" }, .Fill, .Fixed { pt: 20.0 }, quiet)
 }
-priv const SHARE_WORDS: str = "Share this PC"
 priv const SWITCH_WIDE: f32 = 30.0
+
+/// What the person has to allow before this Mac is shared. It hangs from the switch until that is done, and waits for no click.
+priv fn needs_word(s: State, need: Need, mut v: ui.View<Msg>) {
+    v.row("beside need", ui.Box { pad: ui.Insets { left: share_left(s), top: BAR, right: EDGE, bottom: 0.0 } }) { mut v =>
+        let sheet = v.style(ui.Style { bg: .Some(color(SHEET)), hover_bg: .Some(color(SHEET)), pressed_bg: .Some(color(SHEET)), border_w: 1.0, border: .Some(color(RIM)), pad: ui.Insets.all(14.0) })
+        v.col("need", ui.Box { w: .Fixed { pt: SHEET_WIDE }, gap: 10.0, style: sheet }) { mut v =>
+            v.on_click(.Nothing)
+            let why = v.style(words(14.0, PLAIN, INK))
+            v.text("why", need.why(), why)
+            let way = v.style(words(13.0, PLAIN, QUIET))
+            // All letters are equally wide.
+            v.col("way", ui.Box {}) { mut v => for l in in_lines(need.way(), 46) { v.text(l, l, way) } }
+            button(mut v, "allow", ALLOW_WORDS, wide_of(ALLOW_WORDS), KEY, 14.0, false, .Visit(.Allow(need.what)))
+        }
+    }
+}
+priv const ALLOW_WORDS: str = "Open System Settings"
 
 /// How wide the panel is that says how a computer comes into the list, and how high each removed one is in it.
 priv const PANEL_WIDE: f32 = 480.0
@@ -338,7 +355,7 @@ priv fn adding(s: State, mut v: ui.View<Msg>) {
             v.on_click(.Nothing)
             let title = v.style(words(18.0, PLAIN, INK))
             v.text("title", ADD_WORDS, title)
-            number_line(mut v, "1", "On that PC, install Tailscale with your account.")
+            number_line(mut v, "1", if s.macs { "Install Tailscale there, with your account." } else { "On that PC, install Tailscale with your account." })
             number_line(mut v, "2", "Install ${bloodmoon.product.NAME} on it, from this page:")
             v.row("site", ui.Box { gap: APART, align: .Center, pad: ui.Insets { left: NUMBER_WIDE, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let look = v.style(words(13.0, PLAIN, INK))
@@ -347,13 +364,14 @@ priv fn adding(s: State, mut v: ui.View<Msg>) {
                 button(mut v, "copy", if s.copied { "Copied" } else { "Copy" }, wide_of("Copied"), KEY, 14.0, false, .CopySite)
             }
             number_line(mut v, "3", "It appears in the list by itself.")
-            number_line(mut v, "", "It needs an NVIDIA card, and \"Share this PC\" on.")
+            if s.macs { number_line(mut v, "", "A Mac needs \"Share this Mac\" on.") }
+            number_line(mut v, "", "${if s.macs { "A PC" } else { "It" }} needs an NVIDIA card, and \"Share this PC\" on.")
             let gone = s.hidden()
             if !gone.is_empty() {
                 let quiet = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }, ..words(14.0, PLAIN, QUIET) })
                 v.text("removed", "Removed from the list", quiet)
                 // At most as high as the window has room for, and then half a row shows that there are more.
-                let most = std.f32.max(std.f32.floor((high - 362.0) / PANEL_ROW), 3.0) - 0.5
+                let most = std.f32.max(std.f32.floor((high - (if s.macs { 395.0 } else { 362.0 })) / PANEL_ROW), 3.0) - 0.5
                 let rows = gone.len().to_f32()
                 v.scroll("gone", ui.Box { h: .Fixed { pt: (if rows > most { most } else { rows }) * PANEL_ROW } }) { mut v =>
                     for i in 0..gone.len() {

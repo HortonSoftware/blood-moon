@@ -27,15 +27,33 @@ pub fn icons() -> Vec<u8> {
     file.into_vec()
 }
 
-/// What the Mac wants to know about the app.
-pub fn info() -> str {
-    let out = """
+/// How each of the Mac's descriptions begins.
+priv const HEAD: str = """
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 
 """
+
+/// The app's program, inside the bundle.
+priv fn program_place() -> str { "Contents/MacOS/${bloodmoon.product.NAME}" }
+
+/// What launchd wants to know about the host: the app's own program with one word. It begins as soon as it is registered and at each sign-in, and again after
+/// every end but one with 0. `Interactive`, because launchd makes other agents wait for the processor and the disk.
+pub fn agent() -> str {
+    let out = HEAD.clone()
+    for (key, value) in [("Label", bloodmoon.mac.host.label()), ("BundleProgram", program_place()), ("ProcessType", "Interactive")] {
+        out.push("    <key>$key</key>\n    <string>$value</string>\n")
+    }
+    out.push("    <key>ProgramArguments</key>\n    <array>\n        <string>${program_place()}</string>\n        <string>${bloodmoon.mac.host.WORD}</string>\n    </array>\n")
+    out.push("    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n</dict>\n</plist>\n")
+    out
+}
+
+/// What the Mac wants to know about the app.
+pub fn info() -> str {
+    let out = HEAD.clone()
     for (key, value) in [
         ("CFBundleDevelopmentRegion", "en"), ("CFBundleDisplayName", bloodmoon.product.NAME), ("CFBundleExecutable", bloodmoon.product.NAME),
         ("CFBundleIconFile", "icon"), ("CFBundleIdentifier", bloodmoon.product.BUNDLE_ID), ("CFBundleInfoDictionaryVersion", "6.0"),
@@ -57,7 +75,12 @@ priv fn make(program: str, folder: str, compiler: str) needs { std.sys.Fs } fail
     std.sys.Fs.write("$inside/Info.plist", std.bytes.of_str(info()))?
     std.sys.Fs.write("$inside/PkgInfo", b"APPL????".to_vec())?
     std.sys.Fs.write("$inside/Resources/icon.icns", icons())?
-    let to = "$inside/MacOS/${bloodmoon.product.NAME}"
+    // Without it nothing can be registered, so a release that can't share a Mac can't be made to.
+    if bloodmoon.app.MACS_SHARE {
+        std.sys.Fs.make_dir_all("$inside/Library/LaunchAgents")?
+        std.sys.Fs.write("$inside/Library/LaunchAgents/${bloodmoon.mac.host.agent_file()}", std.bytes.of_str(agent()))?
+    }
+    let to = "$app/${program_place()}"
     copy(program, to)?
     for f in ["openmono-kinky-400.woff2", "openmono-brand-700.woff2"] { copy("$FONTS/$f", "$inside/Resources/fonts/$f")? }
     for f in ["OpenMono-OFL.txt", "anton-OFL.txt"] { copy("$FONTS/$f", "$inside/Resources/notices/$f")? }

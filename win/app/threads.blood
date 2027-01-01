@@ -64,6 +64,8 @@ priv fn visit(to: bloodmoon.app.Where) needs { Own, std.sys.Env } {
     match to {
         .Download => { let _ = open(bloodmoon.product.DOWNLOAD) }
         .GetTailscale => { let _ = open(page) }
+        // Only a Mac asks for that.
+        .Allow(_) => ()
         .Tailscale => if !open(tailscale_program()) { let _ = open(page) }
     }
 }
