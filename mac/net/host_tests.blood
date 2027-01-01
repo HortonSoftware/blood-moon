@@ -2,7 +2,10 @@
 namespace bloodmoon.mac.net
 
 @target(os: "macos")
-priv extern service Look { fn flags(s: i32, what: i32) -> i32 = "fcntl"; }
+priv extern service Look {
+    fn flags(s: i32, what: i32) -> i32 = "fcntl"
+    fn option(s: i32, level: i32, name: i32, @ptr mut value: [u8], mut len: u32) -> i32 = "getsockopt"
+}
 
 priv fn free_place() -> std.sys.SocketAddr needs { std.sys.Net } fails { std.sys.IoError } {
     let s = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
@@ -43,6 +46,22 @@ test "no other program can listen at the same address" {
         let again = listen(here, interface_now(here, bell)?)?
         defer close_it(again)
         assert Look.flags(again, 1) == 1
+    }
+}
+
+/// Only what the system keeps of it. Over the loopback every packet arrives, whatever interface the socket is bound to.
+@target(os: "macos")
+test "the host sends only through the interface that has its address" {
+    provide { std.sys.Host, HostSock, Look, bloodmoon.mac.threads.Threads } {
+        let here = free_place()?
+        let interface = interface_now(here, 1)?
+        assert interface != 0
+        let s = listen(here, interface)?
+        defer close_it(s)
+        let bound: Vec<u8> = [0, 0, 0, 0]
+        let len: u32 = 4
+        assert Look.option(s, 0, 25, mut bound, mut len) == 0 && len == 4
+        assert bound == [(interface & 255).to_u8(), (interface >> 8).to_u8(), 0, 0]
     }
 }
 

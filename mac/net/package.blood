@@ -5,8 +5,8 @@ Package {
     ffi: Ffi {
         symbols: [
             "socket", "connect", "send", "recv", "setsockopt", "close", "bind", "sendto", "recvfrom", "ioctl", "kqueue", "kevent", "sysctl", "bloodmoon_mac_net_watch",
-            // Only the test asks for this one.
-            "fcntl",
+            // Only the tests ask for these.
+            "fcntl", "getsockopt",
         ]
     }
 }

@@ -47,7 +47,7 @@ priv fn own_socket(family: i32, kind: i32, protocol: i32) -> i32 needs { HostSoc
 }
 priv fn close_it(s: i32) needs { HostSock } { let _ = HostSock.close(s) }
 
-/// Bound to `at` and to the interface that has this address. Neither SO_REUSEADDR nor SO_REUSEPORT: nobody else may have the port too.
+/// Bound to `at`, and sends only through the interface that has this address. Neither SO_REUSEADDR nor SO_REUSEPORT: nobody else may have the port too.
 priv fn listen(at: std.sys.SocketAddr, interface: u16) -> i32 needs { HostSock } fails { NoSocket } {
     let .Some(address) = address_bytes(at) else { fail NoSocket { code: 47 } }
     let s = own_socket(2, 2, 17)?
@@ -56,7 +56,8 @@ priv fn listen(at: std.sys.SocketAddr, interface: u16) -> i32 needs { HostSock }
     size.push_u32_le(4_194_304)
     // Hints: the socket works with less.
     for name in [0x1002i32, 0x1001] { let _ = HostSock.hint(s, SOCKET_LEVEL, name, size, 4) }
-    // IP_BOUND_IF. Without it a device next to this Mac could send to our Tailscale address through the ordinary network.
+    // IP_BOUND_IF: what we send goes through this interface or not at all. It doesn't sort what comes in. That a device next to this Mac can't reach a
+    // tunnel's address through the ordinary network is macOS's own rule (`net.inet.ip.check_interface`), and only while this Mac forwards nothing.
     let number: Vec<u8> = []
     number.push_u32_le(interface.to_u32())
     let _ = HostSock.option(s, 0, 25, number, 4) catch { e => fail no_socket(e) }
