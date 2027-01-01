@@ -15,7 +15,7 @@ Package {
         symbols: [
             "blood_win_hwnd_for_host", "blood_win_wake_ui", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos", "ShowWindow", "GetDpiForWindow",
             "GetForegroundWindow", "SetForegroundWindow", "GetClientRect", "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "DeleteObject",
-            "PrintWindow", "GetCurrentProcess", "GetProcessTimes",
+            "PrintWindow", "GetCurrentProcess", "GetProcessTimes", "SetStdHandle", "CreateFileW",
         ]
         windows: Link { libs: ["user32", "gdi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
