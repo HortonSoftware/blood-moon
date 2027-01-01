@@ -189,6 +189,27 @@ test "a key that a finger at the Mac holds isn't owed" {
     }
 }
 
+test "a finger that types the password doesn't make a release forgotten" {
+    provide { bloodmoon.sim.ManualClock, bloodmoon.mac.sight.MadeUpSight, NotedMacInjector, MacHands } {
+        Noted.set_answers(false)
+        key(SHIFT, true)
+        bloodmoon.mac.sight.SightControl.set_seen(false)
+        Noted.set_deaf(true)
+        HandsCare.settle()
+        assert told() == "+56 -56"
+        // Somebody at the Mac holds Shift for a capital, and lets go of it before the Mac is open.
+        Noted.set_fingers([.Key(0x38)])
+        later(300)
+        Noted.set_fingers([])
+        later(300)
+        assert told() == "" && HandsCare.counts().owed == 1
+        bloodmoon.mac.sight.SightControl.set_seen(true)
+        Noted.set_deaf(false)
+        HandsCare.settle()
+        assert told() == "-56"
+    }
+}
+
 /// Everything that a viewer can do, and its end.
 priv fn do_all() needs { bloodmoon.seams.HostInput } {
     key(SHIFT, true)

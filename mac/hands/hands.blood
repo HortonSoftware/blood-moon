@@ -179,7 +179,13 @@ priv fn Hands.pay(mut h: Hands, answers: Vec<Answer>, now_us: u64, wait_us: u64)
     for a in answers {
         let .Some(i) = h.owed.find_index({ o => o.what == a.what }) else { continue }
         let o = h.owed[i]
-        if a.is_down == .Some(false) || a.is_held_here { let _ = h.owed.try_remove(i); continue }
+        if a.is_down == .Some(false) { let _ = h.owed.try_remove(i); continue }
+        if a.is_held_here {
+            // That finger's own end does it. But while it is locked, a finger types the password, and the programs behind the lock may hear nothing of it. So
+            // that is only known once keys may be pressed again.
+            if h.open { let _ = h.owed.try_remove(i) }
+            continue
+        }
         if std.u64.saturating_sub(now_us, o.sent_us) < wait_us { continue }
         if a.is_down is .None {
             // Nobody can say. Sent while it could work, it is done; while it couldn't, it waits for the moment when it can.
