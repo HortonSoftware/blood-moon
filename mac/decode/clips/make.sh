@@ -1,7 +1,8 @@
 #!/bin/bash
 # Makes the small synthetic clips of the decoder tests again: mac/decode/clips/make.sh [OUTDIR]. They show ffmpeg's
-# moving test pattern and nothing else. Next to each clip lies `NAME.sums`: the Adler-32 (starting at 0) of every picture
-# as ffmpeg's own software decoder gives it, planes Y, U and V one after the other.
+# moving test pattern and nothing else, except the three of Apple's encoder: those show what docs/design-time/apple_clip.m
+# paints. Next to each clip but apple_broken lies `NAME.sums`: the Adler-32 (starting at 0) of every picture as ffmpeg's own
+# software decoder gives it, planes Y, U and V one after the other.
 # `big` as the second argument makes the 1080p and 4K clips for measuring instead; those are never committed.
 set -euo pipefail
 out=${1:-$(cd "$(dirname "$0")" && pwd)}
@@ -54,4 +55,10 @@ still lines444 "color=black:size=640x360,format=gbrp,geq=r='255*mod(X,2)':g=0:b=
 #   -f lavfi -i "testsrc2=size=640x360:rate=60,scale=out_color_matrix=bt709:out_range=tv,format=nv12"   (or format=bgr0)
 #   -c:v hevc_nvenc -preset p3 -tune ull -zerolatency 1 -delay 0 -bf 0 -g 300 -rc cbr -b:v 2M -frames:v 12
 #   for 4:4:4 also: -rgb_mode yuv444 -profile:v rext, which gives BT.601 in the limited range
-for n in nvenc nvenc444; do if [ -f "$out/$n.clip" ]; then sums $n hevc; fi; done
+
+# apple.clip and apple444.clip come from the encoder of an M5 Max with macOS 27.2.1, and aren't made here:
+#   docs/design-time/apple_clip.m: apple_clip apple.clip 640 360 27 2000000 repair=20:17 key=24   (and 444 for the other one)
+# Frame 20 is made for a viewer that has nothing after frame 17, and builds on frame 15. Frame 24 is a complete picture on request.
+# apple_broken.clip, from the same encoder, is a refresh that broke the stream: apple_clip apple_broken.clip 640 360 24 1000000 repair=18:14 key=22
+# Frame 18 comes out complete, frames 19 to 21 name pictures from before it, and frame 22 is complete on request. It has no sums.
+for n in nvenc nvenc444 apple apple444; do if [ -f "$out/$n.clip" ]; then sums $n hevc; fi; done

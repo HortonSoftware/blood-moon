@@ -13,7 +13,7 @@ priv struct Clip {
     stream: bloodmoon.wire.StreamConfig,
 }
 
-/// Reads what follows the command: 420 or 444, the file, width, height, and 709 or 601.
+/// Reads what follows the command: 420 or 444, the file, width, height, and 709, 601, or 709s for BT.709 with the curve of sRGB.
 priv fn load(args: Vec<str>) -> Clip needs { std.sys.Fs } fails { Stopped, std.sys.IoError } {
     let data = std.sys.Fs.read(args[2])?
     let size = bloodmoon.picture.Size {
@@ -22,7 +22,7 @@ priv fn load(args: Vec<str>) -> Clip needs { std.sys.Fs } fails { Stopped, std.s
     }
     let frames = bloodmoon.stream.frames(data)
     if frames.is_empty() || !size.is_usable() { fail Stopped { why: "no frames or no size" } }
-    let color = bloodmoon.picture.Color { matrix: if args[5] == "601" { .Bt601 } else { .Bt709 }, range: .Limited, transfer: .Bt709 }
+    let color = bloodmoon.picture.Color { matrix: if args[5] == "601" { .Bt601 } else { .Bt709 }, range: .Limited, transfer: if args[5] == "709s" { .Srgb } else { .Bt709 } }
     let stream = bloodmoon.wire.StreamConfig { config: 1, codec: if args[1] == "444" { .Hevc444 } else { .Hevc420 }, size, screen: size, rate: 60, color }
     Clip { data, frames, stream }
 }
@@ -110,7 +110,8 @@ priv fn Gap.rows(mut g: Gap, a: [u8], b: [u8]) {
 }
 
 /// Decodes every frame on the card and compares every byte with `raw`: NV12, or three whole planes for 4:4:4.
-priv fn compare(clip: Clip, raw: str) -> str
+/// Frames from `lost` to `back` never reach the decoder; 0 and 0 for none.
+priv fn compare(clip: Clip, raw: str, lost: u64, back: u64) -> str
     needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, std.sys.Fs }
     fails { bloodmoon.win.decode.WinError, bloodmoon.win.decode.DecodeError, std.sys.IoError } {
     let card = bloodmoon.win.decode.Card.open()?
@@ -129,6 +130,7 @@ priv fn compare(clip: Clip, raw: str) -> str
     let bad_frames: u64 = 0
     let first_bad: Option<u64> = .None
     for i in 0..count {
+        if i + 1 >= lost && i + 1 <= back { continue }
         let p = decoder.decode(card, frame_of(clip, i), 1)?
         let about = bloodmoon.picture.Picture.about(p)
         let handle = bloodmoon.picture.Picture.handle(p)
@@ -428,7 +430,7 @@ priv fn chain() -> str
 }
 
 /// trial modes
-/// trial compare 420|444 CLIP WIDTH HEIGHT 709|601 RAW
+/// trial compare 420|444 CLIP WIDTH HEIGHT 709|601|709s RAW [LOST BACK]
 /// trial draw    420|444 CLIP WIDTH HEIGHT 709|601 SOURCE
 /// trial speed   420|444 CLIP WIDTH HEIGHT 709|601 PACE_US FRAMES_ON_THE_CARD
 /// trial sink    420|444 CLIP WIDTH HEIGHT 709|601 PACE_US LOSE_FRAME
@@ -447,7 +449,8 @@ pub fn main() -> u8 {
             let what = if args.is_empty() { "" } else { args[0].clone() }
             if what == "modes" { modes()? }
             else if what == "chain" { chain()? }
-            else if what == "compare" && args.len() == 7 { compare(load(args)?, args[6])? }
+            else if what == "compare" && args.len() == 7 { compare(load(args)?, args[6], 0, 0)? }
+            else if what == "compare" && args.len() == 9 { compare(load(args)?, args[6], std.num.parse_u64(args[7]) ?? 0, std.num.parse_u64(args[8]) ?? 0)? }
             else if what == "draw" && args.len() == 7 { draw(load(args)?, args[6])? }
             else if what == "speed" && args.len() == 8 {
                 speed(load(args)?, std.num.parse_u64(args[6]) ?? 0, std.num.clamp(std.num.parse_u64(args[7]) ?? 1, 1, 8))?

@@ -103,4 +103,4 @@ The design's checks:
 Milestone 1b and on: as in the design. Nothing is started, except that HEVC 4:4:4 also runs end to end, and the
 Windows viewer's decoder and window are built (see `docs/proofs/windecode.md`).
 
-Two C files under `docs/design-time` and `win/decode/design-time` printed numbers from system headers once. They aren't part of the product.
+Two C files under `docs/design-time` and `win/decode/design-time` printed numbers from system headers once, and `docs/design-time/apple_clip.m` compresses a made-up picture on a Mac. None of them is part of the product.
