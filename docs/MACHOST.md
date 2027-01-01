@@ -151,7 +151,8 @@ pub service Addresses { fn changes() -> u64; }
 pub layer AddressWatch: Addresses needs { HostSock } fails { NoSocket }
 ```
 
-Bound to this Mac's Tailscale IPv4 address and port 24870, never to all addresses, and to that interface with `IP_BOUND_IF` *(memory)*. A packet that can't be sent to one address is lost, and the socket goes on, as on
+Bound to this Mac's Tailscale IPv4 address and port 24870, never to all addresses, and to that interface with `IP_BOUND_IF`. That holds only for what goes out: a socket bound to another interface still heard the loopback (measured on 27.2.1). What comes in for a tunnel's address through another interface is dropped by macOS itself
+(`net.inet.ip.check_interface` is 1, [ip_input.c](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/netinet/ip_input.c)), but not while the Mac forwards packets for others. A packet that can't be sent to one address is lost, and the socket goes on, as on
 Windows. Error 49 is `AddressGone`: the program then opens a new socket with the same `Host`, and the session goes on.
 
 **The bell.** Windows' event closes itself and holds one ring (`win/net/net.blood:70`). A semaphore counts: each ring lets one wait go (`mac/threads/threads.blood:41`), and the loop takes up to 64 packets after one wait (`apps/host/host.blood:172`), so the other rings would wake it for nothing.

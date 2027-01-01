@@ -1,0 +1,180 @@
+/// Mac: the socket of a host. It listens at one address of this Mac, and a packet ends the same wait that everything else here ends: the one for the program's bell.
+namespace bloodmoon.mac.net
+
+/// None of these may take variable arguments: on a Mac with Apple silicon C passes those in another way. `ioctl` and `fcntl` are only called where there are none.
+@target(os: "macos")
+pub shareable extern service HostSock {
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn bind(s: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn send(s: i32, packet: [u8], flags: i32, @ptr to: [u8], to_len: u32) -> i64 fails { std.os.Errno } = "sendto"
+    fn receive(s: i32, mut into: [u8], flags: i32, @ptr mut from: [u8], mut from_len: u32) -> i64 fails { std.os.Errno } = "recvfrom"
+    fn option(s: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    /// For what works without it too.
+    fn hint(s: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt"
+    fn ioctl(s: i32, request: u64) -> i32 fails { std.os.Errno } = "ioctl"
+    fn close(s: i32) -> i32 = "close"
+    fn queue() -> i32 fails { std.os.Errno } = "kqueue"
+    fn tell(q: i32, change: Event, n: i32, events: u64, most: i32, time: u64) -> i32 fails { std.os.Errno } = "kevent"
+    /// The same for a queue that took this change before, so that it can't refuse it now.
+    fn tell_again(q: i32, change: Event, n: i32, events: u64, most: i32, time: u64) -> i32 = "kevent"
+    fn next(q: i32, changes: u64, n: i32, mut event: Event, most: i32, time: u64) -> i32 fails { std.os.Errno } = "kevent"
+    fn system(@ptr name: [i32], n: u32, @ptr mut out: [u8], mut len: u64, given: u64, given_len: u64) -> i32 fails { std.os.Errno } = "sysctl"
+    @c_symbol("bloodmoon_mac_net_watch") fn watch() -> std.ffi.CFn<fn(u64) -> u64>;
+}
+
+/// `struct kevent`.
+@derive(Copy) @repr(C)
+pub struct Event { priv ident: u64, priv filter: i16, priv flags: u16, priv more: u32, priv data: i64, priv given: u64 }
+
+priv const READ: i16 = -1
+priv const USER: i16 = -10
+/// Add, enable, and after one report nothing more until it is enabled again.
+priv const ONCE: u16 = 0x0085
+priv const TRIGGER: u32 = 0x0100_0000
+
+priv const DONT_WAIT: i32 = 0x80
+/// Far longer than any wait of the host's loop, and short enough to count in nanoseconds.
+priv const LONGEST_US: u64 = 60_000_000
+
+priv fn no_socket(e: std.os.Errno) -> NoSocket { NoSocket { code: e.code } }
+
+/// A socket that no program which we start gets: the helper outlives the host, and would keep the port.
+priv fn own_socket(family: i32, kind: i32, protocol: i32) -> i32 needs { HostSock } fails { NoSocket } {
+    let s = HostSock.socket(family, kind, protocol) catch { e => fail no_socket(e) }
+    errdefer close_it(s)
+    let _ = HostSock.ioctl(s, 0x2000_6601) catch { e => fail no_socket(e) }
+    s
+}
+priv fn close_it(s: i32) needs { HostSock } { let _ = HostSock.close(s) }
+
+/// Bound to `at`, and sends only through the interface that has this address. Neither SO_REUSEADDR nor SO_REUSEPORT: nobody else may have the port too.
+priv fn listen(at: std.sys.SocketAddr, interface: u16) -> i32 needs { HostSock } fails { NoSocket } {
+    let .Some(address) = address_bytes(at) else { fail NoSocket { code: 47 } }
+    let s = own_socket(2, 2, 17)?
+    errdefer close_it(s)
+    let size: Vec<u8> = []
+    size.push_u32_le(4_194_304)
+    // Hints: the socket works with less.
+    for name in [0x1002i32, 0x1001] { let _ = HostSock.hint(s, SOCKET_LEVEL, name, size, 4) }
+    // IP_BOUND_IF: what we send goes through this interface or not at all. It doesn't sort what comes in. That a device next to this Mac can't reach a
+    // tunnel's address through the ordinary network is macOS's own rule (`net.inet.ip.check_interface`), and only while this Mac forwards nothing.
+    let number: Vec<u8> = []
+    number.push_u32_le(interface.to_u32())
+    let _ = HostSock.option(s, 0, 25, number, 4) catch { e => fail no_socket(e) }
+    let _ = HostSock.bind(s, address, 16) catch { e => fail no_socket(e) }
+    s
+}
+
+/// What the thread waits for: one report when something is there to read, which brings `bell` along, and our own word that it is over.
+priv fn new_queue(s: i32, bell: u64) -> i32 needs { HostSock } fails { NoSocket } {
+    let q = HostSock.queue() catch { e => fail no_socket(e) }
+    errdefer close_it(q)
+    let _ = HostSock.tell(q, Event { ident: 0, filter: USER, flags: 1, more: 0, data: 0, given: 0 }, 1, 0, 0, 0) catch { e => fail no_socket(e) }
+    let _ = HostSock.tell(q, reading(s, bell), 1, 0, 0, 0) catch { e => fail no_socket(e) }
+    q
+}
+priv fn reading(s: i32, bell: u64) -> Event { Event { ident: s.to_u64(), filter: READ, flags: ONCE, more: 0, data: 0, given: bell } }
+
+priv fn start_watch(q: i32) -> u64 needs { HostSock, bloodmoon.mac.threads.Threads } fails { NoSocket } {
+    let thread: u64 = 0
+    let code = bloodmoon.mac.threads.Threads.create(mut thread, 0, HostSock.watch(), q.to_u64())
+    if code != 0 { fail NoSocket { code } }
+    thread
+}
+priv fn stop_watch(q: i32, thread: u64) needs { HostSock, bloodmoon.mac.threads.Threads } {
+    let _ = HostSock.tell_again(q, Event { ident: 0, filter: USER, flags: 0, more: TRIGGER, data: 0, given: 0 }, 1, 0, 0, 0)
+    let _ = bloodmoon.mac.threads.Threads.join(thread, 0)
+}
+
+/// Rings the bell when a packet is there. All that it knows is the number of its queue.
+@target(os: "macos")
+@c_fn("bloodmoon_mac_net_watch")
+priv fn watch_entry(q: u64) -> u64 {
+    provide { HostSock, bloodmoon.mac.threads.Threads } {
+        // Its work is one call. An ordinary thread could come a tenth of a second late on a busy Mac.
+        let _ = bloodmoon.mac.threads.promise_time(4000, 500)
+        loop {
+            let e = Event { ident: 0, filter: 0, flags: 0, more: 0, data: 0, given: 0 }
+            let n = HostSock.next(q.to_i32(), 0, 0, mut e, 1, 0) catch { why => if why.code == 4 { continue } else { return 1 } }
+            if n != 1 { continue }
+            if e.filter == USER { return 0 }
+            let _ = bloodmoon.mac.threads.Threads.ring(e.given)
+        }
+    }
+}
+
+/// The host's socket at `at`. `bell` is a semaphore of `bloodmoon.mac.threads` that also ends a wait. At most one ring of the socket's own is ever left in it, and each wait
+/// takes all that are there: whoever rings it is looked at after the wait, so nothing is missed.
+///
+/// `NoSocket` says 49 when `at` isn't this Mac's address now, and 48 when another program has the port. Port 0 is refused.
+pub layer MacHostNet(at: std.sys.SocketAddr, bell: u64): bloodmoon.seams.PacketNet needs { HostSock, bloodmoon.mac.threads.Threads } fails { NoSocket } {
+    let interface: u16 = interface_now(at, bell)?
+    let socket: i32 = listen(at, interface)?
+    defer close_it(socket)
+    let queue: i32 = new_queue(socket, bell)?
+    defer close_it(queue)
+    let thread: u64 = start_watch(queue)?
+    defer stop_watch(queue, thread)
+    fn send(to: std.sys.SocketAddr, packet: [u8]) fails { bloodmoon.seams.NetError } { give(socket, to, packet, at, interface)? }
+    fn receive(mut into: Vec<u8>, wait_us: u64) -> Option<std.sys.SocketAddr> fails { bloodmoon.seams.NetError } {
+        if take(socket, mut into, at, interface)? is .Some(from) { return .Some(from) }
+        if wait_us == 0 { return .None }
+        // From here on one ring for the next packet, also for one that came just now.
+        let _ = HostSock.tell_again(queue, reading(socket, bell), 1, 0, 0, 0)
+        bloodmoon.mac.threads.wait_for(bell, std.num.min(wait_us, LONGEST_US))
+        while bloodmoon.mac.threads.Threads.wait(bell, 0) == 0 {}
+        take(socket, mut into, at, interface)?
+    }
+}
+
+/// The number of the interface that has the address of `at`.
+priv fn interface_now(at: std.sys.SocketAddr, bell: u64) -> u16 needs { HostSock } fails { NoSocket } {
+    let .V4(ip) = at.ip() else { fail NoSocket { code: 47 } }
+    if at.port() == 0 || bell == 0 { fail NoSocket { code: 22 } }
+    let list = own_list() catch { e => fail no_socket(e) }
+    interface_of(ip, list) ?? fail NoSocket { code: 49 }
+}
+
+priv fn give(s: i32, to: std.sys.SocketAddr, packet: [u8], at: std.sys.SocketAddr, interface: u16) needs { HostSock } fails { bloodmoon.seams.NetError } {
+    let .Some(address) = address_bytes(to) else { fail .NotNow }
+    // A sender can claim port 0. macOS answers 49, as if our own address were gone.
+    if to.port() == 0 { fail .NotNow }
+    let _ = HostSock.send(s, packet, DONT_WAIT, address, 16) catch { e => fail error_at(e.code, at, interface) }
+}
+
+priv fn take(s: i32, mut into: Vec<u8>, at: std.sys.SocketAddr, interface: u16) -> Option<std.sys.SocketAddr> needs { HostSock } fails { bloodmoon.seams.NetError } {
+    into.clear()
+    into.resize_u8(bloodmoon.wire.MAX_PACKET + 1, 0)
+    let from = Vec.filled<u8>(16, 0)
+    let from_len: u32 = 16
+    let got = try HostSock.receive(s, mut into, DONT_WAIT, mut from, mut from_len)
+    match got {
+        .Ok(n) => {
+            into.truncate(n.to_u64())
+            .Some(read_address(from))
+        }
+        .Err(e) => {
+            into.clear()
+            match e.code {
+                // Nothing there, a signal, or an old packet that found nobody.
+                35 | 4 | 61 | 54 => .None
+                code => fail error_at(code, at, interface)
+            }
+        }
+    }
+}
+
+priv fn read_address(b: [u8]) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([b[4], b[5], b[6], b[7]]), (b[2].to_u16() << 8) | b[3].to_u16())
+}
+
+/// 49 also comes for an address that macOS doesn't want to send to from here. Only when our own address isn't where it was does the host need a new socket.
+priv fn error_at(code: i32, at: std.sys.SocketAddr, interface: u16) -> bloodmoon.seams.NetError needs { HostSock } {
+    let said = error_of(code)
+    if said != .AddressGone { return said }
+    let asked: Result<Vec<u8>, std.os.Errno> = try own_list()
+    if asked is .Ok(list) && is_there(at, interface, list) { .NotNow } else { said }
+}
+priv fn is_there(at: std.sys.SocketAddr, interface: u16, list: [u8]) -> bool {
+    if at.ip() is .V4(ip) { interface_of(ip, list) == .Some(interface) } else { false }
+}

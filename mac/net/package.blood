@@ -1,6 +1,12 @@
-/// Mac: one UDP socket to one host, as `PacketNet`.
+/// Mac: one UDP socket as `PacketNet`, for a viewer and for a host, and this Mac's own addresses.
 Package {
     name: "bloodmoon.mac.net"
-    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }]
-    ffi: Ffi { symbols: ["socket", "connect", "send", "recv", "setsockopt", "close"] }
+    deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "socket", "connect", "send", "recv", "setsockopt", "close", "bind", "sendto", "recvfrom", "ioctl", "kqueue", "kevent", "sysctl", "bloodmoon_mac_net_watch",
+            // Only the tests ask for these.
+            "fcntl", "getsockopt",
+        ]
+    }
 }

@@ -1,0 +1,175 @@
+/// The real thread and the real desk, with a made-up door and a made-up Tailscale.
+namespace bloodmoon.mac.door
+
+@target(os: "macos")
+priv shareable extern service TestEntry {
+    @c_symbol("bloodmoon_mac_door_test") fn door() -> std.ffi.CFn<fn(u64) -> u64>;
+}
+
+/// Says yes to everybody, but only after the test has rung `gate` for it, and rings `inside` before it waits there.
+priv layer SlowDoor(inside: u64, gate: u64): bloodmoon.seams.Door needs { bloodmoon.mac.threads.Threads } {
+    fn admit(_caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
+        let _ = bloodmoon.mac.threads.Threads.ring(inside)
+        bloodmoon.mac.threads.wait_for(gate, 20_000_000)
+        .Allowed { device: "nLaptopCNTRL" }
+    }
+}
+
+/// This Mac belongs to person 11.
+priv layer MadeUp: bloodmoon.who.LocalApi {
+    fn get(path: str) -> Vec<u8> fails { bloodmoon.who.NoAnswer } {
+        let json = if path == "/localapi/v0/prefs" { r#"{"ControlURL":"https://control.example.com"}"# }
+            else { r#"{"BackendState":"Running","Self":{"ID":"nThisMacCNTRL","UserID":11,"TailscaleIPs":["100.64.0.1"]}}"# }
+        std.bytes.of_str("HTTP/1.0 200 OK\r\n\r\n${json}")
+    }
+}
+
+/// The test's thread. The two bells come in the place of the file with the blocked devices, which nobody here reads.
+@target(os: "macos")
+@c_fn("bloodmoon_mac_door_test")
+priv fn test_entry(q: u64) -> u64 {
+    provide { bloodmoon.mac.threads.Threads, Entry } {
+        let words = with_desk<Vec<str>>(q) { mut d => d.blocks.split(" ") }
+        provide { MadeUp, SlowDoor(std.num.parse_u64(words[0]) ?? 0, std.num.parse_u64(words[1]) ?? 0), bloodmoon.who.TailscaleHome } { door_thread(q) }
+    }
+    0
+}
+
+priv fn bell() -> u64 needs { bloodmoon.mac.threads.Threads } { bloodmoon.mac.threads.Threads.new_bell(0) }
+priv fn end(bell: u64) needs { bloodmoon.mac.threads.Threads } { bloodmoon.mac.threads.Threads.drop_bell(bell) }
+priv fn owner(user: u64) -> bloodmoon.who.Owner { bloodmoon.who.Owner { user, control: "https://control.example.com" } }
+/// Waits up to 20 seconds. True when it rang.
+priv fn rang(bell: u64) -> bool needs { bloodmoon.mac.threads.Threads } {
+    bloodmoon.mac.threads.Threads.wait(bell, bloodmoon.mac.threads.Threads.from_now(0, 20_000_000_000)) == 0
+}
+
+@target(os: "macos")
+test "a slow answer doesn't hold up the picture" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads, Entry, TestEntry } {
+        let (rung, inside, gate) = (bell(), bell(), bell())
+        defer end(rung)
+        defer end(inside)
+        defer end(gate)
+        let desk = open_desk(rung, owner(11), "${inside} ${gate}")
+        defer close_desk(desk)
+        let thread = start(TestEntry.door(), desk)?
+        defer stop(desk, thread)
+        let caller = std.sys.IpAddr.parse("100.64.0.9")?
+        let other = std.sys.IpAddr.parse("100.64.0.2")?
+        ask_at(desk, caller)
+        assert rang(inside)
+        // The thread is in the middle of the question and stays there. The loop goes round meanwhile, and may ask for more.
+        let began = std.time.Timer.start()
+        for _ in 0..50u64 {
+            bloodmoon.mac.threads.wait_for(rung, 1000)
+            assert poll_at(desk) is .None
+            ask_at(desk, other)
+            look_at(desk)
+            assert with_desk<u64>(desk) { mut d => d.count } == 0
+        }
+        assert began.elapsed_ms() < 10_000
+        // The answer itself ends the loop's wait.
+        let _ = bloodmoon.mac.threads.Threads.ring(gate)
+        assert rang(rung)
+        assert poll_at(desk) is .Some((ip, .Allowed { device })) && ip == caller && device == "nLaptopCNTRL"
+        let _ = bloodmoon.mac.threads.Threads.ring(gate)
+        assert rang(rung)
+        assert poll_at(desk) is .Some((ip, .Allowed { .. })) && ip == other
+    }
+}
+
+@target(os: "macos")
+test "one answer for each question" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads, Entry, TestEntry } {
+        let (rung, inside, gate) = (bell(), bell(), bell())
+        defer end(rung)
+        defer end(inside)
+        defer end(gate)
+        let desk = open_desk(rung, owner(11), "${inside} ${gate}")
+        defer close_desk(desk)
+        let thread = start(TestEntry.door(), desk)?
+        defer stop(desk, thread)
+        let first = std.sys.IpAddr.parse("100.64.0.9")?
+        ask_at(desk, first)
+        assert rang(inside)
+        // While the first one is asked about, ten more come, and each of them three times.
+        let all: Vec<std.sys.IpAddr> = []
+        for i in 10..20u64 { all.push(std.sys.IpAddr.parse("100.64.0.${i}")?) }
+        for _ in 0..3u64 { for ip in all { ask_at(desk, ip) } }
+        for _ in 0..40u64 { let _ = bloodmoon.mac.threads.Threads.ring(gate) }
+        let got: Vec<std.sys.IpAddr> = []
+        for _ in 0..11u64 {
+            assert rang(rung)
+            let .Some((ip, _)) = poll_at(desk) else { fail std.NotFound {} }
+            got.push(ip)
+        }
+        assert got[0] == first && got[1..] == all[..]
+        bloodmoon.mac.threads.wait_for(rung, 30_000)
+        assert poll_at(desk) is .None
+        // An answer isn't remembered: the next question is asked again.
+        ask_at(desk, first)
+        assert rang(rung)
+        assert poll_at(desk) is .Some((ip, _)) && ip == first
+        assert poll_at(desk) is .None
+    }
+}
+
+@target(os: "macos")
+test "where to listen and whose this Mac is come from the same thread" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads, Entry, TestEntry } {
+        for user in [11u64, 12] {
+            let (rung, inside, gate) = (bell(), bell(), bell())
+            defer end(rung)
+            defer end(inside)
+            defer end(gate)
+            let desk = open_desk(rung, owner(user), "${inside} ${gate}")
+            defer close_desk(desk)
+            let thread = start(TestEntry.door(), desk)?
+            defer stop(desk, thread)
+            look_at(desk)
+            assert rang(rung)
+            let (count, here) = with_desk<(u64, Here)>(desk) { mut d => (d.count, d.here) }
+            assert count == 1
+            assert here == Here { address: .Some(std.sys.Ipv4Addr.from_octets([100, 64, 0, 1])), belongs: .Some(user == 11) }
+        }
+    }
+}
+
+/// The layer as the host has it. The rule refuses this Mac itself before it asks Tailscale or reads a file, so the test needs neither.
+@target(os: "macos")
+test "the host's own thread answers with the real rule, and ends with its layer" {
+    provide { std.sys.Host, bloodmoon.mac.threads.Threads, Entry } {
+        let rung = bell()
+        defer end(rung)
+        for _ in 0..20u64 {
+            provide { DoorThread(rung, owner(11), "/nowhere/blocked.txt") } {
+                let here = std.sys.IpAddr.parse("127.0.0.1")?
+                bloodmoon.seams.Doorman.ask(here)
+                assert rang(rung)
+                assert bloodmoon.seams.Doorman.poll() == .Some((here, .Refused(.ThisComputer)))
+                assert bloodmoon.seams.Doorman.poll() is .None
+                assert HomeDesk.seen() == (0u64, Here { address: .None, belongs: .None })
+            }
+        }
+        // Whatever was asked last, the layer's end doesn't wait for more than that.
+        assert bloodmoon.mac.threads.Threads.wait(rung, 0) != 0
+    }
+}
+
+test "an address that waits already isn't asked about twice, and callers come before the look" {
+    let d = Desk { questions: [], answers: [], here: Here { address: .None, belongs: .None }, asked: 0, bell: 0, owner: owner(11), blocks: "" }
+    let stranger = std.sys.IpAddr.parse("100.64.0.9")?
+    let own = std.sys.IpAddr.parse("100.64.0.2")?
+    d.look = true
+    for _ in 0..200u64 { put_question(mut d, stranger) }
+    // There is still room for the person's own device.
+    put_question(mut d, own)
+    assert next_work(mut d) is .Caller(a) && a == stranger
+    assert next_work(mut d) is .Caller(b) && b == own
+    assert next_work(mut d) is .Look
+    assert next_work(mut d) is .Nothing
+    for i in 0..200u64 { put_question(mut d, std.sys.IpAddr.parse("100.64.1.${i}")?) }
+    assert d.questions.len() == MOST_QUESTIONS
+    d.stop = true
+    assert next_work(mut d) is .Stop
+}

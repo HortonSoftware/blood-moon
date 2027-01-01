@@ -1,0 +1,118 @@
+/// This Mac's IPv4 addresses, and when they change. A socket whose address is taken away doesn't say so: it only hears nothing any more.
+namespace bloodmoon.mac.net
+
+pub service Addresses {
+    /// Rises when an IPv4 address of this Mac came, went or moved to another interface. A socket may be deaf then even if its address is there again, so open a new one.
+    fn changes() -> u64;
+}
+
+@derive(Eq)
+priv struct Known { list: Vec<(std.sys.Ipv4Addr, u16)>, count: u64 }
+
+/// It asks nobody and sends nothing.
+pub layer AddressWatch: Addresses needs { HostSock } fails { NoSocket } {
+    let socket: i32 = news_socket()?
+    defer close_it(socket)
+    let known: std.sync.Shared<std.sync.Mutex<Known>> = known_now()?
+    fn changes() -> u64 {
+        let told = has_news(socket)
+        // The system throws news away when too much of it waits, so the addresses themselves are compared too.
+        let asked: Result<Vec<u8>, std.os.Errno> = try own_list()
+        let list: Option<Vec<(std.sys.Ipv4Addr, u16)>> = if asked is .Ok(bytes) { .Some(addresses_of(bytes)) } else { .None }
+        std.sync.Shared.with_mutex<Known, u64>(known, { mut k => note(mut k, told, list) })
+    }
+}
+
+priv fn note(mut k: Known, told: bool, list: Option<Vec<(std.sys.Ipv4Addr, u16)>>) -> u64 {
+    let other = list is .Some(now) && now != k.list
+    if told || other { k.count += 1 }
+    if list is .Some(now) { k.list = now.clone() }
+    k.count
+}
+
+priv fn known_now() -> std.sync.Shared<std.sync.Mutex<Known>> needs { HostSock } fails { NoSocket } {
+    let bytes = own_list() catch { e => fail no_socket(e) }
+    std.sync.Shared.new_mutex<Known>(Known { list: addresses_of(bytes), count: 0 })
+}
+
+/// A socket at which macOS tells of every change of addresses, interfaces and ways.
+priv fn news_socket() -> i32 needs { HostSock } fails { NoSocket } {
+    let s = own_socket(17, 3, 0)?
+    let size: Vec<u8> = []
+    size.push_u32_le(262_144)
+    let _ = HostSock.hint(s, SOCKET_LEVEL, 0x1002, size, 4)
+    s
+}
+
+/// Reads all that waits. True when one of it is about an IPv4 address.
+priv fn has_news(s: i32) -> bool needs { HostSock } {
+    let found = false
+    let from = Vec.filled<u8>(16, 0)
+    let message = Vec.filled<u8>(4096, 0)
+    // Never for ever, however much there is: the rest is read the next time.
+    for _ in 0..4096u64 {
+        let from_len: u32 = 16
+        let n = HostSock.receive(s, mut message, DONT_WAIT, mut from, mut from_len) catch { e => if e.code == 4 { continue } else { break } }
+        if address_in(message[..n.to_u64()], ADDED) is .Some(_) || address_in(message[..n.to_u64()], REMOVED) is .Some(_) { found = true }
+    }
+    found
+}
+
+/// RTM_NEWADDR and RTM_DELADDR.
+priv const ADDED: u8 = 0xc
+priv const REMOVED: u8 = 0xd
+/// `struct ifa_msghdr`, and the addresses that follow it.
+priv const HEAD_LEN: u64 = 20
+
+/// All interfaces with all their IPv4 addresses, as macOS writes them: one message after the other.
+priv fn own_list() -> Vec<u8> needs { HostSock } fails { std.os.Errno } {
+    let room: u64 = 65_536
+    loop {
+        let out = Vec.filled<u8>(room, 0)
+        let len = room
+        // CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_IFLIST, 0
+        let asked = try HostSock.system([4i32, 17, 0, 2, 3, 0], 6, mut out, mut len, 0, 0)
+        match asked {
+            .Ok(_) => { out.truncate(std.num.min(len, room)); return out }
+            // 12: it needs more room.
+            .Err(e) => if e.code == 12 && room < 4_194_304 { room *= 2 } else { fail e }
+        }
+    }
+}
+
+priv fn addresses_of(list: [u8]) -> Vec<(std.sys.Ipv4Addr, u16)> {
+    let out: Vec<(std.sys.Ipv4Addr, u16)> = []
+    let at: u64 = 0
+    while at + 4 <= list.len() {
+        let len = two(list, at)
+        if len < 4 || len > list.len() - at { break }
+        if address_in(list[at..at + len], ADDED) is .Some(found) { out.push(found) }
+        at += len
+    }
+    out
+}
+
+priv fn interface_of(ip: std.sys.Ipv4Addr, list: [u8]) -> Option<u16> {
+    for a in addresses_of(list) { if a.0 == ip { return .Some(a.1) } }
+    .None
+}
+
+/// The IPv4 address that one message of this kind is about, and the number of its interface.
+priv fn address_in(message: [u8], kind: u8) -> Option<(std.sys.Ipv4Addr, u16)> {
+    if message.len() < HEAD_LEN || message[2] != 5 || message[3] != kind { return .None }
+    let at = HEAD_LEN
+    // One bit for each address that follows. The sixth is the interface's own.
+    for bit in 0..6u64 {
+        if (message[4].to_u64() >> bit) & 1 == 0 { continue }
+        if at >= message.len() { return .None }
+        let len = message[at].to_u64()
+        if bit == 5 {
+            if len < 8 || message.len() - at < 8 || message[at + 1] != 2 { return .None }
+            return .Some((std.sys.Ipv4Addr.from_octets([message[at + 4], message[at + 5], message[at + 6], message[at + 7]]), two(message, 12).to_u16()))
+        }
+        // Each takes a multiple of four bytes, and an empty one takes four.
+        at += if len == 0 { 4 } else { (len + 3) / 4 * 4 }
+    }
+    .None
+}
+priv fn two(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }

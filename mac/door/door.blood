@@ -1,0 +1,165 @@
+/// The thread that asks Tailscale. One round of questions can take two seconds, and the picture must not stand still for a stranger that long.
+namespace bloodmoon.mac.door
+
+@target(os: "macos")
+pub shareable extern service Entry {
+    @c_symbol("bloodmoon_mac_door_thread") fn door() -> std.ffi.CFn<fn(u64) -> u64>;
+    fn pause(us: u32) -> i32 = "usleep"
+}
+
+/// What Tailscale says about this Mac.
+@derive(Copy, Eq, Show)
+pub struct Here {
+    /// Where to listen. `.None` while nobody can say.
+    pub address: Option<std.sys.Ipv4Addr>,
+    /// Whether this Mac still belongs to the owner. `.Some(false)` ends the sharing, and `.None` is nobody can say.
+    pub belongs: Option<bool>,
+}
+
+/// Where to listen and for whom, asked on the same thread, because nobody else here may wait for Tailscale.
+pub service HomeDesk {
+    /// Asks, unless a question waits already.
+    fn look();
+    /// How many answers there were, and the last one.
+    fn seen() -> (u64, Here);
+}
+
+@derive(Copy, Eq, Show)
+pub struct NoThread { pub code: i32 }
+
+priv struct Said { caller: std.sys.IpAddr, admission: bloodmoon.seams.Admission }
+
+/// What both threads know. It lies in a shared box, and its number is all that the thread is given. Whoever opens it holds it for a moment only: nobody
+/// asks or waits meanwhile.
+priv struct Desk {
+    questions: Vec<std.sys.IpAddr>,
+    answers: Vec<Said>,
+    look: bool = false,
+    count: u64 = 0,
+    here: Here,
+    stop: bool = false,
+    /// Rung for each question.
+    asked: u64,
+    /// Rung for each answer.
+    bell: u64,
+    owner: bloodmoon.who.Owner,
+    blocks: str,
+}
+
+/// The other thread has it for some instructions at most. If just then it doesn't get to run, this one steps aside.
+priv fn with_desk<R>(q: u64, f: (mut Desk) -> R) -> R needs { Entry } {
+    loop {
+        if std.hot.try_with_box_mut<Desk, R>(q, f) is .Some(out) { return out }
+        let _ = Entry.pause(20)
+    }
+}
+
+/// Far more than anybody has devices that call at the same time.
+priv const MOST_QUESTIONS: u64 = 64
+
+priv fn put_question(mut d: Desk, caller: std.sys.IpAddr) { if d.questions.len() < MOST_QUESTIONS && !d.questions.contains(caller) { d.questions.push(caller) } }
+
+priv fn open_desk(bell: u64, owner: bloodmoon.who.Owner, blocks: str) -> u64 needs { bloodmoon.mac.threads.Threads } {
+    std.hot.box_new_shared<Desk>(Desk {
+        questions: [], answers: [], here: Here { address: .None, belongs: .None }, asked: bloodmoon.mac.threads.Threads.new_bell(0), bell, owner: owner.clone(), blocks: blocks.clone(),
+    })
+}
+priv fn close_desk(q: u64) needs { bloodmoon.mac.threads.Threads, Entry } {
+    let asked = with_desk<u64>(q) { mut d => d.asked }
+    let _ = std.hot.try_box_drop<Desk>(q)
+    bloodmoon.mac.threads.Threads.drop_bell(asked)
+}
+
+priv fn start(entry: std.ffi.CFn<fn(u64) -> u64>, q: u64) -> u64 needs { bloodmoon.mac.threads.Threads } fails { NoThread } {
+    let thread: u64 = 0
+    let code = bloodmoon.mac.threads.Threads.create(mut thread, 0, entry, q)
+    if code != 0 { fail NoThread { code } }
+    thread
+}
+priv fn start_door(q: u64) -> u64 needs { bloodmoon.mac.threads.Threads, Entry } fails { NoThread } { start(Entry.door(), q)? }
+/// A question that is under way is waited for.
+priv fn stop(q: u64, thread: u64) needs { bloodmoon.mac.threads.Threads, Entry } {
+    let asked = with_desk<u64>(q) { mut d => d.stop = true; d.asked }
+    let _ = bloodmoon.mac.threads.Threads.ring(asked)
+    let _ = bloodmoon.mac.threads.Threads.join(thread, 0)
+}
+
+/// Asks `OwnedDoor` on a thread of its own, with a `MacApi` of its own. `bell` is a semaphore of `bloodmoon.mac.threads`, rung for each answer. An address that still
+/// waits isn't put in again: one answer serves all its ports. `blocks` is the file with the blocked devices.
+///
+/// Its end waits for the question that is under way.
+pub layer DoorThread(bell: u64, move owner: bloodmoon.who.Owner, move blocks: str): bloodmoon.seams.Doorman, HomeDesk
+    needs { bloodmoon.mac.threads.Threads, Entry } fails { NoThread } {
+    let desk: u64 = open_desk(bell, owner, blocks)
+    defer close_desk(desk)
+    let thread: u64 = start_door(desk)?
+    defer stop(desk, thread)
+    fn ask(caller: std.sys.IpAddr) { ask_at(desk, caller) }
+    fn poll() -> Option<(std.sys.IpAddr, bloodmoon.seams.Admission)> { poll_at(desk) }
+    fn look() { look_at(desk) }
+    fn seen() -> (u64, Here) { with_desk<(u64, Here)>(desk) { mut d => (d.count, d.here) } }
+}
+
+priv fn ask_at(q: u64, caller: std.sys.IpAddr) needs { bloodmoon.mac.threads.Threads, Entry } {
+    let asked = with_desk<u64>(q) { mut d => put_question(mut d, caller); d.asked }
+    let _ = bloodmoon.mac.threads.Threads.ring(asked)
+}
+priv fn look_at(q: u64) needs { bloodmoon.mac.threads.Threads, Entry } {
+    let asked = with_desk<u64>(q) { mut d => d.look = true; d.asked }
+    let _ = bloodmoon.mac.threads.Threads.ring(asked)
+}
+priv fn poll_at(q: u64) -> Option<(std.sys.IpAddr, bloodmoon.seams.Admission)> needs { Entry } {
+    let Said { caller, admission } = with_desk<Option<Said>>(q) { mut d => if d.answers.is_empty() { Option<Said>.None } else { d.answers.try_remove(0) } }?
+    .Some((caller, move admission))
+}
+
+@derive(Copy)
+priv enum Work { Caller(std.sys.IpAddr), Look, Nothing, Stop }
+
+/// Callers first: a viewer waits for its answer, and nobody waits for the look.
+priv fn next_work(mut d: Desk) -> Work {
+    if d.stop { return .Stop }
+    if !d.questions.is_empty() && d.questions.try_remove(0) is .Some(caller) { return .Caller(caller) }
+    if !d.look { return .Nothing }
+    d.look = false
+    .Look
+}
+
+/// What the thread does until it is told to stop.
+priv fn door_thread(q: u64) needs { bloodmoon.mac.threads.Threads, Entry, bloodmoon.seams.Door, bloodmoon.who.Home, bloodmoon.who.LocalApi } {
+    let (asked, bell, owner) = with_desk<(u64, u64, bloodmoon.who.Owner)>(q) { mut d => (d.asked, d.bell, d.owner.clone()) }
+    loop {
+        match with_desk<Work>(q, { mut d => next_work(mut d) }) {
+            .Stop => return
+            .Nothing => { let _ = bloodmoon.mac.threads.Threads.wait(asked, std.u64.MAX); continue }
+            .Caller(caller) => {
+                let admission = bloodmoon.seams.Door.admit(caller)
+                with_desk<()>(q) { mut d => d.answers.push(Said { caller, admission: admission.clone() }) }
+            }
+            .Look => {
+                let here = Here { address: bloodmoon.who.Home.address(), belongs: bloodmoon.who.still_belongs(owner) }
+                with_desk<()>(q) { mut d =>
+                    d.count += 1
+                    d.here = here
+                }
+            }
+        }
+        let _ = bloodmoon.mac.threads.Threads.ring(bell)
+    }
+}
+
+/// **Nobody is asked yet, and so nobody comes in.** When `bloodmoon.who` has `SystemFiles`, `SystemEnds` and `SystemSigned`, they and `MacApi` take its place in
+/// `door_entry`, and nothing else changes here.
+priv layer NobodyAsked: bloodmoon.who.LocalApi { fn get(_path: str) -> Vec<u8> fails { bloodmoon.who.NoAnswer } { fail .Missing } }
+
+@target(os: "macos")
+@c_fn("bloodmoon_mac_door_thread")
+priv fn door_entry(q: u64) -> u64 {
+    provide { bloodmoon.mac.threads.Threads, Entry } {
+        let (owner, path) = with_desk<(bloodmoon.who.Owner, str)>(q) { mut d => (d.owner.clone(), d.blocks.clone()) }
+        provide {
+            NobodyAsked, std.sys.SystemFs, bloodmoon.who.BlockFile(path), bloodmoon.who.OwnedDoor(owner), bloodmoon.who.TailscaleHome
+        } { door_thread(q) }
+    }
+    0
+}

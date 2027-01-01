@@ -1,0 +1,273 @@
+/// Everything here stays on 127.0.0.1, at ports that were free a moment ago.
+namespace bloodmoon.mac.net
+
+@target(os: "macos")
+priv extern service Look {
+    fn flags(s: i32, what: i32) -> i32 = "fcntl"
+    fn option(s: i32, level: i32, name: i32, @ptr mut value: [u8], mut len: u32) -> i32 = "getsockopt"
+}
+
+priv fn free_place() -> std.sys.SocketAddr needs { std.sys.Net } fails { std.sys.IoError } {
+    let s = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    let port: Result<u16, std.sys.IoError> = try std.sys.Net.local_port(s)
+    std.sys.Net.close_quiet(move s)
+    let .Ok(port) = port else { fail std.sys.IoError { kind: .NotFound, path: "" } }
+    std.sys.SocketAddr.localhost(port)
+}
+
+/// How many rings wait, and takes them.
+priv fn rings(bell: u64) -> u64 needs { bloodmoon.mac.threads.Threads } {
+    let n: u64 = 0
+    while bloodmoon.mac.threads.Threads.wait(bell, 0) == 0 { n += 1 }
+    n
+}
+
+@target(os: "macos")
+test "no other program can listen at the same address" {
+    provide { std.sys.Host, HostSock, Look, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        defer bloodmoon.mac.threads.Threads.drop_bell(bell)
+        let here = free_place()?
+        let .Some(address) = address_bytes(here) else { fail std.NotFound {} }
+        provide { MacHostNet(here, bell) } {
+            // SO_REUSEADDR, SO_REUSEPORT, and both.
+            for names in [[4i32, 4], [0x200, 0x200], [4, 0x200]] {
+                let other = own_socket(2, 2, 17)?
+                defer close_it(other)
+                for name in names { assert HostSock.option(other, SOCKET_LEVEL, name, [1u8, 0, 0, 0], 4)? == 0 }
+                let taken: Result<i32, std.os.Errno> = try HostSock.bind(other, address, 16)
+                assert taken is .Err(e) && e.code == 48
+            }
+            // A second host hears why.
+            let second: Result<(), NoSocket> = try { provide { MacHostNet(here, bell) } { () } }
+            assert second == .Err(NoSocket { code: 48 })
+        }
+        // It is free again, and a program that we start never gets it: FD_CLOEXEC.
+        let again = listen(here, interface_now(here, bell)?)?
+        defer close_it(again)
+        assert Look.flags(again, 1) == 1
+    }
+}
+
+/// Only what the system keeps of it. Over the loopback every packet arrives, whatever interface the socket is bound to.
+@target(os: "macos")
+test "the host sends only through the interface that has its address" {
+    provide { std.sys.Host, HostSock, Look, bloodmoon.mac.threads.Threads } {
+        let here = free_place()?
+        let interface = interface_now(here, 1)?
+        assert interface != 0
+        let s = listen(here, interface)?
+        defer close_it(s)
+        let bound: Vec<u8> = [0, 0, 0, 0]
+        let len: u32 = 4
+        assert Look.option(s, 0, 25, mut bound, mut len) == 0 && len == 4
+        assert bound == [(interface & 255).to_u8(), (interface >> 8).to_u8(), 0, 0]
+    }
+}
+
+@target(os: "macos")
+test "only an address of this Mac, and never all of them or any port" {
+    provide { std.sys.Host, HostSock, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        defer bloodmoon.mac.threads.Threads.drop_bell(bell)
+        // The second one is from the range for examples, which nobody has.
+        for (at, code) in [("0.0.0.0", 49i32), ("192.0.2.1", 49)] {
+            let .V4(ip) = std.sys.IpAddr.parse(at)? else { fail std.NotFound {} }
+            let opened: Result<(), NoSocket> = try { provide { MacHostNet(std.sys.SocketAddr.v4(ip, 24_999), bell) } { () } }
+            assert opened == .Err(NoSocket { code })
+        }
+        let any: Result<(), NoSocket> = try { provide { MacHostNet(std.sys.SocketAddr.localhost(0), bell) } { () } }
+        assert any == .Err(NoSocket { code: 22 })
+    }
+}
+
+@target(os: "macos")
+test "a packet that can't be addressed is lost, and the socket goes on" {
+    provide { std.sys.Host, HostSock, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        defer bloodmoon.mac.threads.Threads.drop_bell(bell)
+        let here = free_place()?
+        provide { MacHostNet(here, bell) } {
+            assert (try bloodmoon.seams.PacketNet.send(std.sys.SocketAddr.localhost(0), [1])) == .Err(.NotNow)
+            assert (try bloodmoon.seams.PacketNet.send(std.sys.SocketAddr.localhost_v6(9), [1])) == .Err(.NotNow)
+            // An address that can't be reached from here: the socket is tied to the loopback, so nothing leaves this Mac.
+            let .V4(far) = std.sys.IpAddr.parse("192.0.2.1")? else { fail std.NotFound {} }
+            let sent: Result<(), bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.send(std.sys.SocketAddr.v4(far, 9), [1])
+            assert sent == .Err(.NotNow)
+            // Nobody listens there, and no later call hears of it.
+            bloodmoon.seams.PacketNet.send(free_place()?, [1])?
+            let into: Vec<u8> = []
+            assert bloodmoon.seams.PacketNet.receive(mut into, 2000)? is .None
+            bloodmoon.seams.PacketNet.send(here, [1, 2])?
+            assert bloodmoon.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(here)
+            assert into == [1u8, 2]
+        }
+    }
+}
+
+priv fn send_slowly(a: std.os.Fd, to: std.sys.SocketAddr) -> bool needs { std.sys.Net, std.sys.Clock } {
+    for i in 0..50u8 {
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+        if (try std.sys.Net.send_to(a, to, [i, 7])) is .Err(_) { return false }
+    }
+    true
+}
+
+/// How many of them came in order and during one wait each.
+priv fn hear_slowly(from: std.sys.SocketAddr) -> u64 needs { bloodmoon.seams.PacketNet, std.sys.Clock } {
+    let into: Vec<u8> = []
+    for i in 0..50u8 {
+        let began = std.time.Timer.start()
+        let got: Result<Option<std.sys.SocketAddr>, bloodmoon.seams.NetError> = try bloodmoon.seams.PacketNet.receive(mut into, 20_000_000)
+        if got != .Ok(.Some(from)) || into != [i, 7u8] || began.elapsed_ms() >= 10_000 { return i.to_u64() }
+    }
+    50
+}
+
+@target(os: "macos")
+test "a wait ends with a packet or on time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, HostSock, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        defer bloodmoon.mac.threads.Threads.drop_bell(bell)
+        let here = free_place()?
+        let a = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move a)
+        let there = std.sys.SocketAddr.localhost(std.sys.Net.local_port(a)?)
+        provide { MacHostNet(here, bell) } {
+            let into: Vec<u8> = []
+            let began = std.time.Timer.start()
+            assert bloodmoon.seams.PacketNet.receive(mut into, 30_000)? is .None
+            assert began.elapsed_ms() >= 29
+            // Each comes while the host waits, from another thread. The socket doesn't end the wait, its ring does.
+            scope {
+                let sender = fork { send_slowly(a, here) }
+                let heard = hear_slowly(there)
+                assert sender.join_ok() && heard == 50
+            }
+            // Somebody else's ring ends it too.
+            let _ = rings(bell)
+            let rung = std.time.Timer.start()
+            let _ = bloodmoon.mac.threads.Threads.ring(bell)
+            assert bloodmoon.seams.PacketNet.receive(mut into, 20_000_000)? is .None
+            assert rung.elapsed_ms() < 10_000
+            // And the answer goes back from the host's own address. Longer ones than ours arrive cut, so the parser refuses them.
+            bloodmoon.seams.PacketNet.send(there, [9])?
+            let got = std.bytes.Bytes.new()
+            assert std.sys.Net.recv_from(a, mut got, 100)?.addr == here
+            let _ = std.sys.Net.send_to(a, here, Vec.filled<u8>(3000, 5))?
+            assert bloodmoon.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(there)
+            assert into.len() == bloodmoon.wire.MAX_PACKET + 1
+        }
+    }
+}
+
+@target(os: "macos")
+test "a hundred packets leave at most one ring behind" {
+    provide { std.sys.Host, HostSock, bloodmoon.mac.threads.Threads } {
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        defer bloodmoon.mac.threads.Threads.drop_bell(bell)
+        // Nobody rings this one.
+        let pause = bloodmoon.mac.threads.Threads.new_bell(0)
+        defer bloodmoon.mac.threads.Threads.drop_bell(pause)
+        let here = free_place()?
+        provide { MacHostNet(here, bell) } {
+            let into: Vec<u8> = []
+            for round in 0..3u64 {
+                // Slowly enough that the thread could ring for each of them.
+                for _ in 0..100u64 {
+                    bloodmoon.seams.PacketNet.send(here, [1])?
+                    bloodmoon.mac.threads.wait_for(pause, 200)
+                }
+                bloodmoon.mac.threads.wait_for(pause, 50_000)
+                let got: u64 = 0
+                while bloodmoon.seams.PacketNet.receive(mut into, 0)? is .Some(_) { got += 1 }
+                assert got == 100
+                let left = rings(bell)
+                assert left <= 1
+                // It wasn't silent either: the first one rang.
+                if round == 0 { assert left == 1 }
+                // A wait arms it again, and takes along all rings that are there.
+                for _ in 0..20u64 { let _ = bloodmoon.mac.threads.Threads.ring(bell) }
+                assert bloodmoon.seams.PacketNet.receive(mut into, 1000)? is .None
+                assert rings(bell) == 0
+            }
+        }
+    }
+}
+
+/// As macOS writes it: a netmask of seven bytes, the interface's name, and its address.
+priv fn one_address(ip: [u8; 4], interface: u16, kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 5, kind, 0x34, 0, 0, 0, 0, 0, 0, 0, (interface & 255).to_u8(), (interface >> 8).to_u8(), 0, 0, 0, 0, 0, 0]
+    out.push_bytes([7u8, 2, 0, 0, 255, 192, 0, 0])
+    out.push_bytes([20u8, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    out.push_bytes([16u8, 2, 0, 0, ip[0], ip[1], ip[2], ip[3], 0, 0, 0, 0, 0, 0, 0, 0])
+    out[0] = out.len().to_u8()
+    out
+}
+
+/// No test can take an address away from this Mac. So the socket is real and so is the 49, and what the system then says about our address is made up.
+@target(os: "macos")
+test "a socket whose address is gone says so" {
+    provide { std.sys.Host, HostSock } {
+        let here = free_place()?
+        let .V4(ip) = here.ip() else { fail std.NotFound {} }
+        let interface = interface_of(ip, own_list()?) ?? 0
+        assert interface != 0
+        let s = listen(here, interface)?
+        defer close_it(s)
+        // It may only send from the loopback, and that address isn't there.
+        let .Some(far) = address_bytes(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 1]), 9)) else { fail std.NotFound {} }
+        let code = HostSock.send(s, [1], DONT_WAIT, far, 16) catch { e => e.code.to_i64() }
+        assert code == 49
+        let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 1]), 9)
+        assert (try give(s, to, [1], here, interface)) == .Err(.NotNow)
+        // Our address is on another interface, or on none.
+        assert (try give(s, to, [1], here, interface + 1)) == .Err(.AddressGone)
+        let gone = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 2]), here.port())
+        assert (try give(s, to, [1], gone, interface)) == .Err(.AddressGone)
+        for code in [35i32, 55, 51, 65, 40] { assert error_at(code, gone, interface) == .NotNow }
+        assert error_at(9, here, interface) == .Closed
+    }
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([100, 64, 0, 2]), 24_870)
+    let list = one_address([100, 64, 0, 2], 9, ADDED)
+    assert is_there(at, 9, list) && !is_there(at, 8, list) && !is_there(at, 9, []) && !is_there(std.sys.SocketAddr.localhost_v6(1), 9, list)
+}
+
+test "the system's list of addresses is read, and anything cut short is passed over" {
+    let list = one_address([100, 64, 0, 2], 260, ADDED)
+    list.push_bytes(one_address([10, 0, 0, 7], 4, 0xe))
+    list.push_bytes(one_address([192, 168, 1, 5], 11, ADDED))
+    let ours = std.sys.Ipv4Addr.from_octets([100, 64, 0, 2])
+    assert addresses_of(list) == [(ours, 260u16), (std.sys.Ipv4Addr.from_octets([192, 168, 1, 5]), 11)]
+    assert interface_of(ours, list) == .Some(260)
+    assert interface_of(std.sys.Ipv4Addr.from_octets([10, 0, 0, 7]), list) is .None
+    // No length of it makes it read past the end, and none gives an address that isn't there whole.
+    let one = one_address([100, 64, 0, 2], 260, REMOVED)
+    for n in 0..one.len() {
+        let _ = addresses_of(list[..n])
+        if address_in(one[..n], REMOVED) is .Some(found) { assert found == (ours, 260) && n >= 56 }
+    }
+    assert address_in(one, REMOVED) == .Some((ours, 260)) && address_in(one, ADDED) is .None
+    for i in 0..one.len() { for v in [0u8, 1, 255] {
+        let other = one.clone()
+        other[i] = v
+        let _ = address_in(other, REMOVED)
+        let _ = addresses_of(other)
+    } }
+}
+
+@target(os: "macos")
+test "a change of addresses is counted, and nothing is without one" {
+    provide { std.sys.Host, HostSock, AddressWatch } {
+        let before = Addresses.changes()
+        assert Addresses.changes() == before
+    }
+    let here = (std.sys.Ipv4Addr.from_octets([100, 64, 0, 2]), 9u16)
+    let k = Known { list: [here], count: 0 }
+    assert note(mut k, false, .Some([here])) == 0
+    // Gone, back on another interface, told of although it looks the same, and nobody can say.
+    assert note(mut k, false, .Some([])) == 1
+    assert note(mut k, false, .Some([(here.0, 10)])) == 2
+    assert note(mut k, true, .Some([(here.0, 10)])) == 3
+    assert note(mut k, false, .None) == 3 && note(mut k, false, .Some([(here.0, 10)])) == 3
+}
