@@ -1,0 +1,190 @@
+/// A PC's keyboard while the other computer's picture has the focus: what goes there, and what stays here. No system calls: the window's hook reads
+/// the keys and tells a `PcKeyboard`.
+///
+/// Keys go by their place, so the other computer's layout says what they type, with its dead keys and AltGr. Num Lock isn't sent; the number pad
+/// goes by what it means here. These stay here: Ctrl+Alt+Del, which Windows gives to no program, Windows+L, volume and media keys, and three with
+/// Ctrl+Alt+Shift for this program, see `PcAsk`.
+namespace bloodmoon.keys
+
+/// A key as Windows' low-level hook tells it. `scan` is over 0xFF for one that Windows made up itself.
+@derive(Copy, Eq, Show)
+pub struct Stroke { pub scan: u32, pub extended: bool, pub virtual: u32, pub down: bool }
+
+/// What the person wants from this computer. With Ctrl+Alt+Shift: Q leaves, F is full screen, and S opens the settings, which gives keys and pointer back.
+/// `Lock` is Windows+L: this computer didn't hear of the Windows key, so somebody has to lock it.
+@derive(Copy, Eq, Show)
+pub enum PcAsk { Nothing, Leave, FullScreen, Settings, Lock }
+
+/// What becomes of a key. Unless it `stays`, Windows must not hear of it here.
+@derive(Eq, Show)
+pub struct PcAnswer { pub send: Vec<bloodmoon.wire.InputEvent>, pub stays: bool, pub ask: PcAsk = .Nothing }
+
+@derive(Copy, Eq)
+priv enum PcPlace { Key(u8), Pad(bloodmoon.wire.PadKey), Nothing }
+
+/// A key that a finger is on. `there` while it is down on the other computer too.
+@derive(Copy)
+priv struct PcPress { scan: u32, extended: bool, place: PcPlace, there: bool }
+
+pub struct PcKeyboard {
+    priv held: Vec<PcPress>,
+    /// Virtual keys that went down before the picture had the focus. Their ends belong to this computer, or it would think them down for ever.
+    priv before: Vec<u32>,
+    priv caps: bool,
+    priv caps_down: bool,
+    /// The connection broke, and the modifiers aren't down there again yet.
+    priv again: bool,
+}
+
+pub fn PcKeyboard.new() -> PcKeyboard { PcKeyboard { held: [], before: [], caps: false, caps_down: false, again: false } }
+
+priv const VK_L: u32 = 0x4C
+priv const VK_DELETE: u32 = 0x2E
+priv const VK_CAPS_LOCK: u32 = 0x14
+priv const VK_NUM_LOCK: u32 = 0x90
+
+/// The usage for a scan code, or `.None` for a key that we don't send.
+pub fn from_windows(scan: u32, extended: bool) -> Option<u8> {
+    for usage in 0x04..0xE8u64 {
+        // Mute and volume: the sound is this computer's.
+        if usage >= 0x7F && usage <= 0x81 { continue }
+        if to_windows(usage.to_u8()) is .Some(.Scan { code, extended: e }) && code.to_u32() == scan && e == extended { return .Some(usage.to_u8()) }
+    }
+    .None
+}
+
+/// Where the key is, or `.None` for one that isn't sent.
+priv fn pc_place(k: Stroke) -> Option<PcPlace> {
+    match k.virtual {
+        // Pause, which has Num Lock's scan code, and Break; Print Screen with Alt has a code of its own.
+        0x13 | 0x03 => return .Some(.Key(0x48))
+        0x2C => return .Some(.Key(0x46))
+        _ => ()
+    }
+    if !k.extended && k.scan >= 0x47 && k.scan <= 0x53 && k.scan != 0x4A && k.scan != 0x4E {
+        pad_place(k)
+    } else { match from_windows(k.scan, k.extended) { .Some(u) => .Some(.Key(u)), .None => .None } }
+}
+/// 7 8 9, minus, 4 5 6, plus, 1 2 3 0 and the point.
+priv const PAD_USAGES: [u8; 13] = [0x5F, 0x60, 0x61, 0, 0x5C, 0x5D, 0x5E, 0, 0x59, 0x5A, 0x5B, 0x62, 0x63]
+priv fn pad_place(k: Stroke) -> Option<PcPlace> {
+    let usage = PAD_USAGES[(k.scan - 0x47).to_u64()]
+    // Windows says a digit or the point while Num Lock is on, and else End, Down and so on.
+    let digit = (k.virtual >= 0x60 && k.virtual <= 0x69) || k.virtual == 0x6E
+    if digit && pad_key(usage) is .Some(p) { .Some(.Pad(p)) } else { .Some(.Key(usage)) }
+}
+
+priv fn PcPress.event(p: PcPress, down: bool) -> Option<bloodmoon.wire.InputEvent> {
+    match p.place { .Key(usage) => .Some(.Key { usage, down }), .Pad(key) => .Some(.Pad { key, down }), .Nothing => .None }
+}
+priv fn PcPress.is_modifier(p: PcPress) -> bool { match p.place { .Key(usage) => is_modifier(usage), _ => false } }
+
+/// Presses or lets go of the key at `i` on the other computer.
+priv fn PcKeyboard.tell(mut k: PcKeyboard, i: u64, down: bool, mut out: Vec<bloodmoon.wire.InputEvent>) {
+    if k.held[i].event(down) is .Some(e) { out.push(e) }
+    k.held[i].there = down
+}
+
+priv fn PcKeyboard.has(k: PcKeyboard, left: u8, right: u8) -> bool { k.held.any({ h => h.place == .Key(left) || h.place == .Key(right) }) }
+
+/// A key went down, went up, or repeats.
+pub fn PcKeyboard.key(mut k: PcKeyboard, stroke: Stroke) -> PcAnswer {
+    let s = stroke
+    let out: Vec<bloodmoon.wire.InputEvent> = []
+    if k.before.contains(s.virtual) {
+        if !s.down { k.before.retain({ v => v != s.virtual }) }
+        return PcAnswer { send: out, stays: true }
+    }
+    if s.scan > 0xFF {
+        // Around a key of the number pad that means an arrow, Windows takes back Shift. For AltGr it adds a Ctrl, which the other computer adds itself.
+        if s.virtual == 0xA0 || s.virtual == 0xA1 {
+            for i in 0..k.held.len() {
+                let shift = k.held[i].place == .Key(0xE1) || k.held[i].place == .Key(0xE5)
+                if shift && k.held[i].there != s.down { k.tell(i, s.down, mut out) }
+            }
+        }
+        return PcAnswer { send: out, stays: false }
+    }
+    if s.virtual == VK_NUM_LOCK { return PcAnswer { send: out, stays: true } }
+    if s.virtual == VK_CAPS_LOCK {
+        // Windows switches it here too, so that its light is right.
+        if s.down && !k.caps_down {
+            k.caps = !k.caps
+            out.push(.CapsLock(k.caps))
+        }
+        k.caps_down = s.down
+        return PcAnswer { send: out, stays: true }
+    }
+    // Windows calls the right Shift extended, which its scan code isn't.
+    if s.scan == 0x36 { s.extended = false }
+    let known = k.held.find_index({ h => h.scan == s.scan && h.extended == s.extended })
+    if !s.down {
+        // Without its beginning, the end isn't ours either.
+        let .Some(i) = known else { return PcAnswer { send: out, stays: true } }
+        if k.held[i].there { k.tell(i, false, mut out) }
+        let _ = k.held.try_remove(i)
+        return PcAnswer { send: out, stays: false }
+    }
+    if known is .Some(i) {
+        k.press_modifiers(mut out)
+        if !k.held[i].is_modifier() { k.tell(i, true, mut out) }
+        return PcAnswer { send: out, stays: false }
+    }
+    let control = k.has(0xE0, 0xE4)
+    let alt = k.has(0xE2, 0xE6)
+    if s.virtual == VK_L && k.has(0xE3, 0xE7) { return PcAnswer { send: k.leave(), stays: false, ask: .Lock } }
+    if s.virtual == VK_DELETE && control && alt { return PcAnswer { send: k.leave(), stays: true } }
+    let .Some(place) = pc_place(s) else { return PcAnswer { send: out, stays: true } }
+    let press = PcPress { scan: s.scan, extended: s.extended, place, there: false }
+    let ask: PcAsk = if !(control && alt && k.has(0xE1, 0xE5)) { .Nothing } else { match s.virtual { 0x51 => .Leave, 0x46 => .FullScreen, 0x53 => .Settings, _ => .Nothing } }
+    if ask != .Nothing { press.place = .Nothing }
+    k.press_modifiers(mut out)
+    k.held.push(press)
+    k.tell(k.held.len() - 1, true, mut out)
+    PcAnswer { send: out, stays: false, ask }
+}
+
+/// Modifiers that fingers are on since before a break go down again with the next key.
+priv fn PcKeyboard.press_modifiers(mut k: PcKeyboard, mut out: Vec<bloodmoon.wire.InputEvent>) {
+    if !k.again { return }
+    k.again = false
+    for i in 0..k.held.len() { if k.held[i].is_modifier() { k.tell(i, true, mut out) } }
+}
+
+/// The picture has the focus now. `down` are the virtual keys that are down on this computer.
+pub fn PcKeyboard.enter(mut k: PcKeyboard, move down: Vec<u32>) -> Vec<bloodmoon.wire.InputEvent> {
+    k.held.clear()
+    k.again = false
+    k.before = move down
+    k.caps_down = k.before.contains(VK_CAPS_LOCK)
+    [.CapsLock(k.caps)]
+}
+
+/// The picture lost the focus: nothing stays down on the other computer.
+pub fn PcKeyboard.leave(mut k: PcKeyboard) -> Vec<bloodmoon.wire.InputEvent> {
+    let out: Vec<bloodmoon.wire.InputEvent> = []
+    // The Windows key alone would open Start there, and Alt alone a menu. A Ctrl in between prevents it.
+    if k.held.any({ h => h.there && (h.place == .Key(0xE3) || h.place == .Key(0xE7) || h.place == .Key(0xE2) || h.place == .Key(0xE6)) }) && !k.has(0xE0, 0xE4) {
+        out.push(.Key { usage: 0xE0, down: true })
+        out.push(.Key { usage: 0xE0, down: false })
+    }
+    out.push(.ReleaseAll)
+    k.held.clear()
+    k.before.clear()
+    k.again = false
+    out
+}
+
+/// The connection broke, so the other computer let go of everything by itself, and may not know about Caps Lock.
+pub fn PcKeyboard.host_released(mut k: PcKeyboard) -> Vec<bloodmoon.wire.InputEvent> {
+    for h in mut k.held { h.there = false }
+    k.again = true
+    [.CapsLock(k.caps)]
+}
+
+/// What Windows says of Caps Lock here, which another program may have changed.
+pub fn PcKeyboard.set_caps(mut k: PcKeyboard, on: bool) -> Option<bloodmoon.wire.InputEvent> {
+    if k.caps == on || k.caps_down { return .None }
+    k.caps = on
+    .Some(.CapsLock(on))
+}

@@ -12,12 +12,14 @@ pub extern service Desk {
     fn translate(message: bloodmoon.win.decode.Address) -> i32 = "TranslateMessage"
     fn dispatch(message: bloodmoon.win.decode.Address) -> i64 = "DispatchMessageW"
     fn inside(window: u64, rect: bloodmoon.win.decode.Address) -> i32 = "GetClientRect"
+    fn inside_of(window: u64, mut rect: Rect) -> i32 = "GetClientRect"
     fn show(window: u64, how: i32) -> i32 = "ShowWindow"
     fn set_title(window: u64, title: bloodmoon.win.decode.Address) -> i32 = "SetWindowTextW"
     fn note(window: u64, which: i32) -> i64 = "GetWindowLongPtrW"
     fn set_note(window: u64, which: i32, value: i64) -> i64 = "SetWindowLongPtrW"
     fn cursor(instance: u64, name: u64) -> u64 = "LoadCursorW"
     fn set_cursor(cursor: u64) -> u64 = "SetCursor"
+    fn place(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, how: u32) -> i32 = "SetWindowPos"
     fn real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
     @c_symbol("bloodmoon_win_show_window") fn answer() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
 }
@@ -29,6 +31,7 @@ priv const ASKED_TO_CLOSE: i64 = 1
 priv const HIDE_CURSOR: i64 = 2
 
 /// Windows calls this for every message to the window, on the thread that made it.
+@target(os: "windows")
 @c_fn("bloodmoon_win_show_window")
 pub fn answer_window(window: u64, message: u32, w: u64, l: i64) -> i64 {
     provide { Desk } {
@@ -54,6 +57,8 @@ pub struct Window {
     priv handle: u64,
     /// Room for a message, a rectangle or a title.
     priv room: u64,
+    /// Somebody else made it and ends it.
+    priv borrowed: bool,
 }
 priv const TITLE_MOST: u64 = 200
 priv const ROOM: u64 = 1024
@@ -84,7 +89,7 @@ pub fn Window.open(title: str, size: bloodmoon.picture.Size, visible: bool) -> W
         size.width.to_i32(), size.height.to_i32(), 0, 0, 0, 0)
     if handle == 0 { fail bloodmoon.win.decode.WinError { what: "CreateWindowExW", code: 0 } }
     if visible { let _ = Desk.show(handle, 1) }
-    Window { handle, room }
+    Window { handle, room, borrowed: false }
 }
 
 /// A place for the picture inside a window that somebody else made, for example Blood's `ui`: `area` in the pixels of that window's inside.
@@ -99,7 +104,18 @@ pub fn Window.inside(parent: u64, x: i32, y: i32, size: bloodmoon.picture.Size) 
     let handle = Desk.create(0, bloodmoon.win.decode.address_of(name), bloodmoon.win.decode.address_of(name), 0x5c00_0000, x, y, size.width.to_i32(),
         size.height.to_i32(), parent, 0, 0, 0)
     if handle == 0 { fail bloodmoon.win.decode.WinError { what: "CreateWindowExW", code: 0 } }
-    Window { handle, room }
+    Window { handle, room, borrowed: false }
+}
+
+/// The same window for the thread that draws in it. It may ask how large the window is, and nothing else.
+pub fn Window.borrow(handle: u64) -> Window needs { bloodmoon.win.decode.Win } fails { bloodmoon.win.decode.WinError } {
+    Window { handle, room: bloodmoon.win.decode.memory(ROOM)?, borrowed: true }
+}
+
+/// Moves a window made with `inside`, and shows or hides it. It stays the lowest one there and takes no focus.
+pub fn Window.put(w: Window, x: i32, y: i32, size: bloodmoon.picture.Size, visible: bool) needs { Desk } {
+    // HWND_BOTTOM; SWP_NOACTIVATE, and SWP_SHOWWINDOW or SWP_HIDEWINDOW.
+    let _ = Desk.place(w.handle, 1, x, y, size.width.to_i32(), size.height.to_i32(), if visible { 0x50 } else { 0x90 })
 }
 
 /// Makes sure that Windows knows our class. Gives the address of its name.
@@ -117,9 +133,9 @@ priv fn class_in(room: u64) -> u64 needs { std.Unsafe, Desk } {
 }
 
 pub fn Window.close(mut w: Window) needs { Desk, bloodmoon.win.decode.Win } {
-    if w.handle != 0 { let _ = Desk.destroy(w.handle) }
+    if w.handle != 0 && !w.borrowed { let _ = Desk.destroy(w.handle) }
     bloodmoon.win.decode.give_back(w.room)
-    w = Window { handle: 0, room: 0 }
+    w = Window { handle: 0, room: 0, borrowed: false }
 }
 
 /// Hands waiting messages to the window. While a person drags the window's edge or title, Windows keeps this call inside.
@@ -136,6 +152,15 @@ pub fn Window.room_for_picture(w: Window) -> bloodmoon.picture.Size needs { std.
     if Desk.inside(w.handle, bloodmoon.win.decode.address_of(w.room)) == 0 { return bloodmoon.picture.Size { width: 0, height: 0 } }
     bloodmoon.picture.Size { width: bloodmoon.win.decode.get32(w.room + 8), height: bloodmoon.win.decode.get32(w.room + 12) }
 }
+
+/// The size of the inside of any window, or 0 by 0 while it is minimised.
+pub fn inside_of(window: u64) -> bloodmoon.picture.Size needs { std.Unsafe, Desk } {
+    let r = Rect {}
+    if Desk.inside_of(window, mut r) == 0 { return bloodmoon.picture.Size { width: 0, height: 0 } }
+    bloodmoon.picture.Size { width: r.right.to_u32(), height: r.bottom.to_u32() }
+}
+@derive(Copy) @repr(C)
+pub struct Rect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
 
 pub fn Window.asked_to_close(w: Window) -> bool needs { Desk } { (Desk.note(w.handle, NOTE) & ASKED_TO_CLOSE) != 0 }
 pub fn Window.hide_cursor(w: Window, hide: bool) needs { Desk } {

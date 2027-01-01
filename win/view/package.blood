@@ -3,7 +3,19 @@ Package {
     name: "bloodmoon.win.view"
     deps: [
         Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.hands" },
+        Dep { name: "bloodmoon.keys" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
         Dep { name: "bloodmoon.win.show", allow_ffi: true }, Dep { name: "bloodmoon.win.decode", allow_ffi: true },
     ]
-    ffi: Ffi { symbols: [] }
+    ffi: Ffi {
+        symbols: [
+            "bloodmoon_win_view_session", "bloodmoon_win_view_keys", "bloodmoon_win_view_key", "bloodmoon_win_view_message", "bloodmoon_win_view_caller",
+            "bloodmoon_win_view_first", "blood_win_wake_ui", "PostMessageW",
+            "SetWindowSubclass", "RemoveWindowSubclass", "DefSubclassProc", "SetPropA", "GetPropA", "RemovePropA", "GetForegroundWindow",
+            "GetWindowThreadProcessId", "GetCurrentProcessId", "SetCapture", "ReleaseCapture", "ScreenToClient", "GetDpiForWindow", "GetKeyState",
+            "GetAsyncKeyState", "MapVirtualKeyW", "SetWindowsHookExW", "UnhookWindowsHookEx", "CallNextHookEx", "GetModuleHandleW",
+            "MsgWaitForMultipleObjects", "PostThreadMessageW", "LockWorkStation",
+        ]
+        windows: Link { libs: ["user32", "comctl32"] }
+    }
 }

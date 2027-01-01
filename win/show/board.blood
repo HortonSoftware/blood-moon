@@ -1,0 +1,23 @@
+/// What the window and a session's picture tell each other. The window belongs to the program's first thread and the picture is drawn on another,
+/// so this lies in a shared box, and both sides know only its number.
+namespace bloodmoon.win.show
+
+@derive(Copy, Eq, Show)
+pub struct Board {
+    /// The window's: it has let go of this session.
+    pub closed: bool,
+    /// The picture's: its size, or 0 by 0 before the first one was drawn.
+    pub picture: bloodmoon.picture.Size,
+    /// The picture's: the one that is there is from before a break, a restart of the host's screen or a time without one.
+    pub old: bool,
+}
+
+pub fn new_board() -> u64 {
+    std.hot.box_new_shared<Board>(Board { closed: false, picture: bloodmoon.picture.Size { width: 0, height: 0 }, old: false })
+}
+
+/// Works on it. The other thread holds it for a moment at most, so this tries until it is free.
+pub fn Board.change(board: u64, f: (mut Board) -> ()) {
+    while std.hot.try_with_box_mut<Board, ()>(board, f) is .None {}
+}
+pub fn Board.look(board: u64) -> Board { loop { if std.hot.try_with_box_mut<Board, Board>(board, { mut b => b }) is .Some(b) { return b } } }

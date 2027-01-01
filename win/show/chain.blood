@@ -7,8 +7,6 @@ pub struct Chain {
     priv chain: u64,
     priv target: u64,
     pub size: bloodmoon.picture.Size,
-    /// The display may change pictures in the middle of a refresh, which is the quickest way.
-    pub tearing: bool,
 }
 
 /// What Windows did with a picture.
@@ -23,19 +21,11 @@ pub enum Presented {
 }
 
 /// One that has nothing and can't present.
-pub fn Chain.empty() -> Chain { Chain { chain: 0, target: 0, size: bloodmoon.picture.Size { width: 0, height: 0 }, tearing: false } }
+pub fn Chain.empty() -> Chain { Chain { chain: 0, target: 0, size: bloodmoon.picture.Size { width: 0, height: 0 } } }
 
 pub fn Chain.open(card: bloodmoon.win.decode.Card, window: Window, size: bloodmoon.picture.Size) -> Chain
     needs { std.Unsafe, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
-    let c = Chain { chain: 0, target: 0, size, tearing: false }
-    let newer = card.interface(card.factory, bloodmoon.win.decode.ID_FACTORY5, "IDXGIFactory5") ?? 0
-    if newer != 0 {
-        bloodmoon.win.decode.put64(card.out, 0)
-        let code = bloodmoon.win.decode.Com.c4(bloodmoon.win.decode.method(newer, bloodmoon.win.decode.M_FACTORY_FEATURE), newer,
-            bloodmoon.win.decode.DXGI_FEATURE_PRESENT_ALLOW_TEARING.to_u64(), card.out, 4)
-        c.tearing = code >= 0 && bloodmoon.win.decode.get32(card.out) != 0
-        bloodmoon.win.decode.release(newer)
-    }
+    let c = Chain { chain: 0, target: 0, size }
     let timing = card.interface(card.device, bloodmoon.win.decode.ID_DXGI_DEVICE1, "IDXGIDevice1")?
     let _ = bloodmoon.win.decode.Com.c2(bloodmoon.win.decode.method(timing, bloodmoon.win.decode.M_DEVICE_LATENCY), timing, 1)
     bloodmoon.win.decode.release(timing)
@@ -49,7 +39,6 @@ pub fn Chain.open(card: bloodmoon.win.decode.Card, window: Window, size: bloodmo
     bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_BUFFERS, 2)
     bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_SCALING, bloodmoon.win.decode.DXGI_SCALING_NONE)
     bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_EFFECT, bloodmoon.win.decode.DXGI_SWAP_EFFECT_FLIP_DISCARD)
-    bloodmoon.win.decode.put32(d + bloodmoon.win.decode.P_CHAIN_FLAGS, flags(c))
     bloodmoon.win.decode.put64(card.out, 0)
     let made = bloodmoon.win.decode.Com.c7(bloodmoon.win.decode.method(card.factory, bloodmoon.win.decode.M_FACTORY_WINDOW_CHAIN), card.factory, card.device,
         window.handle(), d, 0, 0, card.out)
@@ -64,7 +53,6 @@ pub fn Chain.open(card: bloodmoon.win.decode.Card, window: Window, size: bloodmo
     } }
     c
 }
-priv fn flags(c: Chain) -> u32 { if c.tearing { bloodmoon.win.decode.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { 0 } }
 
 /// Gets the view to draw into. With this kind of chain, buffer 0 is always the next one.
 priv fn take_target(card: bloodmoon.win.decode.Card, mut c: Chain)
@@ -98,7 +86,7 @@ pub fn Chain.resize(mut c: Chain, card: bloodmoon.win.decode.Card, size: bloodmo
     let _ = bloodmoon.win.decode.Com.c1(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_CLEAR_STATE), card.context)
     let _ = bloodmoon.win.decode.Com.c1(bloodmoon.win.decode.method(card.context, bloodmoon.win.decode.M_FLUSH), card.context)
     let code = bloodmoon.win.decode.Com.c6(bloodmoon.win.decode.method(c.chain, bloodmoon.win.decode.M_CHAIN_RESIZE), c.chain, 0, size.width.to_u64(),
-        size.height.to_u64(), 0, flags(c).to_u64())
+        size.height.to_u64(), 0, 0)
     bloodmoon.win.decode.good(code, "ResizeBuffers")?
     c.size = size
     take_target(card, mut c)?
@@ -107,7 +95,8 @@ pub fn Chain.resize(mut c: Chain, card: bloodmoon.win.decode.Card, size: bloodmo
 pub fn Chain.target(c: Chain) -> u64 { c.target }
 
 pub fn Chain.present(c: Chain) -> Presented needs { std.Unsafe, bloodmoon.win.decode.Com } fails { bloodmoon.win.decode.WinError } {
-    let how = bloodmoon.win.decode.DXGI_PRESENT_DO_NOT_WAIT + if c.tearing { bloodmoon.win.decode.DXGI_PRESENT_ALLOW_TEARING } else { 0u32 }
+    // At once, but never in the middle of a refresh: tearing has to be asked for, and nobody does.
+    let how = bloodmoon.win.decode.DXGI_PRESENT_DO_NOT_WAIT
     let code = bloodmoon.win.decode.Com.c3(bloodmoon.win.decode.method(c.chain, bloodmoon.win.decode.M_CHAIN_PRESENT), c.chain, 0, how.to_u64())
     if code.to_u32() == bloodmoon.win.decode.DXGI_ERROR_WAS_STILL_DRAWING { return .Busy }
     bloodmoon.win.decode.good(code, "Present")?

@@ -1,0 +1,46 @@
+/// The calls into Windows for the window, its messages and the keys.
+namespace bloodmoon.win.view
+
+@target(os: "windows")
+pub shareable extern service Sys {
+    @c_symbol("bloodmoon_win_view_session") fn session() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bloodmoon_win_view_keys") fn keys() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bloodmoon_win_view_key") fn on_key() -> std.ffi.CFn<fn(i32, u64, u64) -> i64>
+    @c_symbol("bloodmoon_win_view_message") fn on_message() -> std.ffi.CFn<fn(u64, u32, u64, i64, u64, u64) -> i64>
+    @c_symbol("bloodmoon_win_view_first") fn on_first() -> std.ffi.CFn<fn(i32, u64, u64) -> i64>
+    fn post(window: u64, message: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+    /// `ui`'s own: ends the wait of the window's thread.
+    fn wake() = "blood_win_wake_ui"
+    fn follow(window: u64, call: std.ffi.CFn<fn(u64, u32, u64, i64, u64, u64) -> i64>, id: u64, note: u64) -> i32 = "SetWindowSubclass"
+    fn unfollow(window: u64, call: std.ffi.CFn<fn(u64, u32, u64, i64, u64, u64) -> i64>, id: u64) -> i32 = "RemoveWindowSubclass"
+    fn usual(window: u64, message: u32, w: u64, l: i64) -> i64 = "DefSubclassProc"
+    fn mark(window: u64, name: std.ffi.CStr, value: u64) -> i32 = "SetPropA"
+    fn marked(window: u64, name: std.ffi.CStr) -> u64 = "GetPropA"
+    fn unmark(window: u64, name: std.ffi.CStr) -> u64 = "RemovePropA"
+    fn front() -> u64 = "GetForegroundWindow"
+    fn owner(window: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId"
+    fn this_process() -> u32 = "GetCurrentProcessId"
+    fn capture(window: u64) -> u64 = "SetCapture"
+    fn release() -> i32 = "ReleaseCapture"
+    /// The point is two numbers of 32 bits, `x` in the lower half.
+    fn to_inside(window: u64, mut point: u64) -> i32 = "ScreenToClient"
+    fn dpi(window: u64) -> u32 = "GetDpiForWindow"
+    fn state(key: i32) -> i16 = "GetKeyState"
+    fn state_now(key: i32) -> i16 = "GetAsyncKeyState"
+    fn map(key: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    fn hook(kind: i32, call: std.ffi.CFn<fn(i32, u64, u64) -> i64>, module: u64, thread: u32) -> u64 = "SetWindowsHookExW"
+    fn unhook(hook: u64) -> i32 = "UnhookWindowsHookEx"
+    fn next_hook(hook: u64, code: i32, w: u64, l: u64) -> i64 = "CallNextHookEx"
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn wait(count: u32, @ptr handles: [u64], all: i32, milliseconds: u32, what: u32) -> u32 = "MsgWaitForMultipleObjects"
+    fn tell(thread: u32, message: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
+    fn lock() -> i32 = "LockWorkStation"
+}
+
+/// There is one window, so there is only one bell.
+pub layer WakeBell: bloodmoon.desk.Bell needs { Sys } { fn ring(_: u64) { Sys.wake() } }
+
+/// Under this name the window knows where its `Frame` is.
+priv fn frame_mark() -> std.ffi.CStr { c"bloodmoon.win.view.frame" }
+/// Under this name the window knows where its session's `Grip` is.
+priv fn mark() -> std.ffi.CStr { c"bloodmoon.win.view" }

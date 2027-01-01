@@ -1,38 +1,105 @@
 /// The window's side of the sessions. The program with the window calls all of this on the window's thread.
 ///
-/// STILL TO BE FILLED IN, see docs/CONTRACTS.md, "The app's window on Windows". Until then every computer says that there is no way to it.
+/// Each session has a child window for the picture, a thread for network and picture, and one for the keys if they go to the other computer. The pointer
+/// comes from `ui`'s own window, whose messages pass through `on_message` first.
+///
+/// What the program calls in each round only reads and writes boxes. The calls into Windows happen in `Sessions.work`, when a message of ours comes to the
+/// window: on the same thread, and also while the person drags the window. `call` has that message sent, by a thread that waits for nothing else.
 namespace bloodmoon.win.view
 
 pub struct Viewer {
-    /// `ui`'s window, and the mailbox of the program's threads.
-    priv window: u64,
+    /// A shared box with `Sessions`, one with `Frame`, and one with the channel of the thread that sends the message.
+    priv sessions: u64,
+    priv frame: u64,
+    priv calls: u64,
+    /// That thread, or 0 when nothing can be opened.
+    priv caller: u64,
+    /// The mailbox of the program's threads.
     priv mail: u64,
-    /// `bloodmoon.desk.Job.how`.
-    priv how: u32,
-    /// For a check: nothing is sent, and the window counts as seen.
-    priv unseen: bool,
+    priv has_keys: bool,
+    /// What the last round wanted.
+    priv wants: Wants,
 }
 
-pub fn Viewer.new(mail: u64, how: u32, unseen: bool) -> Viewer { Viewer { window: 0, mail, how, unseen } }
+/// `how` is `bloodmoon.desk.Job.how`. `unseen` is for a check: nothing is sent, and the window counts as seen.
+pub fn Viewer.new(mail: u64, how: u32, unseen: bool) -> Viewer needs { std.Unsafe, bloodmoon.win.capture.Win } {
+    let has_keys = how == bloodmoon.desk.CONTROL && !unseen
+    let sessions = std.hot.box_new_shared<Sessions>(Sessions { mail, how, has_keys, running: [], begins: [] })
+    let frame = std.hot.box_new_shared<Frame>(Frame { sessions })
+    in_box(sessions) { mut s => s.frame = frame }
+    let calls = new_calls()
+    Viewer { sessions, frame, calls, caller: start_caller(Calls { calls, sessions, frame }), mail, has_keys, wants: Wants {} }
+}
+priv fn new_calls() -> u64 {
+    match std.hot.try_box_new_shared<std.sync.Channel<u64>>(std.sync.Channel.unbounded<u64>()) {
+        .Ok(at) => at
+        .Err(c) => { std.sync.Channel.release(move c); 0 }
+    }
+}
+
+priv fn in_box(sessions: u64, f: (mut Sessions) -> ()) { std.hot.with_box_mut<Sessions, ()>(sessions, f) }
+priv fn in_sessions<R>(v: Viewer, f: (mut Sessions) -> R) -> R { std.hot.with_box_mut<Sessions, R>(v.sessions, f) }
+
+/// Lets the window look at what is new.
+priv fn Viewer.call(v: Viewer) {
+    if v.caller != 0 { std.hot.with_box_mut<std.sync.Channel<u64>, ()>(v.calls, { mut c => { let _ = c.try_send(0) } }) }
+}
 
 /// The handle of `ui`'s window, as soon as it is there. Before that nothing can be opened.
-pub fn Viewer.set_window(mut v: Viewer, window: u64) { v.window = window }
-
-/// `Act.Begin`: ends the session that is there, and starts another one.
-pub fn Viewer.begin(mut v: Viewer, session: u64, _address: std.sys.Ipv4Addr) needs { bloodmoon.desk.Bell } {
-    v.end()
-    bloodmoon.desk.post(v.mail, .NoNetwork { session })
+pub fn Viewer.set_window(mut v: Viewer, window: u64) {
+    in_sessions<()>(v, { mut s => s.window = window })
+    in_frame<()>(v.frame, { mut f => f.window = window })
+    v.call()
 }
 
-/// `Act.End`: hides the picture at once and lets go of all keys. The session's thread may take a moment more.
-pub fn Viewer.end(mut _: Viewer) {}
+/// `Act.Begin`: ends the session that is there, and starts another one.
+pub fn Viewer.begin(mut v: Viewer, session: u64, address: std.sys.Ipv4Addr) needs { bloodmoon.desk.Bell } {
+    v.end()
+    if v.caller == 0 { bloodmoon.desk.post(v.mail, .NoNetwork { session }); return }
+    in_sessions<()>(v, { mut s => s.begins.push(Begin { session, address: address.bits() }) })
+    v.call()
+}
+
+/// `Act.End`: lets go of all keys and hides the picture. The session's thread may take a moment more.
+pub fn Viewer.end(mut v: Viewer) {
+    in_sessions<()>(v, { mut s => s.end() })
+    v.call()
+}
 
 /// Once for each round of the window: buries what `Mail.over` names, brings the picture's place, the focus and the pointer up to date, and tells the
 /// state what it sees: the first picture, full screen. True when the window has to be drawn again.
-pub fn Viewer.round(mut _: Viewer, mut _: bloodmoon.app.State) -> bool { false }
+pub fn Viewer.round(mut v: Viewer, mut s: bloodmoon.app.State) -> bool {
+    if bloodmoon.desk.in_mail<bool>(v.mail, { mut m => !m.over.is_empty() }) { v.call() }
+    let full = in_frame<bool>(v.frame, { mut f => f.full })
+    let changed = full != s.full
+    if changed {
+        s.full = full
+        if !full { s.top = false }
+    }
+    let (grip, board) = in_sessions<(u64, u64)>(v, { mut x => if x.current() is .Some(i) { (x.running[i].grip, x.running[i].job.board) } else { (0u64, 0u64) } })
+    if grip == 0 { return changed }
+    let b = bloodmoon.win.show.Board.look(board)
+    if bloodmoon.desk.see_picture(mut s, b.picture.is_usable(), b.old) { changed = true }
+    let wants = Wants { grip, live: s.has_hands() && v.has_keys, screen: s.has_screen(), strip: s.strip().to_f64(), top: s.top || s.settings }
+    in_grip<()>(grip, { mut g => g.follow(wants, b.picture) })
+    if wants != v.wants { v.call() }
+    v.wants = wants
+    changed
+}
 
 /// What the person asked of this program while the other computer had the keys, such as `.Leave` or `.Top(true)`. The oldest first.
-pub fn Viewer.next_wish(mut _: Viewer) -> Option<bloodmoon.app.Msg> { .None }
+pub fn Viewer.next_wish(mut v: Viewer) -> Option<bloodmoon.app.Msg> {
+    let grip = in_sessions<u64>(v, { mut s => if s.current() is .Some(i) { s.running[i].grip } else { 0u64 } })
+    if grip == 0 { return .None }
+    in_grip<Option<bloodmoon.app.Msg>>(grip, { mut g => if g.asks.is_empty() { Option<bloodmoon.app.Msg>.None } else { g.asks.try_remove(0) } })
+}
 
 /// The program ends: every other computer hears that we go, and all threads have returned.
-pub fn Viewer.close(mut v: Viewer) { v.end() }
+pub fn Viewer.close(mut v: Viewer) needs { bloodmoon.win.capture.Win } {
+    in_sessions<()>(v, { mut s => { s.begins.clear(); s.end() } })
+    if v.caller == 0 { return }
+    std.hot.with_box_mut<std.sync.Channel<u64>, ()>(v.calls, { mut c => c.close() })
+    let _ = bloodmoon.win.capture.Win.wait(v.caller, CLOSE_MS + 500)
+    let _ = bloodmoon.win.capture.Win.close(v.caller)
+    v.caller = 0
+}

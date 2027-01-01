@@ -415,7 +415,7 @@ priv fn chain() -> str
     let size = bloodmoon.picture.Size { width: 1280, height: 720 }
     let window = bloodmoon.win.show.Window.open("Trial", size, false)?
     let c = bloodmoon.win.show.Chain.open(card, window, size)?
-    let out = "inside ${window.room_for_picture()}, tearing ${c.tearing}\n"
+    let out = "inside ${window.room_for_picture()}\n"
     for side in [1280u32, 1, 3456, 640, 3840] {
         c.resize(card, bloodmoon.picture.Size { width: side, height: side / 2 + 1 })?
         out.push("${c.size}: ${c.present()?}\n")
@@ -454,7 +454,7 @@ pub fn main() -> u8 {
             }
             else if what == "sink" && args.len() == 8 {
                 let clip = load(args)?
-                provide { bloodmoon.win.show.WinSink("Trial", false) } { sink(clip, std.num.parse_u64(args[6]) ?? 0, std.num.parse_u64(args[7]) ?? 0)? }
+                provide { bloodmoon.win.show.WinSink(.Own { title: "Trial", visible: false }) } { sink(clip, std.num.parse_u64(args[6]) ?? 0, std.num.parse_u64(args[7]) ?? 0)? }
             }
             else { fail Stopped { why: "see the comment above main" } }
         } catch {

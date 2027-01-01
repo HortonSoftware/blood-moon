@@ -1,0 +1,80 @@
+/// The thread that hears the keys. It has Windows' hook only while the window is in front and the other computer's screen is live there. A thread
+/// of its own, because Windows holds back every key of this computer until the hook has answered.
+namespace bloodmoon.win.view
+
+/// How often the thread looks whether the window is still in front, in milliseconds. It is told as well.
+priv const LOOK_MS: u32 = 50
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_view_keys")
+pub fn keys_entry(job: u64) -> u32 {
+    provide { std.Unsafe, Sys, bloodmoon.win.capture.Win, bloodmoon.win.show.Desk, bloodmoon.win.decode.Win } {
+        let r = std.ffi.MutPtr.from_raw<Post>(job).read()
+        bloodmoon.win.capture.raise_this_thread()
+        let hook: u64 = 0
+        let room = bloodmoon.win.capture.block(256)
+        let message = bloodmoon.win.decode.address_of(room)
+        while room != 0 {
+            let (live, closed, lost) = in_grip<(bool, bool, bool)>(r.grip, { mut g => (g.live, g.closed, g.lost_hook) })
+            let wanted = live && !closed && Sys.front() == r.window && !bloodmoon.win.capture.is_locked()
+            if hook != 0 && (!wanted || lost) {
+                let _ = Sys.unhook(hook)
+                hook = 0
+                in_grip<()>(r.grip, { mut g => g.end_typing() })
+            }
+            if closed { break }
+            if wanted && hook == 0 {
+                let down = keys_down()
+                hook = Sys.hook(13, Sys.on_key(), Sys.module(0), 0)
+                if hook != 0 { in_grip<()>(r.grip, { mut g => g.begin_typing(down.clone()) }) }
+            }
+            let now = bloodmoon.win.capture.now_us()
+            in_grip<()>(r.grip, { mut g => g.settle(now) })
+            let _ = Sys.wait(0, [0u64], 0, LOOK_MS, 0x04FF)
+            // The hook is called from in here.
+            while bloodmoon.win.show.Desk.peek(message, 0, 0, 0, 1) != 0 {}
+        }
+        bloodmoon.win.capture.give_back(room)
+    }
+    0
+}
+
+/// The keys that are down on this computer, without the mouse's buttons and the names that stand for left or right.
+priv fn keys_down() -> Vec<u32> needs { Sys } {
+    let out: Vec<u32> = []
+    for key in 8..255i32 { if !(key >= 0x10 && key <= 0x12) && Sys.state_now(key) < 0 { out.push(key.to_u32()) } }
+    out
+}
+
+/// Windows calls this for every key, whatever window it is for, before anybody else hears of it. All but our own window's keys go on at once.
+@target(os: "windows")
+@c_fn("bloodmoon_win_view_key")
+pub fn on_key(code: i32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe, Sys, bloodmoon.win.capture.Win } {
+        if code == 0 && take_key(l) { return 1 }
+        Sys.next_hook(0, code, w, l)
+    }
+}
+
+priv fn take_key(l: u64) -> bool needs { std.Unsafe, Sys, bloodmoon.win.capture.Win } {
+    let window = Sys.front()
+    let process: u32 = 0
+    if window == 0 || Sys.owner(window, mut process) == 0 || process != Sys.this_process() { return false }
+    let grip = Sys.marked(window, mark())
+    if grip == 0 { return false }
+    let virtual = bloodmoon.win.capture.get32(l)
+    let scan = bloodmoon.win.capture.get32(l + 4)
+    let flags = bloodmoon.win.capture.get32(l + 8)
+    let stroke = bloodmoon.keys.Stroke { scan, extended: flags & 1 != 0, virtual, down: flags & 0x80 == 0 }
+    if scan == 0 {
+        // A program that types may leave the scan code out.
+        let whole = Sys.map(virtual, 4)
+        stroke.scan = whole & 0xFF
+        stroke.extended = whole & 0xFF00 == 0xE000
+    }
+    let now = bloodmoon.win.capture.now_us()
+    let heard = in_grip<Heard>(grip, { mut g => g.key(stroke, now) })
+    if heard.asked { Sys.wake() }
+    if heard.lock { let _ = Sys.lock() }
+    !heard.stays
+}

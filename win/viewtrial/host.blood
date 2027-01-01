@@ -1,0 +1,129 @@
+/// The host for a test machine. Its pictures are numbers, which only the stand-in decoder there can show, see `vm.sh`. What it is told to press goes into
+/// host.txt and nowhere else: the keys there are made up.
+namespace bloodmoon.win.viewtrial
+
+priv struct Bars { running: bool = false, told: bool = false, config: u16 = 0, frame: u32 = 0, base: u32 = 0, due_us: u64 = 0, looked_us: u64 = 0, size: bloodmoon.picture.Size, status: Vec<bloodmoon.wire.HostStatus>, quiet: bool = false }
+priv fn new_bars() -> std.sync.Shared<std.sync.Mutex<Bars>> { std.sync.Shared.new_mutex<Bars>(Bars { size: bloodmoon.picture.Size { width: 1280, height: 720 }, status: [] }) }
+
+/// 20 pictures a second. host-do.txt: `locked`, `showing`, `quiet` for no more pictures, `size W H`.
+layer BarSource(folder: str, sharp: bool): bloodmoon.seams.HostSource needs { bloodmoon.seams.PacketClock, std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<Bars>> = new_bars()
+    fn start(_wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } {
+        std.sync.Shared.with_mutex<Bars, ()>(state, { mut s =>
+            s.running = true
+            s.told = false
+            s.config += 1
+            s.base = 0
+        })
+    }
+    fn next(_wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        obey(state, folder, now)
+        std.sync.Shared.with_mutex<Bars, Option<bloodmoon.seams.SourceEvent>>(state, { mut s => s.next(now, sharp) })
+    }
+    fn build_on(last_good: u32) { std.sync.Shared.with_mutex<Bars, ()>(state, { mut s => s.base = last_good }) }
+    fn set_bitrate(_bits_per_second: u32) { () }
+    fn hold(_on: bool) { () }
+    fn stop() { std.sync.Shared.with_mutex<Bars, ()>(state, { mut s => s.running = false }) }
+}
+
+priv fn Bars.next(mut s: Bars, now: u64, sharp: bool) -> Option<bloodmoon.seams.SourceEvent> {
+    if !s.running { return .None }
+    if !s.status.is_empty() { return if s.status.try_remove(0) is .Some(x) { .Some(.Status(x)) } else { .None } }
+    if !s.told {
+        s.told = true
+        return .Some(.Stream(bloodmoon.wire.StreamConfig {
+            config: s.config, codec: if sharp { .Hevc444 } else { .Hevc420 }, size: s.size, screen: s.size, rate: 20,
+            color: bloodmoon.picture.Color { matrix: .Bt709, range: .Limited, transfer: .Srgb },
+        }))
+    }
+    if s.quiet || now < s.due_us { return .None }
+    s.due_us = now + 50_000
+    s.frame += 1
+    let base = s.base
+    s.base = s.frame
+    let data: Vec<u8> = []
+    data.push_u32_le(s.frame)
+    data.resize_u8(2000, 0)
+    .Some(.Frame(bloodmoon.wire.Frame { config: s.config, frame: s.frame, base, shown_us: now, encoded_us: now, data }))
+}
+
+priv fn new_wheel() -> std.sync.Shared<std.sync.Mutex<(i64, i64)>> { std.sync.Shared.new_mutex<(i64, i64)>((0, 0)) }
+
+/// Writes down what it is told to press. Moves only when something else happens or the wheel turns.
+layer Said(path: str, began: u64): bloodmoon.seams.HostInput needs { std.sys.Fs, bloodmoon.win.capture.Win } {
+    let wheel: std.sync.Shared<std.sync.Mutex<(i64, i64)>> = new_wheel()
+    fn apply(event: bloodmoon.wire.InputEvent) { say(path, began, "$event") }
+    fn motion(m: bloodmoon.wire.Motion) {
+        let turned = std.sync.Shared.with_mutex<(i64, i64), bool>(wheel, { mut w => { let now = (m.scroll_x, m.scroll_y); let new = now != w; w = now; new } })
+        if turned { say(path, began, "wheel ${m.scroll_x} ${m.scroll_y} at ${m.at}") }
+    }
+    fn release_all() { say(path, began, "release all") }
+}
+layer Everybody: bloodmoon.seams.Door { fn admit(_caller: std.sys.IpAddr) -> bloodmoon.seams.Admission { .Allowed { device: "trial" } } }
+layer Until(path: str, began: u64, end_us: u64): bloodmoon.host.Keeper needs { std.sys.Fs, bloodmoon.win.capture.Win } {
+    fn should_stop() -> bool { bloodmoon.win.capture.now_us() > end_us }
+    fn hear(news: bloodmoon.host.News) { if !(news is .Frame { .. } | .Out { .. }) { say(path, began, "$news") } }
+}
+
+/// A real encoder's pictures, and the same orders except `size`.
+layer Steered(folder: str): bloodmoon.seams.HostSource needs { bloodmoon.seams.HostSource, std.sys.Fs, bloodmoon.win.capture.Win } {
+    let state: std.sync.Shared<std.sync.Mutex<Bars>> = new_bars()
+    fn start(wanted: bloodmoon.seams.Wanted) fails { bloodmoon.seams.SourceError } { bloodmoon.seams.HostSource.start(wanted)? }
+    fn next(wait_us: u64) -> Option<bloodmoon.seams.SourceEvent> fails { bloodmoon.seams.SourceError } {
+        obey(state, folder, bloodmoon.win.capture.now_us())
+        let (told, quiet) = std.sync.Shared.with_mutex<Bars, (Option<bloodmoon.wire.HostStatus>, bool)>(state, { mut s => (if s.status.is_empty() { Option<bloodmoon.wire.HostStatus>.None } else { s.status.try_remove(0) }, s.quiet) })
+        if told is .Some(x) { return .Some(.Status(x)) }
+        let e = bloodmoon.seams.HostSource.next(wait_us)?
+        if quiet && e is .Some(.Frame(_)) { return .None }
+        move e
+    }
+    fn build_on(last_good: u32) { bloodmoon.seams.HostSource.build_on(last_good) }
+    fn set_bitrate(bits_per_second: u32) { bloodmoon.seams.HostSource.set_bitrate(bits_per_second) }
+    fn hold(on: bool) { bloodmoon.seams.HostSource.hold(on) }
+    fn stop() { bloodmoon.seams.HostSource.stop() }
+}
+
+/// Reads the orders ten times a second.
+priv fn obey(state: std.sync.Shared<std.sync.Mutex<Bars>>, folder: str, now: u64) needs { std.sys.Fs } {
+    let looks = std.sync.Shared.with_mutex<Bars, bool>(state, { mut s => { let due = now > s.looked_us + 100_000; if due { s.looked_us = now }; due } })
+    if !looks { return }
+    for o in orders("$folder\\host-do.txt") {
+        std.sync.Shared.with_mutex<Bars, ()>(state, { mut s =>
+            match o[0] {
+                "locked" => { s.status.push(.Locked); s.quiet = true }
+                "showing" => { s.status.push(.Showing); s.quiet = false; s.base = 0 }
+                "quiet" => s.quiet = true
+                "size" => { s.size = bloodmoon.picture.Size { width: (std.num.parse_u64(o[1]) ?? 640).to_u32(), height: (std.num.parse_u64(o[2]) ?? 480).to_u32() }; s.told = false; s.config += 1; s.base = 0 }
+                _ => ()
+            }
+        })
+    }
+}
+
+/// `real`: the pictures of the source that is provided. Without it: numbers.
+priv fn host(bell: u64, real: bool, address: str, folder: str, seconds: u64) -> u8
+    needs { std.sys.Fs, std.sys.Random, bloodmoon.win.capture.Win, std.Unsafe, bloodmoon.win.net.Sock, bloodmoon.seams.HostSource } {
+    let at: Result<std.sys.Ipv4Addr, std.Malformed> = try std.sys.Ipv4Addr.parse(address)
+    let .Ok(ip) = at else { return 2 }
+    let began = bloodmoon.win.capture.now_us()
+    let path = "$folder\\host.txt"
+    let to = std.sys.SocketAddr.v4(ip, bloodmoon.product.PORT)
+    let settings = bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420).with(.Hevc444), bits_per_second: 40_000_000 }
+    try {
+        provide { bloodmoon.win.capture.WinClock, Everybody } {
+            provide { bloodmoon.host.DoorHere, Said(path, began), Until(path, began, began + seconds * 1_000_000) } {
+                if real {
+                    provide { bloodmoon.win.net.WinNet(to, bell), Steered(folder) } { let _ = bloodmoon.host.serve(settings, bloodmoon.desk.random(), 100_000)? }
+                } else {
+                    provide { bloodmoon.win.net.WinNet(to, 0), BarSource(folder, false) } { let _ = bloodmoon.host.serve(settings, bloodmoon.desk.random(), 1000)? }
+                }
+            }
+        }
+    } catch {
+        bloodmoon.win.net.NoSocket { code } => { say(path, began, "no socket $code"); return 1 }
+        bloodmoon.seams.NetError.AddressGone => { say(path, began, "the address is gone"); return 1 }
+        bloodmoon.seams.NetError.NotNow | bloodmoon.seams.NetError.Closed => { say(path, began, "the network failed"); return 1 }
+    }
+    0
+}

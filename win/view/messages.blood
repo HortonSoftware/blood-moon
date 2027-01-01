@@ -1,0 +1,128 @@
+/// The messages of `ui`'s window, before `ui` gets them: the pointer over the picture, the window's size, and the end of the focus.
+namespace bloodmoon.win.view
+
+/// Nothing is down any more, and this computer's pointer is back. For the window's thread.
+priv fn let_go(grip: u64) needs { Sys, bloodmoon.win.show.Desk } {
+    let (hidden, held) = in_grip<(bool, bool)>(grip, { mut g => { let held = g.ours != 0; (g.let_go(), held) } })
+    if hidden { arrow() }
+    if held { let _ = Sys.release() }
+}
+priv fn arrow() needs { bloodmoon.win.show.Desk } { let _ = bloodmoon.win.show.Desk.set_cursor(bloodmoon.win.show.Desk.cursor(0, 32_512)) }
+
+/// The lower and the upper half, with their signs.
+priv fn low(n: i64) -> i32 { (n & 0xFFFF).to_i16().to_i32() }
+priv fn high(n: i64) -> i32 { ((n >> 16) & 0xFFFF).to_i16().to_i32() }
+
+/// The buttons in a message's `w`, as `Grip.point` wants them.
+priv fn pressed_in(w: u64) -> u64 { (w & 3) | ((w >> 2) & 0x1C) }
+
+/// What a message says of the pointer. `.None` for all others.
+priv fn doing_of(message: u32, w: u64) -> Option<Doing> {
+    // The side buttons are told by number, and the wheels by steps with a sign.
+    let upper = ((w >> 16) & 0xFFFF).to_i64()
+    let side = upper + 2
+    match message {
+        0x200 => .Some(.Move)
+        // Down, up, and down again as a double click.
+        0x201 | 0x203 => .Some(.Button { number: 0, down: true })
+        0x202 => .Some(.Button { number: 0, down: false })
+        0x204 | 0x206 => .Some(.Button { number: 1, down: true })
+        0x205 => .Some(.Button { number: 1, down: false })
+        0x207 | 0x209 => .Some(.Button { number: 2, down: true })
+        0x208 => .Some(.Button { number: 2, down: false })
+        0x20B | 0x20D => if side == 3 || side == 4 { .Some(.Button { number: side, down: true }) } else { .None }
+        0x20C => if side == 3 || side == 4 { .Some(.Button { number: side, down: false }) } else { .None }
+        0x20A => .Some(.Wheel { x: 0.0, y: upper.to_i16().to_f64() })
+        0x20E => .Some(.Wheel { x: upper.to_i16().to_f64(), y: 0.0 })
+        _ => .None
+    }
+}
+
+/// What `Frame` holds, from Windows itself.
+priv fn read_frame(window: u64, frame: u64) needs { std.Unsafe, Sys, bloodmoon.win.show.Desk } {
+    let inside = bloodmoon.win.show.inside_of(window)
+    let scale = Sys.dpi(window).to_f64() / 96.0
+    let full = is_full(window)
+    in_frame<()>(frame, { mut f => { f.inside = inside; f.scale = scale; f.full = full } })
+}
+/// `ui` takes a window's title bar away for full screen (WS_CAPTION).
+priv fn is_full(window: u64) -> bool needs { bloodmoon.win.show.Desk } { bloodmoon.win.show.Desk.note(window, -16) & 0x00C0_0000 != 0x00C0_0000 }
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_view_message")
+pub fn on_message(window: u64, message: u32, w: u64, l: i64, _id: u64, frame: u64) -> i64 {
+    provide { std.Unsafe, Sys, bloodmoon.win.show.Desk, bloodmoon.win.capture.Win, bloodmoon.win.decode.Win } {
+        if message == LOOK {
+            let sessions = in_frame<u64>(frame, { mut f => f.sessions })
+            provide { WakeBell } { let _ = std.hot.try_with_box_mut<Sessions, ()>(sessions, { mut s => s.work() }) }
+            return 0
+        }
+        // WM_DPICHANGED: `ui` changes the window's size for it, and then the new scale has to be there.
+        if message == 0x02E0 { in_frame<()>(frame, { mut f => f.scale = ((w >> 16) & 0xFFFF).to_f64() / 96.0 }) }
+        // WM_SIZE, but not to nothing, and WM_STYLECHANGED.
+        if (message == 0x05 && w != 1) || message == 0x7D {
+            let full = is_full(window)
+            let inside = bloodmoon.win.show.inside_of(window)
+            in_frame<()>(frame, { mut f => { f.full = full; f.inside = inside } })
+            Sys.wake()
+        }
+        let (grip, inside, scale, full) = in_frame<(u64, bloodmoon.picture.Size, f64, bool)>(frame, { mut f => (f.grip, f.inside, f.scale, f.full) })
+        if grip == 0 { return Sys.usual(window, message, w, l) }
+        if doing_of(message, w) is .Some(doing) { return point(grip, window, message, w, l, doing) }
+        // WM_SETCURSOR over the inside: `ui` would show an arrow again.
+        if message == 0x20 && (l & 0xFFFF) == 1 && in_grip<bool>(grip, { mut g => g.hidden }) {
+            let _ = bloodmoon.win.show.Desk.set_cursor(0)
+            return 1
+        }
+        match message {
+            // WM_ACTIVATE without the focus, and WM_KILLFOCUS.
+            0x06 => if w & 0xFFFF == 0 { let_go(grip) }
+            0x08 => let_go(grip)
+            // WM_CAPTURECHANGED: somebody else has the pointer.
+            0x215 => if l.to_u64() != window { let_go(grip) }
+            // WM_KEYDOWN and WM_SYSKEYDOWN, which the hook should have had. Keys from before the focus come this way too, and then a new hook does no harm.
+            0x100 | 0x104 => if !is_local(w) { in_grip<()>(grip, { mut g => g.lost_hook = g.typing }) }
+            _ => ()
+        }
+        let answer = Sys.usual(window, message, w, l)
+        // WM_SETFOCUS and WM_KEYUP: Caps Lock as Windows has it now.
+        if message == 0x07 || message == 0x101 {
+            let caps = Sys.state(0x14) & 1 != 0
+            in_grip<()>(grip, { mut g => g.caps = caps })
+        }
+        // The picture follows at once, also while the person pulls the window's edge and the program's loop stands still.
+        if message == 0x05 && w != 1 {
+            let (pane, shown, x, y, size) = in_grip<(u64, bool, i32, i32, bloodmoon.picture.Size)>(grip, { mut g =>
+                g.reframe(inside, scale, full)
+                let (x, y, size) = g.room()
+                (g.pane, g.shown, x, y, size)
+            })
+            if shown && size.height != 0 { let _ = bloodmoon.win.show.Desk.place(pane, 1, x, y, size.width.to_i32(), size.height.to_i32(), 0x10) }
+        }
+        answer
+    }
+}
+
+priv fn point(grip: u64, window: u64, message: u32, w: u64, l: i64, doing: Doing) -> i64 needs { Sys, bloodmoon.win.show.Desk } {
+    let (x, y) = (low(l), high(l))
+    if doing is .Wheel { .. } {
+        // These come in the places of the whole desktop.
+        let at = x.to_u32().to_u64() | (y.to_u32().to_u64() << 32)
+        let _ = Sys.to_inside(window, mut at)
+        x = at.to_u32().to_i32()
+        y = (at >> 32).to_u32().to_i32()
+    }
+    let front = Sys.front() == window
+    let found = in_grip<Found>(grip, { mut g => g.point(doing, x, y, pressed_in(w), front) })
+    if found.capture { let _ = Sys.capture(window) }
+    if found.release { let _ = Sys.release() }
+    if found.hide { let _ = bloodmoon.win.show.Desk.set_cursor(0) }
+    if found.show { arrow() }
+    if found.asked { Sys.wake() }
+    if found.passes { return Sys.usual(window, message, w, l) }
+    // A side button that was used says so with a 1.
+    if message >= 0x20B && message <= 0x20D { 1 } else { 0 }
+}
+
+/// Caps Lock, Num Lock, and the keys for volume and media: they always come to the window too.
+priv fn is_local(key: u64) -> bool { key == 0x14 || key == 0x90 || (key >= 0xA6 && key <= 0xB7) }

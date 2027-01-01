@@ -4,7 +4,7 @@ Package {
     deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.win.capture", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
-            "WSAStartup", "WSASocketW", "WSAIoctl", "WSAEventSelect", "WSAGetLastError", "bind", "closesocket", "recvfrom", "sendto",
+            "WSAStartup", "WSASocketW", "WSAIoctl", "WSAEventSelect", "WSAGetLastError", "bind", "connect", "closesocket", "recvfrom", "sendto",
             "setsockopt",
         ]
         windows: Link { libs: ["ws2_32"] }

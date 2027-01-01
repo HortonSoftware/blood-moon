@@ -67,3 +67,30 @@ test "an address that isn't this computer's is noticed, and nothing is reported 
         assert !Addresses.changed()
     }
 }
+
+@target(os: "windows")
+test "the end that watches hears its host and nobody else" {
+    provide { std.sys.Host, std.Unsafe, Sock, bloodmoon.win.capture.Win } {
+        let host = std.sys.SocketAddr.localhost(24_874)
+        let event = new_event()
+        defer close_handle(event)
+        let there = open(host, event)?
+        defer shut(there)
+        let stranger = open(std.sys.SocketAddr.localhost(24_875), event)?
+        defer shut(stranger)
+        provide { HostNet(host) } {
+            let into: Vec<u8> = []
+            bloodmoon.seams.PacketNet.send(host, [1, 2])?
+            let _ = bloodmoon.win.capture.Win.wait(event, 1000)
+            let .Some(from) = take(there, mut into)? else { assert false; return () }
+            assert into == [1u8, 2]
+            let .Some(back) = address_bytes(from) else { fail std.NotFound {} }
+            assert Sock.send(stranger, [9u8], 1, 0, back, ADDRESS_LEN) == 1
+            assert bloodmoon.seams.PacketNet.receive(mut into, 50_000)? is .None
+            assert Sock.send(there, [7u8], 1, 0, back, ADDRESS_LEN) == 1
+            assert bloodmoon.seams.PacketNet.receive(mut into, 1_000_000)? == .Some(host)
+            assert into == [7u8]
+            assert (try bloodmoon.seams.PacketNet.send(std.sys.SocketAddr.localhost(24_875), [1])) is .Err(.NotNow)
+        }
+    }
+}

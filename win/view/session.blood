@@ -1,0 +1,39 @@
+/// The thread of one session: network, decoder and drawing. It ends when its board says closed, or when the session is over.
+namespace bloodmoon.win.view
+
+/// What a thread gets.
+@derive(Copy) @repr(C)
+pub struct Post { pub job: bloodmoon.desk.Job, pub grip: u64, pub window: u64 }
+
+/// The window's side says closed there.
+priv layer OnBoard(board: u64): bloodmoon.desk.Showing { fn is_closed() -> bool { bloodmoon.win.show.Board.look(board).closed } }
+
+priv fn run(j: bloodmoon.desk.Job) needs {
+    std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
+    bloodmoon.view.Watcher, bloodmoon.desk.Bell, std.sys.Stdio
+} {
+    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(bloodmoon.desk.settings(j), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
+    match watched {
+        .Ok(r) => if j.how >= bloodmoon.desk.MEASURE { std.sys.Stdio.eprintln(r.text()) }
+        .Err(_) => bloodmoon.desk.post(j.mail, .NoNetwork { session: j.session })
+    }
+}
+
+@target(os: "windows")
+@c_fn("bloodmoon_win_view_session")
+pub fn session_entry(at: u64) -> u32 {
+    provide { std.Unsafe, Sys, std.sys.Random.Live, std.sys.SystemStdio, bloodmoon.win.capture.Win, bloodmoon.win.net.Sock, bloodmoon.win.show.Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com } {
+        let j = std.ffi.MutPtr.from_raw<Post>(at).read().job
+        bloodmoon.win.capture.raise_this_thread()
+        provide { WakeBell, bloodmoon.win.capture.WinClock } {
+            try {
+                provide {
+                    bloodmoon.win.net.HostNet(bloodmoon.desk.host_of(j)), bloodmoon.win.show.WinSink(.Inside { window: j.place, board: j.board })
+                    bloodmoon.hands.WindowInput(j.inbox), OnBoard(j.board)
+                } { provide { bloodmoon.desk.Reporter(j) } { run(j) } }
+            } catch { bloodmoon.win.net.NoSocket { .. } => bloodmoon.desk.post(j.mail, .NoNetwork { session: j.session }) }
+            bloodmoon.desk.say_over(j)
+        }
+    }
+    0
+}
