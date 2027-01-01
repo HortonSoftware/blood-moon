@@ -38,7 +38,7 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.div(class: "state") { v =>
                 v.p { v => plate(mut v, "#download", "Download") }
                 v.p { v =>
-                    v.text("version 0.4.0, ")
+                    v.text("version 0.4.1, ")
                     hot(mut v, "an early one.")
                     v.text(" free, and open source.")
                 }
@@ -167,7 +167,7 @@ fn page(wasm: str, mut v: web.View<()>) {
         v.section(id: "today") { v =>
             v.div { v =>
                 v.h2 { v => v.text("Where it stands") }
-                v.p(class: "day") { v => v.text("version 0.4.0, on January 1, 2027.") }
+                v.p(class: "day") { v => v.text("version 0.4.1, on January 1, 2027.") }
             }
             v.ul(class: "stand") { v => for i in 0..STAND.len() { v.li { v =>
                 picture(mut v, "phase-${STAND[i].0}", "", press.phase(press.LIT[STAND[i].0]), 2, "")
