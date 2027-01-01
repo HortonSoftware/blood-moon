@@ -148,6 +148,7 @@ priv const NO_CELL: ScreenCell = ScreenCell { number: 0, label: 0, left: 0, top:
 priv struct Card { number: u64, can: u32 }
 
 /// Addresses of the shared memory, its lock and its events.
+@sealed
 @derive(Copy) @repr(C)
 pub struct Room {
     lock: u64,

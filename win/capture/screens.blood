@@ -1,7 +1,8 @@
 /// The screens of this computer: which there are, where they lie on the desktop, and which of them can be shown.
 namespace bloodmoon.win.capture
 
-/// One screen, with what it takes to open it again.
+/// One screen, with what it takes to open it again. Only `find_screens` makes one.
+@sealed
 @derive(Copy, Eq, Show)
 pub struct ScreenAt {
     pub info: bloodmoon.wire.ScreenInfo,

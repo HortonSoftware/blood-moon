@@ -3,6 +3,7 @@
 namespace bloodmoon.win.encode
 
 /// One NVENC session for one size and codec. One thread at a time. Every number is an address.
+@sealed
 pub struct Encoder {
     api: u64,
     session: u64,
