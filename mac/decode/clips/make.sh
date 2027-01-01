@@ -54,4 +54,8 @@ still lines444 "color=black:size=640x360,format=gbrp,geq=r='255*mod(X,2)':g=0:b=
 #   -f lavfi -i "testsrc2=size=640x360:rate=60,scale=out_color_matrix=bt709:out_range=tv,format=nv12"   (or format=bgr0)
 #   -c:v hevc_nvenc -preset p3 -tune ull -zerolatency 1 -delay 0 -bf 0 -g 300 -rc cbr -b:v 2M -frames:v 12
 #   for 4:4:4 also: -rgb_mode yuv444 -profile:v rext, which gives BT.601 in the limited range
-for n in nvenc nvenc444; do if [ -f "$out/$n.clip" ]; then sums $n hevc; fi; done
+
+# apple.clip and apple444.clip come from the encoder of an M5 Max with macOS 27.2.1, and aren't made here:
+#   docs/design-time/apple_clip.m: apple_clip apple.clip 640 360 27 2000000 repair=20:17 key=24   (and 444 for the other one)
+# Frame 20 is made for a viewer that has nothing after frame 17, and builds on frame 15. Frame 24 is a complete picture on request.
+for n in nvenc nvenc444 apple apple444; do if [ -f "$out/$n.clip" ]; then sums $n hevc; fi; done

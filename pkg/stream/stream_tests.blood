@@ -144,6 +144,55 @@ test "a file is cut into its frames" {
     for i in 0..9 { assert h.plan(all[cut[i].from..cut[i].to])?.poc == i.to_i32() }
 }
 
+/// Frames 1 to 27 without those from `lost` to `back`: what each one was made from, 0 for nothing. 99 for one that builds on a picture that isn't there.
+priv fn made_from(data: Vec<u8>, lost: u64, back: u64) -> Vec<u64> fails { StreamError } {
+    let h = Hevc.new()
+    let in_slot: Vec<u64> = Vec.filled(64, 0u64)
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    for f in frames(data) {
+        n += 1
+        if n >= lost && n <= back { continue }
+        out.push(try {
+            let p = h.plan(data[f.from..f.to])?
+            let used: Vec<u64> = []
+            for list in [p.before, p.after, p.long] { for i in list { used.push(in_slot[p.refs[i.to_u64()].slot.to_u64()]) } }
+            in_slot[p.slot.to_u64()] = n
+            if used.is_empty() { if p.entry && p.instant && p.intra { 0u64 } else { 98 } } else if used.len() == 1 { used[0] } else { 97 }
+        } catch {
+            StreamError.NoReference => 99u64
+            _ => ?
+        })
+    }
+    out
+}
+
+test "a clip of Apple's encoder is understood, and each frame names what it is made from" {
+    provide { std.sys.Host } {
+        for (name, chroma) in [("apple", 1u32), ("apple444", 3u32)] {
+            let data = std.sys.Fs.read("mac/decode/clips/$name.clip")?
+            let first = frames(data)[0]
+            let h = Hevc.new()
+            let p = h.plan(data[first.from..first.to])?
+            let s = p.sps
+            assert s.chroma == chroma && s.luma_bits == 8 && s.chroma_bits == 8
+            assert s.width == 640 && s.height == 368 && s.shown == bloodmoon.picture.Size { width: 640, height: 360 }
+            // sRGB's curve, and BT.709 for the rest, in the limited range: what a host announces.
+            assert s.color == Option.Some(StatedColor { primaries: 1, transfer: 13, matrix: 1, full: false })
+            assert s.keep == 12 && p.slots == 12 + SPARE_SLOTS
+            // What Apple calls long-term is an ordinary picture that is kept for longer.
+            assert !s.long_allowed && p.slices.len() == 1
+
+            // Frame 20 was asked for when everything after frame 17 was lost, frame 24 to be complete.
+            let whole = made_from(data, 0, 0)?
+            assert whole == [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 15, 20, 21, 22, 0, 24, 25, 26]
+            assert made_from(data, 18, 19)? == [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 15, 20, 21, 22, 0, 24, 25, 26]
+            // Without the frame that the repair builds on, only the complete picture helps.
+            assert made_from(data, 15, 19)? == [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 99, 99, 99, 99, 0, 24, 25, 26]
+        }
+    }
+}
+
 test "start codes and the bytes that keep them apart" {
     assert units(b"\x00\x00\x01\x40\x01\x05\x00\x00\x00\x01\x42\x01\x06") == [Span { from: 3, to: 6 }, Span { from: 10, to: 13 }]
     assert units(b"").is_empty() && units(b"\x00\x00\x01").is_empty() && units(b"\x00\x00\x01\x40").is_empty()

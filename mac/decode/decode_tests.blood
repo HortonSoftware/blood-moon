@@ -114,6 +114,28 @@ test "what an NVIDIA card encodes is decoded to the same bytes, in both kinds of
 }
 
 @target(os: "macos")
+test "what Apple's encoder makes is decoded to the same bytes, also after a loss that it mended" {
+    provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
+        for (name, codec) in [("apple", bloodmoon.wire.Codec.Hevc420), ("apple444", bloodmoon.wire.Codec.Hevc444)] {
+            let c = clip(name, false)?
+            let s = stream(codec, 640, 360)
+            s.color.transfer = .Srgb
+            let d = Decoder.open(s)?
+            defer Decoder.close(move d)
+            assert c.frames.len() == 27 && c.sums.len() == 27
+            for i in 0..27u64 {
+                let n = i.to_u32() + 1
+                // Frames 18 and 19 never arrive. Frame 20 builds on frame 15, and frame 24 on nothing.
+                if n == 18 || n == 19 { continue }
+                let base: u32 = if n == 20 { 15 } else if n == 24 { 0 } else { n - 1 }
+                assert outcome(mut d, frame(n, base, c.frames[i])) == .Ok(c.sums[i])
+            }
+            assert d.in_hardware() && d.last_good() == 27
+        }
+    }
+}
+
+@target(os: "macos")
 test "H.264 pictures are the same bytes as a software decode" {
     provide { std.sys.Host, std.Unsafe, Media, Peek, HostTime, MacClock } {
         assert matches("plain264", stream(.H264, 640, 360), .Nv12)? == 12

@@ -2,5 +2,6 @@
 Package {
     name: "bloodmoon.stream"
     caps: []
+    test_caps: [.Fs]
     deps: [Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.picture" }]
 }
