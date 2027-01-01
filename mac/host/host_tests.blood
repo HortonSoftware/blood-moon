@@ -206,6 +206,73 @@ test "a new version takes the old host's place, and only after launchd let go of
     }
 }
 
+test "a key that may be down is named after an orderly end too, and when nobody is connected any more" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        for forced in [true, false] {
+            let w = window(0)
+            let _ = w.round(0)
+            w.turn(true, 0)
+            let .Some(held) = hold(AT) else { assert false; return }
+            // The permission went away while a key was down, and the viewer left.
+            assert put_status(AT, Status { at: S, version: "2.0.0", said: .Missing(.Keys), key_down: true })
+            assert w.round(S).sharing().line.contains("key")
+            w.turn(false, 2 * S)
+            if forced { let _ = w.round(7 * S); held.drop() } else { held.drop(); let _ = w.round(3 * S) }
+            let gone = w.round(8 * S).sharing()
+            assert !gone.on && gone.warns && gone.line.contains("key")
+            // Turned on again, the next host looks by itself.
+            w.turn(true, 9 * S)
+            assert w.round(9 * S).sharing().line == "Starting"
+            w.turn(false, 10 * S)
+            let _ = w.round(10 * S)
+            // What an old host left behind isn't said of a later one.
+            assert !w.round(11 * S).sharing().warns
+        }
+    }
+}
+
+test "a host that can't be renewed isn't starting for ever" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let old = window(0, "1.0.0")
+        let _ = old.round(0)
+        old.turn(true, 0)
+        // launchd doesn't let go of the old one, and the old host has ended.
+        Asked.refuse(true)
+        let w = window(S)
+        assert w.round(S).sharing().line == "Starting" && w.round(16 * S).sharing().line == "Starting"
+        assert w.round(16 * S + 1).sharing().line == "Doesn't start"
+        // It hangs and launchd doesn't end it.
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(S, .Ready, "1.0.0")
+        assert w.round(17 * S).sharing().line == "Doesn't answer"
+        held.drop()
+        Asked.refuse(false)
+        let _ = w.round(30 * S)
+        assert wish(AT) == .On && w.round(30 * S).sharing().line == "Starting"
+    }
+}
+
+test "only the new version's own word counts after an update" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        // launchd started the program that was there before.
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(S, .Ready, "1.0.0")
+        assert w.round(S).sharing().line == "Doesn't answer" && w.round(S).sharing().warns
+        says(S, .Ready)
+        assert w.round(S).sharing().line == "Ready while unlocked"
+        // A newer one that is only looked at from its disk image takes nobody's place.
+        let image = window(S, "3.0.0", false)
+        assert image.round(S).sharing().line == "Ready while unlocked"
+        held.drop()
+    }
+}
+
 test "switched off under Login Items the window asks for that" {
     provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
         std.sys.Fs.make_dir_all("/home")?

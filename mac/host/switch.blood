@@ -42,7 +42,7 @@ pub struct Switch {
     /// When the host was last seen, or launchd was asked for it.
     priv seen: u64,
     priv no_owner: bool,
-    /// The last host was ended by force while it may have held keys.
+    /// The last host was ended by force while it may have held keys, or said at its end that one may be down.
     priv forced: bool,
     /// The wish wasn't `off` in the last round.
     priv wanted: bool,
@@ -94,7 +94,9 @@ pub fn Switch.round(mut w: Switch, now: u64) -> bloodmoon.app.MacHost needs { st
     w.wanted = on
     let told = status(w.folder)
     let said: Option<bloodmoon.app.Said> = .None
-    if w.step is .Renewing { .. } { said = .Some(.Starting) } else if told is .Some(s) && s.is_new(now) { said = .Some(s.said.clone()) }
+    if w.step is .Renewing { since } && now - since <= START_NS { said = .Some(.Starting) }
+    // After an update launchd may still have started the old program, so only our own version's word counts. A disk image takes nobody's place.
+    else if told is .Some(s) && s.is_new(now) && (s.version == w.version || !w.in_place) { said = .Some(s.said.clone()) }
     let stopping = w.step is .Stopping { .. }
     bloodmoon.app.MacHost {
         // While the wish can't be written, the host may come back.
@@ -123,10 +125,11 @@ priv fn Switch.stop(mut w: Switch, since: u64, now: u64) needs { std.sys.Fs, Age
     if wish(w.folder) != .Off && !put_wish(w.folder, .Off) { return }
     let alive = is_running(w.folder)
     if alive && (now - since < GOODBYE_NS || now < w.not_before) { return }
-    // Without anybody at it, it holds nothing.
-    let may_hold = match status(w.folder) { .Some(s) => s.said is .Connected(_), .None => true }
+    // Without anybody at it, it holds nothing but what it couldn't let go of. That outlives an orderly end too, and there is no next host to look.
+    let may_hold = match status(w.folder) { .Some(s) => if alive { s.said is .Connected(_) || s.key_down } else { s.key_down && s.is_new(now) }, .None => alive }
+    if !alive { w.forced = may_hold }
     if Agent.unregister() {
-        w.forced = alive && may_hold
+        w.forced = may_hold
         w.step = .Rest
     } else if alive { w.not_before = now + GOODBYE_NS }
     // Without a host the next window does it, and one that launchd starts meanwhile reads the wish and ends.
@@ -136,7 +139,6 @@ priv fn Switch.stop(mut w: Switch, since: u64, now: u64) needs { std.sys.Fs, Age
 priv fn Switch.renew(mut w: Switch, since: u64, now: u64) needs { std.sys.Fs, Agent } {
     // Stopped in the menu bar meanwhile.
     if wish(w.folder) == .Off { w.step = .Stopping { since: now }; return }
-    w.seen = now
     if now < w.not_before || (is_running(w.folder) && now - since < GOODBYE_NS) { return }
     // Only after launchd's answer may it be registered again.
     if !Agent.unregister() { w.not_before = now + GOODBYE_NS; return }
