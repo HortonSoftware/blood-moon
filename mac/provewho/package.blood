@@ -1,0 +1,7 @@
+/// Mac: asks the real Tailscale of this Mac through the host's own code, and measures. Not part of the product.
+Package {
+    name: "bloodmoon.mac.provewho"
+    entry: "bloodmoon.mac.provewho.main"
+    deps: [Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.who", allow_ffi: true }]
+    ffi: Ffi {}
+}

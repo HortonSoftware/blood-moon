@@ -45,12 +45,15 @@ pub struct Reply {
 
 pub service MacEnds {
     /// Sends `request` and gives all that comes until the other end closes, at most `REPLY_LEN` bytes, else `.TooLong`, and after at most
-    /// `ANSWER_MS`, else `.TooSlow`. `.Missing` only when nobody listens there.
-    fn ask(at: End, request: [u8]) -> Reply fails { NoAnswer };
+    /// `ms`, else `.TooSlow`. `.Missing` only when nobody listens there.
+    fn ask(at: End, request: [u8], ms: u64) -> Reply fails { NoAnswer };
 }
 
-/// Whether the program at `path` is signed by Tailscale's own team.
-pub service Signed { fn is_tailscale(path: str) -> bool; }
+pub service Signed {
+    /// `.None` unless the program at `path` is signed by Tailscale's own team. Else what tells it and its place from everything else: two equal ones mean
+    /// that nothing else was at `path` in between, not even for a moment.
+    fn mark(path: str) -> Option<Vec<u8>>;
+}
 
 pub const MAC_SOCKET: str = "/var/run/tailscaled.socket"
 pub const MAC_FOLDER: str = "/Library/Tailscale"
@@ -62,22 +65,45 @@ pub const MAC_TOOL: str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 priv enum Way { Socket, Port { port: u16, password: str }, Tool }
 
 /// The first of the three kinds that is there. Each round begins with `status?peers=false`. What is asked after it goes the same way, and has no
-/// answer when that way has changed. So two Tailscales never answer one round together. One thread uses it.
-pub layer MacApi: LocalApi needs { MacFiles, MacEnds, Signed, std.sys.Process } {
-    let round: std.sync.Shared<std.sync.Mutex<Option<Way>>> = std.sync.Shared.new_mutex<Option<Way>>(.None)
+/// answer when that way has changed. So two Tailscales never answer one round together. And after `ROUND_MS` a round has no more answers, however
+/// each single one came. One thread uses it.
+pub layer MacApi: LocalApi needs { MacFiles, MacEnds, Signed, std.sys.Process, std.sys.Clock } {
+    let round: std.sync.Shared<std.sync.Mutex<Option<Round>>> = std.sync.Shared.new_mutex<Option<Round>>(.None)
     fn get(path: str) -> Vec<u8> fails { NoAnswer } {
         let .Some(question) = read_path(path) else { fail .NotAsked }
-        if question == .Devices { return ask_first(question)?.1 }
-        if question == .Status {
-            std.sync.Shared.with_mutex<Option<Way>, ()>(round, { mut r => r = .None })
-            let (way, reply) = ask_first(question)?
-            std.sync.Shared.with_mutex<Option<Way>, ()>(round, { mut r => r = .Some(way.clone()) })
-            return reply
+        let fresh = std.sys.Clock.now() + ROUND_MS * 1_000_000
+        if question == .Devices {
+            let (_, reply) = ask_first(question, fresh)?
+            return in_time(reply, fresh)?
         }
-        let .Some(way) = std.sync.Shared.with_mutex<Option<Way>, Option<Way>>(round, { mut r => r.clone() }) else { fail .Untrusted }
-        if way is .Port { .. } && find_port()? != .Some(way.clone()) { fail .Untrusted }
-        ask_way(way, question)?
+        if question == .Status {
+            std.sync.Shared.with_mutex<Option<Round>, ()>(round, { mut r => r = .None })
+            let (way, reply) = ask_first(question, fresh)?
+            let said = in_time(reply, fresh)?
+            std.sync.Shared.with_mutex<Option<Round>, ()>(round, { mut r => r = .Some(Round { way: way.clone(), until: fresh }) })
+            return said
+        }
+        let .Some(now) = std.sync.Shared.with_mutex<Option<Round>, Option<Round>>(round, { mut r => r.clone() }) else { fail .Untrusted }
+        if now.way is .Port { .. } && find_port()? != .Some(now.way.clone()) { fail .Untrusted }
+        in_time(ask_way(now.way, question, now.until)?, now.until)?
     }
+}
+
+/// How long one round may take in all, with the look at the signature.
+pub const ROUND_MS: u64 = 2000
+
+@derive(Eq)
+priv struct Round { way: Way, until: u64 }
+
+/// How long the next answer may take.
+priv fn answer_ms(until: u64) -> u64 needs { std.sys.Clock } fails { NoAnswer } { std.num.min(ms_until(until)?, ANSWER_MS) }
+
+/// An answer that came too late is none.
+priv fn in_time(reply: [u8], until: u64) -> Vec<u8> needs { std.sys.Clock } fails { NoAnswer } {
+    let _ = ms_until(until)?
+    let out: Vec<u8> = []
+    out.push_bytes(reply)
+    out
 }
 
 /// All that we ever ask Tailscale.
@@ -123,36 +149,36 @@ priv fn words_of(q: Question) -> Vec<str> {
 }
 
 /// Goes on to the next kind only when nobody is there. Any other fault is the end of the question.
-priv fn ask_first(q: Question) -> (Way, Vec<u8>) needs { MacFiles, MacEnds, Signed, std.sys.Process } fails { NoAnswer } {
-    if ask_if_there(.Socket, q)? is .Some(reply) { return (.Socket, reply.clone()) }
+priv fn ask_first(q: Question, until: u64) -> (Way, Vec<u8>) needs { MacFiles, MacEnds, Signed, std.sys.Process, std.sys.Clock } fails { NoAnswer } {
+    if ask_if_there(.Socket, q, until)? is .Some(reply) { return (.Socket, reply.clone()) }
     if find_port()? is .Some(way) {
-        if ask_if_there(way, q)? is .Some(reply) { return (way.clone(), reply.clone()) }
+        if ask_if_there(way, q, until)? is .Some(reply) { return (way.clone(), reply.clone()) }
     }
-    (.Tool, ask_way(.Tool, q)?)
+    (.Tool, ask_way(.Tool, q, until)?)
 }
 
 /// `.None` when nobody is there.
-priv fn ask_if_there(way: Way, q: Question) -> Option<Vec<u8>> needs { MacEnds, Signed, std.sys.Process } fails { NoAnswer } {
-    try { .Some(ask_way(way, q)?) } catch {
+priv fn ask_if_there(way: Way, q: Question, until: u64) -> Option<Vec<u8>> needs { MacEnds, Signed, std.sys.Process, std.sys.Clock } fails { NoAnswer } {
+    try { .Some(ask_way(way, q, until)?) } catch {
         NoAnswer.Missing => .None
         _ => ?
     }
 }
 
-priv fn ask_way(way: Way, q: Question) -> Vec<u8> needs { MacEnds, Signed, std.sys.Process } fails { NoAnswer } {
+priv fn ask_way(way: Way, q: Question, until: u64) -> Vec<u8> needs { MacEnds, Signed, std.sys.Process, std.sys.Clock } fails { NoAnswer } {
     match way {
         .Socket => {
-            let reply = MacEnds.ask(.Path(MAC_SOCKET.clone()), request(q, ""))?
+            let reply = MacEnds.ask(.Path(MAC_SOCKET.clone()), request(q, ""), answer_ms(until)?)?
             // Here the system always knows whose the other end is.
             if reply.from != .Some(0) { fail .Untrusted }
             short(reply.bytes)?
         }
         .Port { port, password } => {
-            let reply = MacEnds.ask(.Port(port), request(q, basic(password)))?
+            let reply = MacEnds.ask(.Port(port), request(q, basic(password)), answer_ms(until)?)?
             if reply.from is .Some(who) && who != 0 { fail .Untrusted }
             short(reply.bytes)?
         }
-        .Tool => ask_tool(q)?
+        .Tool => ask_tool(q, until)?
     }
 }
 
@@ -207,15 +233,15 @@ priv fn system_thing(path: str, kind: ThingKind, or_denied: bool) -> Option<Vec<
 }
 
 /// The program's answer has no HTTP around it. Only when it ended well does it get the line that `body` wants to see.
-priv fn ask_tool(q: Question) -> Vec<u8> needs { Signed, std.sys.Process } fails { NoAnswer } {
-    if !Signed.is_tailscale(MAC_TOOL) { fail .Untrusted }
+priv fn ask_tool(q: Question, until: u64) -> Vec<u8> needs { Signed, std.sys.Process, std.sys.Clock } fails { NoAnswer } {
+    let .Some(before) = Signed.mark(MAC_TOOL) else { fail .Untrusted }
     let c = std.sys.command(MAC_TOOL)
     for w in words_of(q) { std.sys.arg(mut c, w) }
     // Nothing of our own surroundings goes along. The first one makes the app's program its command line.
     let env: Vec<str> = ["TAILSCALE_BE_CLI=1", "PATH=/usr/bin:/bin"]
     c.env = .Some(env)
     c.stderr = .Null
-    std.sys.timeout(mut c, ANSWER_MS * 1_000_000)
+    std.sys.timeout(mut c, answer_ms(until)? * 1_000_000)
     let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
     match move ran {
         .Ok(o) => {
@@ -224,6 +250,8 @@ priv fn ask_tool(q: Question) -> Vec<u8> needs { Signed, std.sys.Process } fails
                 if code != 0 { fail .Broken { code: code.to_u32() } }
             } else { fail .Broken { code: 0 } }
             if o.stdout.len() > REPLY_LEN { fail .TooLong }
+            // Still the program that was looked at, and not one that was there only while it ran.
+            if Signed.mark(MAC_TOOL) != .Some(before.clone()) { fail .Untrusted }
             std.bytes.of_str("HTTP/1.0 200 OK\r\n\r\n${o.stdout}")
         }
         .Err(e) => match e.kind {

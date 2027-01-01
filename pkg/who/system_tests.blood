@@ -1,0 +1,272 @@
+/// The layers that touch a Mac's system, against files, sockets and programs of this test's own. Tailscale isn't asked.
+namespace bloodmoon.who
+
+/// The other end of a connection.
+priv shareable extern service MacServer {
+    fn bind(s: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn listen(s: i32, waiting: i32) -> i32 fails { std.os.Errno } = "listen"
+    fn accept(s: i32, address: u64, len: u64) -> i32 fails { std.os.Errno } = "accept"
+    fn name(s: i32, @ptr mut address: [u8], mut len: u32) -> i32 = "getsockname"
+}
+
+priv fn listen_at(at: End) -> i32 needs { MacSys, MacServer } fails { NoAnswer, std.os.Errno } {
+    let address = address_of(at)?
+    let s = MacSys.socket(address[1].to_i32(), 1, 0)?
+    let _ = MacServer.bind(s, address, address.len().to_u32())?
+    let _ = MacServer.listen(s, 8)?
+    s
+}
+priv fn port_of(s: i32) -> u16 needs { MacServer } {
+    let address = Vec.filled<u8>(16, 0)
+    let len: u32 = 16
+    let _ = MacServer.name(s, mut address, mut len)
+    address[2].to_u16() * 256 + address[3].to_u16()
+}
+
+/// Waits for one caller, reads what it asks, says `reply` `times` times with a pause before each, stays for `hold_ms`, and closes.
+priv fn answer_one(s: i32, reply: [u8], times: u64, pause_ms: u64, hold_ms: u64) -> Vec<u8> needs { MacSys, MacServer, std.sys.Clock } {
+    let heard: Vec<u8> = []
+    let got: Result<i32, std.os.Errno> = try MacServer.accept(s, 0, 0)
+    let .Ok(c) = got else { return heard }
+    let _ = MacSys.option(c, 0xffff, 0x1022, [1, 0, 0, 0], 4)
+    let part = Vec.filled<u8>(1000, 0)
+    let n: Result<i64, std.os.Errno> = try MacSys.receive(c, mut part, 0)
+    if n is .Ok(k) { heard.push_bytes(part[..k.to_u64()]) }
+    for _i in 0..times {
+        if pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64())) }
+        let at: u64 = 0
+        while at < reply.len() {
+            let sent: Result<i64, std.os.Errno> = try MacSys.send(c, reply[at..], 0)
+            let .Ok(k) = sent else { break }
+            at += k.to_u64()
+        }
+    }
+    std.sys.Clock.sleep(std.time.millis(hold_ms.to_i64()))
+    shut(c)
+    heard
+}
+
+/// What a pretend service is asked, what comes back, and after how many milliseconds.
+priv fn talk(s: i32, at: End, reply: [u8], times: u64, pause_ms: u64, hold_ms: u64, ms: u64) -> (Vec<u8>, Result<Reply, NoAnswer>, u64)
+    needs { MacSys, MacServer, MacEnds, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let other = fork { answer_one(s, reply, times, pause_ms, hold_ms) }
+        let began = std.sys.Clock.now()
+        let got: Result<Reply, NoAnswer> = try MacEnds.ask(at, std.bytes.of_str("hello"), ms)
+        let took = (std.sys.Clock.now() - began) / 1_000_000
+        (std.tasks.Task.join_ok(move other), got, took)
+    }
+}
+
+@target(os: "macos")
+test "an answer from a Mac's socket or port is whole, in time, and says whose the socket is" {
+    provide { std.sys.Host, MacSys, MacServer, SystemEnds, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "bm-who")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = std.r#test.TempDir.join(dir, "s")?
+        // No room for the name of a socket: nothing is known about it.
+        assert (try MacEnds.ask(.Path("/tmp/${"a".repeat(104)}"), [1], 1000)) is .Err(.NotAsked)
+        // Nobody there, then a file that isn't a socket.
+        assert (try MacEnds.ask(.Path(path.clone()), [1], 1000)) is .Err(.Missing)
+        std.sys.Fs.write(path, [1])?
+        assert (try MacEnds.ask(.Path(path.clone()), [1], 1000)) is .Err(.Broken { .. })
+        std.sys.Fs.remove(path)?
+        let long = Vec.filled<u8>(100_000, 65)
+        let sock = listen_at(.Path(path.clone()))?
+        let port = listen_at(.Port(0))?
+        let number = port_of(port)
+        let me = who_runs()
+        for (s, at) in [(sock, End.Path(path.clone())), (port, End.Port(number))] {
+            let (heard, got, _) = talk(s, at, long, 1, 0, 0, 5000)
+            assert heard == std.bytes.of_str("hello")
+            let .Ok(r) = move got else { assert false; continue }
+            assert r.bytes == long
+            // A socket of this test belongs to whoever runs it, which isn't root. A port belongs to nobody that the system names.
+            assert if at is .Path(_) { r.from is .Some(u) && u == me } else { r.from is .None }
+            // In pieces, and nothing at all.
+            let (_, got, _) = talk(s, at, [66, 67], 5, 20, 0, 5000)
+            assert got is .Ok(r) && r.bytes == [66, 67, 66, 67, 66, 67, 66, 67, 66, 67]
+            let (_, got, _) = talk(s, at, [], 1, 0, 0, 5000)
+            assert got is .Ok(r) && r.bytes.is_empty()
+            // It doesn't hang up, or goes on talking a little at a time.
+            let (_, got, took) = talk(s, at, [66], 1, 0, 1200, 300)
+            assert got is .Err(.TooSlow) && took >= 300 && took < 1100
+            let (_, got, took) = talk(s, at, [66], 30, 40, 0, 300)
+            assert got is .Err(.TooSlow) && took >= 300 && took < 1100
+            let most = Vec.filled<u8>(REPLY_LEN, 65)
+            let (_, got, _) = talk(s, at, most, 1, 0, 0, 5000)
+            assert got is .Ok(r) && r.bytes.len() == REPLY_LEN
+            most.push(65)
+            let (_, got, _) = talk(s, at, most, 1, 0, 0, 5000)
+            assert got is .Err(.TooLong)
+            shut(s)
+        }
+        // What is left when a service has ended.
+        assert (try MacEnds.ask(.Path(path.clone()), [1], 1000)) is .Err(.Missing)
+        assert (try MacEnds.ask(.Port(number), [1], 1000)) is .Err(.Missing)
+    }
+}
+
+/// The number of the user who runs this test.
+priv fn who_runs() -> u32 needs { std.sys.Process } { (std.num.parse_u64(run("/usr/bin/id", "-u").trim()) ?? 0).to_u32() }
+
+/// `args` with a `|` between them.
+priv fn run(program: str, args: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for a in args.split("|") { std.sys.arg(mut c, a) }
+    let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
+    let .Ok(o) = ran else { assert false; return "" }
+    assert o.status == .Code { code: 0 }
+    o.stdout.clone()
+}
+
+@target(os: "macos")
+test "a thing on a Mac is read with its own kind, owner and rights" {
+    provide { std.sys.Host, MacSys, SystemFiles } {
+        let dir = std.r#test.TempDir.with_prefix("bm-who")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = std.r#test.TempDir.path(dir).clone()
+        let me = who_runs()
+        let file = "${root}/file"
+        assert (try MacFiles.read(file)) is .Err(.Missing)
+        std.sys.Fs.write(file, std.bytes.of_str("aa11\n"))?
+        let _ = run("/bin/chmod", "644|${file}")
+        assert (try MacFiles.read(file)) == .Ok(Thing { kind: .File, owner: me, others_write: false, bytes: std.bytes.of_str("aa11\n") })
+        for mode in ["664", "646", "622"] {
+            let _ = run("/bin/chmod", "${mode}|${file}")
+            assert MacFiles.read(file)?.others_write
+        }
+        let _ = run("/bin/chmod", "640|${file}")
+        assert !MacFiles.read(file)?.others_write
+        // The other list of rights, which the nine letters don't show.
+        let _ = run("/bin/chmod", "+a|everyone deny delete|${file}")
+        assert !MacFiles.read(file)?.others_write
+        let _ = run("/bin/chmod", "+a|everyone allow write|${file}")
+        assert MacFiles.read(file)?.others_write
+        let _ = run("/bin/chmod", "-N|${file}")
+        assert !MacFiles.read(file)?.others_write
+        // The link itself, also one that leads nowhere, and not what it points to.
+        let _ = run("/bin/ln", "-s|41112|${root}/link")
+        let _ = run("/bin/ln", "-s|${file}|${root}/other")
+        let link = MacFiles.read("${root}/link")?
+        assert link.kind == .Link && link.owner == me && link.bytes == std.bytes.of_str("41112")
+        assert MacFiles.read("${root}/other")?.kind == .Link
+        let folder = MacFiles.read(root)?
+        assert folder.kind == .Folder && folder.owner == me && folder.bytes.is_empty()
+        // One that would keep a reader waiting for ever.
+        let _ = run("/usr/bin/mkfifo", "${root}/pipe")
+        assert MacFiles.read("${root}/pipe")?.kind == .Other
+        std.sys.Fs.write(file, Vec.filled<u8>(THING_LEN, 65))?
+        assert MacFiles.read(file)?.bytes.len() == THING_LEN
+        std.sys.Fs.write(file, Vec.filled<u8>(THING_LEN + 1, 65))?
+        assert (try MacFiles.read(file)) is .Err(.TooLong)
+        let _ = run("/bin/chmod", "000|${file}")
+        assert (try MacFiles.read(file)) is .Err(.Denied)
+        // Root's.
+        let system = MacFiles.read("/usr/bin")?
+        assert system.kind == .Folder && system.owner == 0 && !system.others_write
+    }
+}
+
+priv fn counting(yes: bool) -> std.sync.Shared<std.sync.Mutex<(u64, bool)>> { std.sync.Shared.new_mutex<(u64, bool)>((0, yes)) }
+/// Says yes to our rule, and counts.
+priv service Looks { fn count() -> u64; fn answer(yes: bool); }
+priv layer Counted(yes: bool): Signature, Looks {
+    let state: std.sync.Shared<std.sync.Mutex<(u64, bool)>> = counting(yes)
+    fn fits(_path: str, rule: str) -> bool { std.sync.Shared.with_mutex<(u64, bool), bool>(state, { mut s => s.0 += 1; s.1 && rule == TAILSCALE_RULE }) }
+    fn count() -> u64 { std.sync.Shared.with_mutex<(u64, bool), u64>(state, { mut s => s.0 }) }
+    fn answer(yes: bool) { std.sync.Shared.with_mutex<(u64, bool), ()>(state, { mut s => s.1 = yes }) }
+}
+
+priv fn is_signed(path: str) -> bool needs { Signed } { Signed.mark(path) is .Some(_) }
+/// The folder for tests lies behind a link.
+priv fn real_path(dir: std.r#test.TempDir) -> str needs { std.sys.Process } { run("/bin/realpath", std.r#test.TempDir.path(dir)).trim() }
+
+@target(os: "macos")
+test "a program that took the other one's place for a moment leaves another mark" {
+    provide { std.sys.Host, MacSys, Counted(true), SystemSigned } {
+        let dir = std.r#test.TempDir.with_prefix("bm-who")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = real_path(dir)
+        let _ = run("/bin/mkdir", "-p|${root}/Good.app/MacOS|${root}/Bad.app/MacOS")
+        let file = "${root}/Good.app/MacOS/program"
+        std.sys.Fs.write(file, std.bytes.of_str("good"))?
+        std.sys.Fs.write("${root}/Bad.app/MacOS/program", std.bytes.of_str("bad"))?
+        let before = Signed.mark(file)
+        assert before is .Some(_) && Signed.mark(file) == before
+        let same = file_now(file)
+        // The whole app is renamed, and everything is put back. The file itself shows nothing of it.
+        for names in ["Good|Kept", "Bad|Good", "Good|Bad", "Kept|Good"] {
+            let two = names.split("|")
+            let _ = run("/bin/mv", "${root}/${two[0]}.app|${root}/${two[1]}.app")
+        }
+        assert std.sys.Fs.read(file)? == std.bytes.of_str("good") && file_now(file) == same
+        let after = Signed.mark(file)
+        assert after is .Some(_) && after != before
+        // It is still the file whose signature was good.
+        assert Looks.count() == 1
+        // Where a link leads can change elsewhere.
+        let _ = run("/bin/ln", "-s|${root}/Good.app|${root}/Link.app")
+        assert Signed.mark("${root}/Link.app/MacOS/program") is .None && Looks.count() == 1
+    }
+}
+
+@target(os: "macos")
+test "a signature is remembered only for the very same file, and only when it was good" {
+    provide { std.sys.Host, MacSys, Counted(true), SystemSigned } {
+        let dir = std.r#test.TempDir.with_prefix("bm-who")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = real_path(dir)
+        let file = "${root}/program"
+        let other = "${root}/other"
+        assert !is_signed(file) && Looks.count() == 0
+        std.sys.Fs.write(file, std.bytes.of_str("one"))?
+        for _i in 0..3u64 { assert is_signed(file) }
+        assert Looks.count() == 1
+        // Reading it changes nothing.
+        let _ = std.sys.Fs.read(file)?
+        assert is_signed(file) && Looks.count() == 1
+        Looks.answer(false)
+        // Other bytes of the same length in the same file, and the old time put back: only the time of the change says so.
+        let _ = run("/usr/bin/touch", "-r|${file}|${other}")
+        let two = std.r#test.TempDir.join(dir, "two")?
+        std.sys.Fs.write(two, std.bytes.of_str("two"))?
+        let _ = run("/bin/dd", "if=${two}|of=${file}|conv=notrunc")
+        let _ = run("/usr/bin/touch", "-r|${other}|${file}")
+        assert !is_signed(file) && Looks.count() == 2
+        // A no isn't remembered.
+        assert !is_signed(file) && Looks.count() == 3
+        Looks.answer(true)
+        assert is_signed(file) && Looks.count() == 4
+        // Another file moved to its place, and a yes for one path is none for another.
+        let _ = run("/bin/cp", "-p|${file}|${other}")
+        Looks.answer(false)
+        assert !is_signed(other) && Looks.count() == 5
+        let _ = run("/bin/mv", "-f|${other}|${file}")
+        assert !is_signed(file) && Looks.count() == 6
+    }
+}
+
+@target(os: "macos")
+test "only a whole program that the rule names fits it" {
+    provide { std.sys.Host, MacSys, MacSec, SystemSignature, SystemSigned } {
+        // Apple's own, which is no more Tailscale's than one without any signature.
+        assert Signature.fits("/bin/ls", "anchor apple")
+        assert !Signature.fits("/bin/ls", TAILSCALE_RULE) && !is_signed("/bin/ls")
+        assert !Signature.fits("/bin/ls", "anchor apple and") && !Signature.fits("/bin/ls", "")
+        assert !Signature.fits("/bin/nothing-here", "anchor apple")
+        let dir = std.r#test.TempDir.with_prefix("bm-who")?
+        defer std.r#test.TempDir.close(move dir)?
+        let copy = std.r#test.TempDir.join(dir, "ls")?
+        let bytes = std.sys.Fs.read("/bin/ls")?
+        std.sys.Fs.write(copy, bytes)?
+        assert Signature.fits(copy, "anchor apple")
+        // In the code for the last processor.
+        let at = bytes.len() / 4 * 3
+        bytes[at] = bytes[at] ^ 1
+        std.sys.Fs.write(copy, bytes)?
+        assert !Signature.fits(copy, "anchor apple")
+        std.sys.Fs.write(copy, std.bytes.of_str("#!/bin/sh\nexit 0\n"))?
+        assert !Signature.fits(copy, "anchor apple") && !is_signed(copy)
+    }
+}

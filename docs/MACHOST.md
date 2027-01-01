@@ -1,7 +1,7 @@
 # Sharing a Mac
 
 **State: the first round is built** (section 10): the shared code, keys and hands, frames, the rule for callers, the switch with its files. All of it was tested with made-up parts only, on one Mac. **No Mac has been shared yet:**
-nothing of ours has captured a real screen, pressed a real key, asked a real Tailscale through this code or been started by launchd as the host, and a release shows no switch (`bloodmoon.app.MACS_SHARE` is false until step R works).
+nothing of ours has captured a real screen, pressed a real key or been started by launchd as the host, and a release shows no switch (`bloodmoon.app.MACS_SHARE` is false until step R works).
 **(Mac)** marks what only a Mac can prove. *(memory)* marks what nobody looked up. *(study)* marks a page that was read for this design but not opened a second time.
 
 The goal: a Mac with Apple silicon and macOS 15 or later can be shared as a Windows PC can, and the Windows app and the Mac app both see and use it. The same rule says who may
@@ -97,7 +97,7 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | Package | What | Kind | State |
 |---|---|---|---|
 | `mac/net` | `MacHostNet`, next to the viewer's `MacNet`, which is a connected socket for one peer (`mac/net/net.blood:45`) | system | G |
-| `pkg/who` | `MacApi`: the three ways to ask a Mac's Tailscale. `OwnedDoor`: the rule, tied to the owner | reading pure, asking system | the pure part built, the rest I |
+| `pkg/who` | `MacApi`: the three ways to ask a Mac's Tailscale. `OwnedDoor`: the rule, tied to the owner | reading pure, asking system | built |
 | `mac/door` | `DoorThread` as in `win/door/door.blood`, on a pthread and a semaphore of `mac/threads` | system | H |
 | `mac/capture` | Screens, pictures, pointer | system | declared, J and M |
 | `pkg/annexb` | What Apple's encoder gives, turned into what goes over the wire, and which frames may be built on | pure | built |
@@ -117,7 +117,7 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 |---|---|---|
 | `MacHostNet(at, bell)`, `AddressWatch` | `bloodmoon.mac.net` | G |
 | `DoorThread(bell, owner, blocks)` | `bloodmoon.mac.door` | H |
-| `SystemFiles: MacFiles`, `SystemEnds: MacEnds`, `SystemSigned: Signed` | `bloodmoon.who` | I |
+| `SystemFiles: MacFiles`, `SystemEnds: MacEnds`, `SystemSigned: Signed`, and `SystemSignature` under the last one. They need `MacSys` and `MacSec` | `bloodmoon.who` | I, built |
 | `SystemScreens: Screens`, `ScreenCapture(bell): Capture` | `bloodmoon.mac.capture` | J |
 | `SystemPointer: PointerDesk needs { Screens, .. }` | `bloodmoon.mac.capture` | M |
 | `VideoToolbox(bell): Encoder`, `MacSource(bell): HostSource` | `bloodmoon.mac.encode` | K |
@@ -166,11 +166,11 @@ namespace bloodmoon.who
 /// What is at a path, and whose it is: `std.sys.Fs` doesn't say the owner.
 pub service MacFiles { fn read(path: str) -> Thing fails { NoAnswer }; }
 /// Asks a socket in the file system or a port on 127.0.0.1, and says whose the other end is.
-pub service MacEnds { fn ask(at: End, request: [u8]) -> Reply fails { NoAnswer }; }
-/// Whether the program at `path` is signed by Tailscale's own team.
-pub service Signed { fn is_tailscale(path: str) -> bool; }
+pub service MacEnds { fn ask(at: End, request: [u8], ms: u64) -> Reply fails { NoAnswer }; }
+/// Whether the program at `path` is signed by Tailscale's own team, and a mark of it and its place: another one when something else was there in between.
+pub service Signed { fn mark(path: str) -> Option<Vec<u8>>; }
 /// The first of the three kinds where somebody is there. It remembers which way the round began: see section 7.
-pub layer MacApi: LocalApi needs { MacFiles, MacEnds, Signed, std.sys.Process }
+pub layer MacApi: LocalApi needs { MacFiles, MacEnds, Signed, std.sys.Process, std.sys.Clock }
 
 /// Whom this Mac belonged to in Tailscale when the person turned sharing on: the UserID, and the server that hands out UserIDs.
 pub struct Owner { pub user: u64, pub control: str }
@@ -526,24 +526,34 @@ Tailscale comes in [three kinds](https://tailscale.com/docs/concepts/macos-varia
 |---|---|---|
 | Open source `tailscaled` | `/var/run/tailscaled.socket` | The other end is root |
 | Tailscale's own download | Port: where the link `/Library/Tailscale/ipnport` points. Password: `sameuserproof-ro-PORT`, or else `sameuserproof-PORT`, next to it ([source](https://raw.githubusercontent.com/tailscale/tailscale/main/safesocket/safesocket_darwin.go)) | Link, file and folder belong to root, and nobody else may write to folder and file. The first file only reads, is for everybody, and only newer versions have it. The second can also change things, and is for root and administrators. We take the one that can do less |
-| App Store, or neither file can be read | `/Applications/Tailscale.app/Contents/MacOS/Tailscale` with `TAILSCALE_BE_CLI=1`: `status --json --peers=false`, `whois --json ADDRESS`, `debug prefs` | Signed by Tailscale's own team, ends with 0 |
+| App Store, or neither file can be read | `/Applications/Tailscale.app/Contents/MacOS/Tailscale` with `TAILSCALE_BE_CLI=1`: `status --json --peers=false`, `whois --json ADDRESS`, `debug prefs` | Signed by Tailscale's own team, before the answer and after it, nothing else there in between, ends with 0 |
 
 - The tool's answer has no HTTP around it. Its layer puts `HTTP/1.0 200 OK` in front, so `judge` and `body` stay one piece of code for both systems. Nothing but an end with 0 gets that line.
 - **Four questions for each caller:** `status`, `prefs`, `whois`, `prefs`. The server is looked at twice, so that a switch to another account in between is seen; the second look comes only after a yes. All four go to the same Tailscale.
-- **One time limit over the whole round: 2 seconds**, the signature included. After it the answer is no: a newcomer hears nothing, and for a viewer that is there it counts as no clear answer, with the 10 seconds of grace.
+- **One time limit over the whole round: 2 seconds** (`ROUND_MS`), the signature included, and 1 second for each answer. `MacApi` counts from `status` on, gives each question only what is left, and an answer that comes later is none. Only a look at the signature can't be broken off: one that hangs keeps the thread, and the answer after it is no. After it the answer is no: a newcomer hears nothing, and for a viewer that is there it counts as no clear answer, with the 10 seconds of grace.
 - 256 KB for an answer, as on Windows. **A viewer's list waits only 900 ms** (`apps/desk/find.blood:9`), and the host answers it after `Door` has said yes (`pkg/session/host.blood:351-361`). A Mac that is later looks as if it weren't shared, and a click opens the help for adding a computer. With Tailscale's program each question is a program that
-  starts. Measured read only on one busy Mac with Tailscale's own download: `status` 141 ms at first and about 60 later, `whois` and `prefs` about 45 to 60 each, the signature 262 ms at first and about 50 later. So about 400 ms warm, and more when cold. If piece I finds it too slow, `SystemSigned` remembers the signature for each file (same file, size and time of change), and
-  `status` is remembered for at most 5 seconds. `whois` and `prefs` are always fresh.
+  starts. Measured through this code with `mac/provewho`, read only, on one very busy Mac with Tailscale's own download, 20 rounds of all four questions. Nobody's address and this Mac's own took the same time:
+
+  | Way | The middle round | The longest | A round at the start |
+  |---|---|---|---|
+  | The port | 1 ms | 3 ms | 3 ms |
+  | Tailscale's program | about 200 ms | 254 ms | about 340 ms, 83 of them for the signature |
+
+  So nothing but the signature is remembered: for the very same file (device, number, size, times, owner, rights), and only a yes. Everything else is asked anew each time.
+- **Nothing else there in between:** an administrator's program may rename the whole app, put its own there, and put everything back before the second look. The file's own times don't show that, so the times of each folder above it are compared too, and no part of the way may be a link. An app that is installed in just that moment makes one answer a no.
 - **Never** `/usr/local/bin` or `/opt/homebrew/bin`, where `mac/app/find.blood` looks for the list: a program of the person's can write there. For the list that is fine, for this it isn't.
 - **The owner is fixed when the person turns the switch on.** `TailscaleDoor` compares a caller with whoever this Mac belongs to *now*. A program of the person's could sign this Mac in to another account (`tailscale switch`, `tailscale login --auth-key`:
   [Tailscale](https://tailscale.com/docs/reference/tailscale-cli)), and that account's devices would get the screen and the keys, which the program itself may not have. So the click stores the `Owner`, `OwnedDoor` refuses everybody while this Mac belongs to another one, which ends a session at once, and with `still_belongs` the port is shut, and the switch asks again.
-  The server belongs to it (`ControlURL` in `prefs`), because another server can hand out any UserID. Tailscale's program says it with `debug prefs` (seen with 1.104.6), a command that Tailscale may change; then the answer is no. So is an empty `ControlURL`. Whether the other two kinds leave it empty for the usual server *(memory)* is for piece I to find out: such a Mac would let nobody in.
+  The server belongs to it (`ControlURL` in `prefs`), because another server can hand out any UserID. Tailscale's program says it with `debug prefs` (seen with 1.104.6), a command that Tailscale may change; then the answer is no. So is an empty `ControlURL`.
+  In Tailscale's source ([prefs.go](https://raw.githubusercontent.com/tailscale/tailscale/main/ipn/prefs.go), [local.go](https://raw.githubusercontent.com/tailscale/tailscale/main/ipn/ipnlocal/local.go), the same in 1.104.6) an empty one means the usual server, `https://controlplane.tailscale.com`, unless a policy of whoever manages the Mac names another. It is empty only until the first word from the server: then Tailscale writes the true one down. All three kinds share that code, so a Mac that runs has one, and an empty one is no answer, never "the usual server".
 - **Where the owner is kept: in the login Keychain**, and not in a file that each program of the person's can write. Missing or unreadable means: nothing is shared. Only the click in the window writes it, and the host reads it without letting macOS ask anything.
   The data protection Keychain would be the better place, for programs with our signature only ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). It refuses a program without a provisioning profile: -34018 with an ad hoc signature (measured), and by TN3137 with a Developer ID too. If a profile turns up, the owner moves there.
   **Open (0.3, step R):** whether the agent reads the window's item without a question, and whether another program of the person's can remove the item and put one of its own there, which ours would then read. If it can, this protects no more than a file, and SECURITY.md says so.
 - **The port can be imitated.** It is a port on 127.0.0.1, and after Tailscale has ended any account on this Mac can take it and answer yes to everything. Tailscale's own source says that the files may be out of date. So: link, password and their owner are read again for each question, and the other end must be root's if the system can say whose it is.
-  If the port changed between `status` and `whois`, the answer is no. After `AddressGone` nothing that was remembered counts any more. What is left: Tailscale's program crashes, its address stays, and the port is taken before the link is new. Piece I looks whether the
-  system says whose the listening socket is (`net.inet.tcp.pcblist_n`, *(memory)*); then it must be root's. If not, the right password is enough, and SECURITY.md names the gap.
+  If the port changed between `status` and `whois`, the answer is no. After `AddressGone` nothing that was remembered counts any more. What is left: Tailscale's program crashes, its address stays, and the port is taken before the link is new. **The system doesn't say whose the
+  port is, on macOS 27:** the tables `net.inet.tcp.pcblist`, `pcblist64` and `pcblist_n` come back empty for a program of ours (measured on 27.2.1, from a session over SSH). `netstat` sees all, and carries an entitlement of Apple's, which is probably why. Apple's published sources for 15 and 26 have no such rule, and nobody tried it there. So whoever answers at the port that root's link names is believed, and SECURITY.md has to name the gap. Two ways to close it, both unbuilt: `/usr/sbin/netstat -anv` names the process (11 ms a look, but text that Apple may change), or Tailscale's program is asked even where the port would answer (200 ms a round).
+- **A list of rights beyond the nine letters** (an ACL) that allows anybody anything counts as "others may write".
+- **Whose program:** Apple's own rule for it, as `codesign -d -r-` shows it: a Developer ID of team W5364U7YZB with the name `io.tailscale.ipn.macsys`, or the App Store's signature with the name `io.tailscale.ipn.macos`. In the store Apple signs for everybody, so there the name decides and not the team. That store apps are signed so was seen on seven others, not on Tailscale's.
 - **Weaker than on Windows:** `blocked.txt` belongs to the person, so each program that runs as the person can change it. SECURITY.md has to say so.
 - `Blood Moon block ADDRESS` in a terminal blocks a device, as on Windows.
 
@@ -661,7 +671,7 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 | 75 after a SIGTERM while the wish isn't `off` | `End.Told` is 0, and the test "each end has its code" says so | R |
 | `off` can't be written after the stop in the menu bar | `Life.end` doesn't look whether it worked | R |
 | A host that can't write its `status` doesn't share; the last `status` after the goodbye | There is no program yet | R |
-| 2 seconds over a whole round of questions | Each question has 1 second, so a round can take 4 and more | I |
+| 2 seconds over a whole round of questions | Built | I |
 
 ### 2. On a Mac, at the same time
 
@@ -721,7 +731,7 @@ Then the lead: everything once, on both computers, and the release.
 8. Caps Lock as a flag only, above all in password fields. Else `IOHIDSetModifierLockState` *(memory)*.
 9. What keyboard type the Mac assumes for our events on European keyboards, and our marked repeats.
 10. `NSCursor.currentSystem` from an agent, and on 27.
-11. Two of the three kinds of Tailscale were never seen: the App Store's and the open source one. Of Tailscale's own download (1.104.6) the files belong to root, the program says the server, and `status` and `whois --json` have every field that we read; its port was not asked through our code. Times for a person who isn't an administrator are open.
+11. Two of the three kinds of Tailscale were never seen. **The App Store's:** that its program answers when it is started with nothing but `TAILSCALE_BE_CLI` and `PATH` around it, that macOS asks the person nothing then, its signature, and its times. **The open source one:** that `getpeereid` says root at its socket, and its times. By Tailscale's source (`ipn/ipnserver/server.go`) every person of the Mac may read there. Also open: Tailscale's own download for a person who isn't an administrator (1.104.6 has no password file for them, so its program is asked; here that was only played through by hiding the files), and what `tailscale switch` does to a round.
 12. `IP_BOUND_IF` on Tailscale's interface, and the firewall's question.
 13. That the shared packages link into one Mac program together. Each one's tests run on a Mac.
 14. The login Keychain's item between window and agent, who else can replace it, and the helper's permission (0.3).

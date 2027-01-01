@@ -1,0 +1,104 @@
+/// How long this Mac's Tailscale takes to say who is calling. It only reads, and prints times, yes and no: never a name, an address or a key.
+///
+///     provewho [ROUNDS]
+///
+/// Each round is the four questions of `bloodmoon.who.OwnedDoor`, once for an address that no device has and once for this Mac's own.
+namespace bloodmoon.mac.provewho
+
+/// As for a person who may not read Tailscale's files, and as with the App Store's Tailscale: its program is asked.
+layer NoFiles: bloodmoon.who.MacFiles {
+    fn read(_path: str) -> bloodmoon.who.Thing fails { bloodmoon.who.NoAnswer } { fail .Missing }
+}
+
+/// No program is started, so an answer came from the socket or the port.
+layer NoTool: bloodmoon.who.Signed { fn mark(_path: str) -> Option<Vec<u8>> { .None } }
+
+/// The last address that Tailscale could give to anybody. If some day a device has it, the round has more to say and isn't shorter.
+const NOBODY: str = "100.127.255.254"
+
+fn yes(b: bool) -> str { if b { "yes" } else { "no" } }
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn tenths(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+
+/// One question: whether it was answered, and the nanoseconds.
+fn ask(path: str) -> (bool, u64) needs { bloodmoon.who.LocalApi, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let got: Result<Vec<u8>, bloodmoon.who.NoAnswer> = try bloodmoon.who.LocalApi.get(path)
+    let ok = if got is .Ok(reply) { bloodmoon.who.body(reply) is .Some(_) } else { false }
+    (ok, std.sys.Clock.now() - began)
+}
+
+fn measure(label: str, address: str, rounds: u64) needs { bloodmoon.who.LocalApi, std.sys.Clock, std.sys.Stdio } {
+    let whole: Vec<u64> = []
+    for i in 0..rounds {
+        let took: u64 = 0
+        let line = ""
+        for (name, path) in [("status", "/localapi/v0/status?peers=false"), ("prefs", "/localapi/v0/prefs"), ("whois", "/localapi/v0/whois?addr=${address}"), ("prefs", "/localapi/v0/prefs")] {
+            let (ok, ns) = ask(path)
+            took += ns
+            line = "${line}  ${name} ${yes(ok)} ${tenths(ns)}"
+        }
+        if i < 2 { say("  ${label}, round ${i + 1}: ${tenths(took)} ms  =${line}") }
+        whole.push(took)
+    }
+    whole.sort()
+    say("  ${label}, ${rounds} rounds: middle ${tenths(whole[rounds / 2])} ms, longest ${tenths(whole[rounds - 1])} ms")
+}
+
+/// What the rule says, with this Mac's own owner.
+fn door(address: std.sys.IpAddr) needs { bloodmoon.seams.Door, std.sys.Clock, std.sys.Stdio } {
+    let began = std.sys.Clock.now()
+    let said = bloodmoon.seams.Door.admit(address)
+    say("  the door for ${if address.text() == NOBODY { "nobody" } else { "this Mac" }}: ${yes(said is .Allowed { .. })}, this computer ${yes(said == .Refused(.ThisComputer))}, unclear ${yes(said == .Refused(.Unknown))}, ${tenths(std.sys.Clock.now() - began)} ms")
+}
+
+fn all(rounds: u64) -> Option<bloodmoon.who.Owner> needs { bloodmoon.who.LocalApi, std.sys.Clock, std.sys.Stdio } {
+    measure("nobody's address", NOBODY, rounds)
+    let own = bloodmoon.who.own_addresses()
+    say("  Tailscale runs and says this Mac's addresses: ${yes(own is .Some(_))}")
+    if own is .Some(list) { if list.len() > 0 { measure("this Mac's address", list[0].text(), rounds) } }
+    let owner = bloodmoon.who.read_owner()
+    say("  it says to whom this Mac belongs, with the server: ${yes(owner is .Some(_))}")
+    owner
+}
+
+/// This Mac's first address, or nobody's.
+fn own_or_nobody() -> std.sys.IpAddr needs { bloodmoon.who.LocalApi } {
+    if bloodmoon.who.own_addresses() is .Some(list) { if list.len() > 0 { return list[0] } }
+    .V4(std.sys.Ipv4Addr.from_octets([100, 127, 255, 254]))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, bloodmoon.who.MacSys, bloodmoon.who.MacSec, bloodmoon.who.SystemSignature, bloodmoon.who.SystemEnds, bloodmoon.who.FixedBlocks([]) } {
+        let args = std.os.args()
+        let rounds = std.num.clamp(if args.len() > 0 { std.num.parse_u64(args[0]) ?? 20 } else { 20 }, 2, 100_000)
+        let nobody: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([100, 127, 255, 254]))
+        say("socket or port:")
+        provide { bloodmoon.who.SystemFiles, NoTool, bloodmoon.who.MacApi } {
+            let owner = all(rounds)
+            if owner is .Some(o) {
+                provide { bloodmoon.who.OwnedDoor(bloodmoon.who.Owner { user: o.user, control: o.control.clone() }) } {
+                    door(nobody)
+                    door(own_or_nobody())
+                }
+            }
+        }
+        say("Tailscale's program:")
+        provide { NoFiles, bloodmoon.who.SystemSigned, bloodmoon.who.MacApi } {
+            for i in 0..3u64 {
+                let began = std.sys.Clock.now()
+                let signed = bloodmoon.who.Signed.mark(bloodmoon.who.MAC_TOOL) is .Some(_)
+                say("  signed by Tailscale: ${yes(signed)}, look ${i + 1}: ${tenths(std.sys.Clock.now() - began)} ms")
+            }
+            let owner = all(rounds)
+            if owner is .Some(o) {
+                provide { bloodmoon.who.OwnedDoor(bloodmoon.who.Owner { user: o.user, control: o.control.clone() }) } {
+                    door(nobody)
+                    door(own_or_nobody())
+                }
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,307 @@
+/// What only a Mac's system can do for `MacApi`: read Tailscale's files, ask at its socket or port, and look who signed its program.
+/// Nothing here writes, asks the person, or waits longer than it may. What the system doesn't say clearly is a fault.
+namespace bloodmoon.who
+
+/// Descriptors and addresses are plain numbers here.
+/// The program that puts the parts together provides `MacSys` and `MacSec` too, and lists `allow_ffi: true` for this package.
+pub shareable extern service MacSys {
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn close(file: i32) -> i32 = "close"
+    fn read(file: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn read_link(file: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "freadlink"
+    fn look(file: i32, @ptr mut about: [u8]) -> i32 fails { std.os.Errno } = "fstat"
+    fn look_at(path: std.ffi.CStr, @ptr mut about: [u8]) -> i32 fails { std.os.Errno } = "lstat"
+    fn rights(file: i32, kind: u32) -> u64 = "acl_get_fd_np"
+    fn right(rights: u64, which: i32, mut entry: u64) -> i32 = "acl_get_entry"
+    fn right_kind(entry: u64, mut kind: i32) -> i32 = "acl_get_tag_type"
+    fn free_rights(rights: u64) -> i32 = "acl_free"
+    fn last_error() -> u64 = "__error"
+    fn copy_out(@ptr mut to: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy"
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn control(file: i32, what: i32, ...value: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    fn option(s: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt"
+    fn get_option(s: i32, level: i32, name: i32, @ptr mut value: [u8], mut len: u32) -> i32 = "getsockopt"
+    fn connect(s: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn peer(s: i32, mut user: u32, mut group: u32) -> i32 = "getpeereid"
+    fn wait(@ptr mut what: [u8], n: u32, ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn send(s: i32, bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn receive(s: i32, mut into: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+}
+
+priv fn shut(file: i32) needs { MacSys } { let _ = MacSys.close(file) }
+
+priv fn of_code(code: i32) -> NoAnswer {
+    match code { 2 => .Missing, 1 | 13 => .Denied, _ => .Broken { code: code.to_u32() } }
+}
+
+/// `struct stat` of a Mac with Apple silicon: the kind and rights at 4, the owner at 16, the last reading at 32 to 48.
+priv const STAT_LEN: u64 = 144
+
+pub layer SystemFiles: MacFiles needs { MacSys } {
+    fn read(path: str) -> Thing fails { NoAnswer } {
+        let file = open_thing(path)?
+        defer shut(file)
+        let about = Vec.filled<u8>(STAT_LEN, 0)
+        let _ = MacSys.look(file, mut about) catch { e => fail of_code(e.code) }
+        let mode = about[4].to_u32() | (about[5].to_u32() << 8)
+        let kind: ThingKind = match mode & 0xf000 { 0x8000 => .File, 0xa000 => .Link, 0x4000 => .Folder, _ => .Other }
+        let owner = about[16].to_u32() | (about[17].to_u32() << 8) | (about[18].to_u32() << 16) | (about[19].to_u32() << 24)
+        let bytes: Vec<u8> = []
+        if kind == .File || kind == .Link {
+            while bytes.len() <= THING_LEN {
+                let part = Vec.filled<u8>(THING_LEN + 1, 0)
+                let n = if kind == .Link { MacSys.read_link(file, mut part) catch { e => fail of_code(e.code) } }
+                    else { MacSys.read(file, mut part) catch { e => fail of_code(e.code) } }
+                if n <= 0 { break }
+                bytes.push_bytes(part[..n.to_u64()])
+                // A link comes in one piece, and would come again.
+                if kind == .Link { break }
+            }
+        }
+        if bytes.len() > THING_LEN { fail .TooLong }
+        Thing { kind, owner, others_write: (mode & 0x12) != 0 || (kind != .Link && lets_others(file)), bytes }
+    }
+}
+
+/// Opens the very thing, also when it is a link, and without waiting for anybody.
+priv fn open_thing(path: str) -> i32 needs { MacSys } fails { NoAnswer } {
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(path)
+        let .Ok(c) = made else { fail .NotAsked }
+        // O_NONBLOCK, O_SYMLINK, O_CLOEXEC.
+        MacSys.open(c, 0x0120_0004, 0) catch { e => fail of_code(e.code) }
+    }
+}
+
+/// Whether a list of rights, which a Mac has besides the nine letters, allows anybody anything. What exactly isn't looked at: Tailscale makes none.
+/// A list that only forbids, as macOS puts on its own folders, is none of our business.
+priv fn lets_others(file: i32) -> bool needs { MacSys } {
+    let list = MacSys.rights(file, 0x100)
+    if list == 0 {
+        // Only "there is none" is a no.
+        let code: Vec<u8> = [0, 0, 0, 0]
+        let _ = MacSys.copy_out(mut code, MacSys.last_error(), std.ffi.CSize.from_u64(4))
+        return code[0] != 2 || code[1] != 0
+    }
+    defer free_list(list)
+    let entry: u64 = 0
+    let which: i32 = 0
+    while MacSys.right(list, which, mut entry) == 0 {
+        let kind: i32 = 0
+        if MacSys.right_kind(entry, mut kind) != 0 || kind != 2 { return true }
+        which = -1
+    }
+    false
+}
+priv fn free_list(list: u64) needs { MacSys } { let _ = MacSys.free_rights(list) }
+
+/// One connection for each question. Whose a port on 127.0.0.1 is can't be found out: macOS 27 gives its table of connections only to its own programs,
+/// so `from` is `.None` there.
+pub layer SystemEnds: MacEnds needs { MacSys, std.sys.Clock } {
+    fn ask(at: End, request: [u8], ms: u64) -> Reply fails { NoAnswer } {
+        let until = std.sys.Clock.now() + ms * 1_000_000
+        let address = address_of(at)?
+        let s = MacSys.socket(address[1].to_i32(), 1, 0) catch { e => fail .Broken { code: e.code.to_u32() } }
+        defer shut(s)
+        prepare(s) catch { std.os.Errno { code } => fail .Broken { code: code.to_u32() } }
+        join_end(s, address, until)?
+        let from: Option<u32> = if at is .Path(_) { peer_of(s) } else { .None }
+        let sent: u64 = 0
+        while sent < request.len() {
+            let n: Result<i64, std.os.Errno> = try MacSys.send(s, request[sent..], 0)
+            match n {
+                .Ok(k) => sent += k.to_u64()
+                .Err(e) => wait_after(s, e.code, 4, until)?
+            }
+        }
+        let bytes: Vec<u8> = []
+        let part = Vec.filled<u8>(16_384, 0)
+        while true {
+            let n: Result<i64, std.os.Errno> = try MacSys.receive(s, mut part, 0)
+            match n {
+                .Ok(k) => {
+                    if k <= 0 { break }
+                    if bytes.len() + k.to_u64() > REPLY_LEN { fail .TooLong }
+                    bytes.push_bytes(part[..k.to_u64()])
+                }
+                .Err(e) => wait_after(s, e.code, 1, until)?
+            }
+        }
+        Reply { from, bytes }
+    }
+}
+
+/// A `sockaddr_un` or a `sockaddr_in`. The second byte is the family.
+priv fn address_of(at: End) -> Vec<u8> fails { NoAnswer } {
+    let out: Vec<u8> = []
+    match at {
+        .Path(path) => {
+            let bytes = std.bytes.of_str(path)
+            if bytes.len() == 0 || bytes.len() > 103 || bytes.contains(0) { fail .NotAsked }
+            out.push(106)
+            out.push(1)
+            out.push_bytes(bytes)
+            out.resize_u8(106, 0)
+        }
+        .Port(port) => {
+            out.push(16)
+            out.push(2)
+            out.push((port >> 8).to_u8())
+            out.push((port & 255).to_u8())
+            out.push_bytes([127, 0, 0, 1])
+            out.resize_u8(16, 0)
+        }
+    }
+    out
+}
+
+/// Not for programs that we start, never waits by itself, and no signal when the other end goes.
+priv fn prepare(s: i32) needs { MacSys } fails { std.os.Errno } {
+    let _ = MacSys.control(s, 2, 1)?
+    let flags = MacSys.control(s, 3, 0)?
+    let _ = MacSys.control(s, 4, flags | 4)?
+    let _ = MacSys.option(s, 0xffff, 0x1022, [1, 0, 0, 0], 4)
+}
+
+priv fn join_end(s: i32, address: [u8], until: u64) needs { MacSys, std.sys.Clock } fails { NoAnswer } {
+    let joined: Result<i32, std.os.Errno> = try MacSys.connect(s, address, address.len().to_u32())
+    let .Err(e) = joined else { return }
+    // Under way.
+    if e.code != 36 && e.code != 4 { fail of_connect(e.code) }
+    wait_for(s, 4, until)?
+    let value: Vec<u8> = [0, 0, 0, 0]
+    let len: u32 = 4
+    if MacSys.get_option(s, 0xffff, 0x1007, mut value, mut len) != 0 { fail .Broken { code: 0 } }
+    if value[0] != 0 { fail of_connect(value[0].to_i32()) }
+}
+
+/// Nobody listens: no such socket, or one that is left over.
+priv fn of_connect(code: i32) -> NoAnswer { if code == 61 { .Missing } else { of_code(code) } }
+
+/// The user of the program that listens, as it was when it began to.
+priv fn peer_of(s: i32) -> Option<u32> needs { MacSys } {
+    let user: u32 = 0
+    let group: u32 = 0
+    if MacSys.peer(s, mut user, mut group) == 0 { .Some(user) } else { .None }
+}
+
+/// What to do after `code`: wait, go on at once after a signal, or give up.
+priv fn wait_after(s: i32, code: i32, event: u8, until: u64) needs { MacSys, std.sys.Clock } fails { NoAnswer } {
+    if code == 35 { wait_for(s, event, until)? } else if code != 4 { fail .Broken { code: code.to_u32() } }
+}
+
+/// Until `s` can be read (1) or written (4), or has failed, which the next call says.
+priv fn wait_for(s: i32, event: u8, until: u64) needs { MacSys, std.sys.Clock } fails { NoAnswer } {
+    while true {
+        let what: Vec<u8> = []
+        what.push_u32_le(s.to_u32())
+        what.push_bytes([event, 0, 0, 0])
+        let n: Result<i32, std.os.Errno> = try MacSys.wait(mut what, 1, ms_until(until)?.to_i32())
+        match n {
+            .Ok(k) => if k > 0 { return }
+            .Err(e) => if e.code != 4 { fail .Broken { code: e.code.to_u32() } }
+        }
+    }
+}
+
+/// How long is left, rounded up. Nothing left is `.TooSlow`.
+priv fn ms_until(until: u64) -> u64 needs { std.sys.Clock } fails { NoAnswer } {
+    let now = std.sys.Clock.now()
+    if now >= until { fail .TooSlow }
+    (until - now + 999_999) / 1_000_000
+}
+
+/// Apple's checks of a signature. Objects are plain numbers, and each that we make is let go.
+pub shareable extern service MacSec {
+    fn text(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn url(allocator: u64, path: [u8], is_folder: u8) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn code(url: u64, flags: u32, mut code: u64) -> i32 = "SecStaticCodeCreateWithPath"
+    fn rule(text: u64, flags: u32, mut rule: u64) -> i32 = "SecRequirementCreateWithString"
+    fn check(code: u64, flags: u32, rule: u64) -> i32 = "SecStaticCodeCheckValidity"
+    fn release(thing: u64) = "CFRelease"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop"
+}
+
+pub service Signature {
+    /// Whether the program at `path` is whole, and signed by somebody whom `rule` names, in Apple's language for that.
+    fn fits(path: str, rule: str) -> bool;
+}
+
+pub layer SystemSignature: Signature needs { MacSec } { fn fits(path: str, rule: str) -> bool { fits_rule(path, rule) } }
+
+priv fn fits_rule(path: str, rule: str) -> bool needs { MacSec } {
+    let pool = MacSec.pool_push()
+    defer MacSec.pool_pop(pool)
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(rule)
+        let .Ok(c) = made else { return false }
+        let text = MacSec.text(0, c, 0x0800_0100)
+        if text == 0 { return false }
+        defer MacSec.release(text)
+        let wanted: u64 = 0
+        if MacSec.rule(text, 0, mut wanted) != 0 || wanted == 0 { return false }
+        defer MacSec.release(wanted)
+        let url = MacSec.url(0, std.bytes.of_str(path), 0)
+        if url == 0 { return false }
+        defer MacSec.release(url)
+        let code: u64 = 0
+        if MacSec.code(url, 0, mut code) != 0 || code == 0 { return false }
+        defer MacSec.release(code)
+        // Every part for every processor, strictly, and without the network.
+        MacSec.check(code, 0x2000_0011, wanted) == 0
+    }
+}
+
+/// Tailscale's program for a Mac as Apple's own rule for it says (`codesign -d -r-`), from Tailscale's page or from the App Store. In the store Apple
+/// signs for everybody, and gives each name to one maker only.
+pub const TAILSCALE_RULE: str = "anchor apple generic and ((certificate leaf[field.1.2.840.113635.100.6.1.9] and identifier \"io.tailscale.ipn.macos\") or (certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = W5364U7YZB and identifier \"io.tailscale.ipn.macsys\"))"
+
+priv fn nothing_known() -> std.sync.Shared<std.sync.Mutex<(str, Vec<u8>)>> { std.sync.Shared.new_mutex<(str, Vec<u8>)>(("", [])) }
+
+/// A yes is remembered for as long as the file is the very same one. The time of its last change is set by the system and can't be set back, so a
+/// file that was written to, or moved here, is looked at again. A no isn't remembered.
+/// The mark also has every folder above the file. An administrator's program may rename the whole app, which the file itself doesn't show, and the
+/// folder it lies in does.
+/// The rest of the app isn't looked at again: the system itself loads only Tailscale's and Apple's own code into this program.
+pub layer SystemSigned: Signed needs { MacSys, Signature } {
+    let known: std.sync.Shared<std.sync.Mutex<(str, Vec<u8>)>> = nothing_known()
+    fn mark(path: str) -> Option<Vec<u8>> {
+        let place = place_now(path)?
+        let now = file_now(path)?
+        if std.sync.Shared.with_mutex<(str, Vec<u8>), bool>(known, { mut k => k.0 == path && k.1 == now }) { return .Some(place) }
+        if !Signature.fits(path, TAILSCALE_RULE) { return .None }
+        // Another one since: nobody knows which of them was looked at.
+        if file_now(path) != .Some(now.clone()) || place_now(path) != .Some(place.clone()) { return .None }
+        std.sync.Shared.with_mutex<(str, Vec<u8>), ()>(known, { mut k => k = (path.clone(), now.clone()) })
+        .Some(place)
+    }
+}
+
+/// What the system says about each folder on the way to `path`, and about the file. `.None` when one of them is a link: where that leads can change
+/// without a trace here.
+priv fn place_now(path: str) -> Option<Vec<u8>> needs { MacSys } {
+    let out: Vec<u8> = []
+    let at = ""
+    for name in path.split("/") {
+        if name.is_empty() { continue }
+        at = "${at}/${name}"
+        let about = file_now(at)?
+        if about[5] & 0xf0 == 0xa0 { return .None }
+        out.push_bytes(about)
+    }
+    .Some(out)
+}
+
+/// All that the system says about the thing itself at `path`, without the time of its last reading.
+priv fn file_now(path: str) -> Option<Vec<u8>> needs { MacSys } {
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(path)
+        let .Ok(c) = made else { return .None }
+        let about = Vec.filled<u8>(STAT_LEN, 0)
+        let looked: Result<i32, std.os.Errno> = try MacSys.look_at(c, mut about)
+        if looked is .Err(_) { return .None }
+        for i in 32..48u64 { about[i] = 0 }
+        .Some(about)
+    }
+}
