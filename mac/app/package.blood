@@ -2,18 +2,20 @@
 Package {
     name: "bloodmoon.mac.app"
     entry: "bloodmoon.mac.app.main"
+    test_caps: [.Fs]
     deps: [
         Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.desk", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.choice" }, Dep { name: "bloodmoon.update" },
         Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.hands" }, Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.view" }, Dep { name: "moon" },
         Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.mac.show", allow_ffi: true },
         Dep { name: "bloodmoon.mac.input", allow_ffi: true }, Dep { name: "bloodmoon.mac.net", allow_ffi: true },
-        Dep { name: "bloodmoon.mac.threads", allow_ffi: true }, Dep { name: "bloodmoon.meter" },
+        Dep { name: "bloodmoon.mac.threads", allow_ffi: true }, Dep { name: "bloodmoon.mac.host", allow_ffi: true }, Dep { name: "bloodmoon.mac.share", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.inject", allow_ffi: true }, Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.meter" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
     ]
     ffi: Ffi {
         symbols: [
-            "bloodmoon_mac_app_session", "bloodmoon_mac_app_find", "bloodmoon_mac_app_updates", "pthread_create", "pthread_join", "socketpair",
+            "bloodmoon_mac_app_session", "bloodmoon_mac_app_find", "bloodmoon_mac_app_updates", "bloodmoon_mac_app_share", "pthread_create", "pthread_join", "socketpair",
             "recv", "send", "NSUserDefaults", "NSString", "standardUserDefaults", "alloc", "initWithSuiteName:", "removePersistentDomainForName:",
             "stringWithUTF8String:", "UTF8String", "stringForKey:", "setObject:forKey:", "NSPasteboard", "generalPasteboard", "pasteboardWithName:",
             "clearContents", "setString:forType:", "stringForType:", "releaseGlobally",

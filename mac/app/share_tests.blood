@@ -1,0 +1,51 @@
+namespace bloodmoon.mac.app
+
+priv fn on(major: u32, minor: u32) -> bloodmoon.app.MacOs { bloodmoon.app.MacOs { major, minor } }
+
+test "each permission leads to its page, and from macOS 27.3 on not to the one that took the old name" {
+    for v in [on(15, 0), on(26, 4), on(27, 2), on(27, 3), on(28, 0)] {
+        assert settings_page(.Background, v) is .None
+        assert settings_page(.Screen, v) is .Some(p) && p.ends_with("?Privacy_ScreenCapture")
+    }
+    for v in [on(15, 0), on(26, 4), on(27, 2)] { assert settings_page(.Keys, v) is .Some(p) && p.ends_with("?Privacy_Accessibility") }
+    for v in [on(27, 3), on(27, 4), on(28, 0)] { assert settings_page(.Keys, v) is .Some(p) && !p.contains("?") }
+}
+
+priv const PLACE: str = "/home/bloodmoon"
+priv const SECOND: u64 = 1_000_000_000
+priv layer Owned: bloodmoon.mac.host.OwnerKeep { fn keep() -> bloodmoon.mac.host.Saved { .Yes } }
+priv layer Still: bloodmoon.desk.Bell { fn ring(_bell: u64) {} }
+/// launchd that starts nothing. After enough questions the window closes.
+priv layer NoHost(mail: u64): bloodmoon.mac.host.Agent {
+    let known: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    fn known() -> bloodmoon.mac.host.Known { if std.sync.Shared.with_mutex<bool, bool>(known, { mut k => k }) { .Yes } else { .No } }
+    fn register() -> bloodmoon.mac.host.Taken { std.sync.Shared.with_mutex<bool, ()>(known, { mut k => k = true }); close(mail); .Yes }
+    fn unregister() -> bool { std.sync.Shared.with_mutex<bool, ()>(known, { mut k => k = false }); close(mail); true }
+}
+priv fn close(mail: u64) { bloodmoon.desk.in_mail<()>(mail, { mut m => m.closing = true }) }
+priv fn lines(mail: u64) -> Vec<str> {
+    bloodmoon.desk.in_mail<Vec<str>>(mail, { mut m => {
+        let out: Vec<str> = []
+        for n in std.mem.replace(mut m.notes, []) { if n is .Sharing(.Some(s)) { out.push("${if s.on { "on" } else { "off" }}: ${s.line}") } }
+        m.closing = false
+        out
+    } })
+}
+
+test "a click reaches the switch, and off is written before the window can close" {
+    let mail = bloodmoon.desk.open_mail(0)
+    let click = new_click()
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sim.SimClockStore, std.sim.SimClock, Still, Owned, NoHost(mail) } {
+        std.sys.Fs.make_dir_all("/home")?
+        clicked(click, PLACE, true)
+        tend(Errand { mail, click }, PLACE, .Some("/Applications/A"), bloodmoon.app.MacOs {})
+        assert lines(mail) == ["on: Starting", "on: Starting"] && bloodmoon.mac.host.wish(PLACE) == .On
+        // The window closes before its thread sees this click.
+        clicked(click, PLACE, false)
+        assert bloodmoon.mac.host.wish(PLACE) == .Off
+        tend(Errand { mail, click }, PLACE, .Some("/Applications/A"), bloodmoon.app.MacOs {})
+        assert lines(mail) == ["off: "]
+        let log = std.sys.Fs.read_text("$PLACE/${bloodmoon.mac.host.WINDOW_LOG}")?
+        assert log.contains("turned it on") && log.contains("turned it off") && !log.contains("/Applications")
+    }
+}

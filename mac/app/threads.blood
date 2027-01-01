@@ -5,6 +5,7 @@ pub shareable extern service Threads {
     @c_symbol("bloodmoon_mac_app_session") fn session() -> std.ffi.CFn<fn(std.ffi.MutPtr<bloodmoon.desk.Job>) -> u64>
     @c_symbol("bloodmoon_mac_app_find") fn find() -> std.ffi.CFn<fn(std.ffi.MutPtr<bloodmoon.desk.Job>) -> u64>
     @c_symbol("bloodmoon_mac_app_updates") fn updates() -> std.ffi.CFn<fn(std.ffi.MutPtr<bloodmoon.desk.Job>) -> u64>
+    @c_symbol("bloodmoon_mac_app_share") fn share() -> std.ffi.CFn<fn(u64) -> u64>
     fn start(mut thread: u64, options: u64, call: std.ffi.CFn<fn(std.ffi.MutPtr<bloodmoon.desk.Job>) -> u64>, job: std.ffi.MutPtr<bloodmoon.desk.Job>) -> i32 = "pthread_create"
     fn join(thread: u64, result: u64) -> i32 = "pthread_join"
     fn pair(family: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 = "socketpair"

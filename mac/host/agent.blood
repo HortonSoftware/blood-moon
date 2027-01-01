@@ -1,0 +1,152 @@
+/// launchd through `SMAppService`, for the window. Nothing here decides when: that is `Switch`.
+namespace bloodmoon.mac.host
+
+/// What came of asking launchd to start the host.
+@derive(Copy, Eq, Show)
+pub enum Taken {
+    Yes,
+    /// It knows the host, but the person has it turned off under Login Items.
+    Barred,
+    /// The app isn't as we signed it, or its description of the host is missing or broken.
+    Broken,
+    /// Anything else, with Apple's number for it. Below zero it isn't one of `SMAppService`'s own.
+    No(i64),
+}
+
+/// The bare calls. Zero is a success, and else it is as in `Taken.No`.
+pub service Launchd {
+    /// Apple's number for it: see `read_known`.
+    fn status() -> i64
+    fn register() -> i64
+    /// Waits for the answer, which comes after the host's end, or for `ms`. Then it is `LATE`.
+    fn unregister(ms: u64) -> i64
+}
+
+/// `SMErrors.h`, and the number for an answer that didn't come.
+priv const BAD_SIGNATURE: i64 = 3
+priv const TOOL_NOT_VALID: i64 = 5
+priv const NO_PLIST: i64 = 8
+priv const BAD_PLIST: i64 = 10
+priv const DENIED: i64 = 11
+priv const ALREADY: i64 = 12
+pub const LATE: i64 = -1_000_000
+
+/// `SMAppServiceStatus`. 3 is "no such service could be found", which is also how one looks that was never registered.
+priv fn read_known(status: i64) -> Known { match status { 1 => .Yes, 2 => .Barred, _ => .No } }
+
+/// How long launchd gets to end the host and answer.
+priv const ANSWER_MS: u64 = 10_000
+
+pub layer LaunchdAgent: Agent needs { Launchd } {
+    fn known() -> Known { read_known(Launchd.status()) }
+    fn register() -> Taken {
+        let said = Launchd.register()
+        if said == ALREADY {
+            // It has one that nobody let go of, perhaps from another place. That one doesn't start now, so it makes room.
+            let gone = Launchd.unregister(ANSWER_MS)
+            said = if gone == 0 { Launchd.register() } else { gone }
+        }
+        // A success too may still wait for the person, and a refusal because of them comes with more than one number.
+        if said == DENIED || Launchd.status() == 2 { return .Barred }
+        match said { 0 => .Yes, BAD_SIGNATURE | TOOL_NOT_VALID | NO_PLIST | BAD_PLIST => .Broken, n => .No(n) }
+    }
+    fn unregister() -> bool {
+        // One that launchd doesn't have is as good as forgotten, whatever number that comes with: the header says 6, and macOS 27.2.1 said 22. But without an
+        // answer it may still be at it, and then the host may not be registered again.
+        let said = Launchd.unregister(ANSWER_MS)
+        said == 0 || (said != LATE && read_known(Launchd.status()) == .No)
+    }
+}
+
+/// Any Objective-C object.
+@derive(Copy) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+pub shareable extern service Apple {
+    @objc_class("SMAppService") fn services() -> Obj
+    @objc_class("NSString") fn strings() -> Obj
+    @objc("stringWithUTF8String:") fn string(c: Obj, s: std.ffi.CStr) -> Obj
+    @objc("agentServiceWithPlistName:") fn agent(c: Obj, name: Obj) -> Obj
+    @objc("status") fn status(s: Obj) -> i64
+    /// **(asks the person)**: macOS tells them of a new program in the background.
+    @objc("registerAndReturnError:") fn register(s: Obj, mut error: Option<Obj>) -> bool
+    @objc("unregisterWithCompletionHandler:") fn unregister(s: Obj, block: std.ffi.MutPtr<DoneBlock>)
+    /// **(opens a window)**
+    @objc("openSystemSettingsLoginItems") fn open_login_items(c: Obj)
+    @objc("code") fn code(e: Obj) -> i64
+    @objc("domain") fn domain(e: Obj) -> Obj
+    @objc("isEqualToString:") fn same(a: Obj, b: Obj) -> bool
+    @c_symbol("_NSConcreteGlobalBlock") fn global_block() -> std.ffi.Ptr<u8>
+    @c_symbol("bloodmoon_mac_host_done") fn on_done() -> std.ffi.CFn<fn(std.ffi.MutPtr<DoneBlock>, Option<Obj>) -> ()>
+    fn calloc(count: u64, size: u64) -> u64 = "calloc"
+    fn copy_text(s: std.ffi.CStr) -> u64 = "strdup"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(p: u64) = "objc_autoreleasePoolPop"
+}
+
+/// An Objective-C block in memory of our own, marked as a global one, so the system never copies or frees it. `bell` and `said` are ours.
+@derive(Copy) @repr(C)
+pub struct DoneBlock { isa: u64, flags: u32, reserved: u32, call: std.ffi.CFn<fn(std.ffi.MutPtr<DoneBlock>, Option<Obj>) -> ()>, about: u64, bell: u64, said: i64 }
+priv const BLOCK_SIZE: u64 = 48
+priv const SAID_AT: u64 = 40
+
+/// The system calls it on a thread of its own.
+@c_fn("bloodmoon_mac_host_done")
+pub fn on_done(block: std.ffi.MutPtr<DoneBlock>, error: Option<Obj>) {
+    provide { std.Unsafe, Apple, bloodmoon.mac.threads.Threads } {
+        std.ffi.MutPtr.from_raw<i64>(block.raw() + SAID_AT).write(number_of(error))
+        let _ = bloodmoon.mac.threads.Threads.ring(block.read().bell)
+    }
+}
+
+/// Zero for none.
+priv fn number_of(error: Option<Obj>) -> i64 needs { Apple } {
+    let .Some(e) = error else { return 0 }
+    let code = Apple.code(e)
+    // Its name is `SMAppServiceErrorDomain` in the header, and the same word inside: the tests compare.
+    if Apple.same(Apple.domain(e), Apple.string(Apple.strings(), c"SMAppServiceErrorDomain")) && code > 0 { return code }
+    if code == 0 { -999_999 } else if code > 0 { 0 - code } else { code }
+}
+
+/// Each call leaves its block behind, 48 bytes and some, because an answer that comes too late still writes into it.
+priv fn new_block(bell: u64) -> std.ffi.MutPtr<DoneBlock> needs { std.Unsafe, Apple } {
+    let about = std.ffi.MutPtr.from_raw<u64>(Apple.calloc(3, 8))
+    about.write_at(1, BLOCK_SIZE)
+    about.write_at(2, Apple.copy_text(c"v16@?0@8"))
+    let block = std.ffi.MutPtr.from_raw<DoneBlock>(Apple.calloc(1, BLOCK_SIZE))
+    block.write(DoneBlock { isa: Apple.global_block().raw(), flags: 0x5000_0000, reserved: 0, call: Apple.on_done(), about: about.raw(), bell, said: LATE })
+    block
+}
+
+/// The agent that `plist` in this app's `Contents/Library/LaunchAgents` describes.
+pub layer SystemLaunchd(move plist: str): Launchd needs { std.Unsafe, Apple, bloodmoon.mac.threads.Threads } {
+    fn status() -> i64 { with_agent(plist, { s => Apple.status(s) }) }
+    fn register() -> i64 {
+        with_agent(plist, { s => {
+            let error: Option<Obj> = .None
+            if Apple.register(s, mut error) { return 0 }
+            let n = number_of(error)
+            if n == 0 { -999_999 } else { n }
+        } })
+    }
+    fn unregister(ms: u64) -> i64 {
+        // The bell stays too, for an answer that is late.
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        let block = new_block(bell)
+        with_agent(plist, { s => { Apple.unregister(s, block); 0 } })
+        bloodmoon.mac.threads.wait_for(bell, ms * 1000)
+        block.read().said
+    }
+}
+priv fn with_agent(plist: str, f: (Obj) -> i64) -> i64 needs { Apple } {
+    let pool = Apple.pool_push()
+    defer Apple.pool_pop(pool)
+    provide { std.mem.Arena } {
+        let made: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(plist)
+        let .Ok(name) = made else { return -999_999 }
+        f(Apple.agent(Apple.services(), Apple.string(Apple.strings(), name)))
+    }
+}
+
+/// The page of System Settings where the person allows the host again. Apple's own call for it. Only for a click, and on the first thread.
+pub fn open_login_items() needs { Apple } { Apple.open_login_items(Apple.services()) }

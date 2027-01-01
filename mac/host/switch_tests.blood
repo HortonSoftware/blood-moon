@@ -1,0 +1,314 @@
+/// What the window asks of the system, with made-up answers. Nothing here reaches launchd, the Keychain or the person.
+namespace bloodmoon.mac.host
+
+/// `SMAppService` with these answers to `register`, one after the other. The last one stays.
+priv service Calls { fn all() -> Vec<str>; fn answer(numbers: Vec<i64>, status: i64, gone: i64); }
+priv struct Plan { calls: Vec<str>, answers: Vec<i64>, status: i64, gone: i64 }
+priv layer MadeUp: Launchd, Calls {
+    let p: std.sync.Shared<std.sync.Mutex<Plan>> = std.sync.Shared.new_mutex<Plan>(Plan { calls: [], answers: [0], status: 0, gone: 0 })
+    fn status() -> i64 { std.sync.Shared.with_mutex<Plan, i64>(p, { mut p => p.status }) }
+    fn register() -> i64 {
+        std.sync.Shared.with_mutex<Plan, i64>(p, { mut p => {
+            p.calls.push("register")
+            let said = p.answers[0]
+            if p.answers.len() > 1 { let _ = p.answers.try_remove(0) }
+            said
+        } })
+    }
+    fn unregister(_ms: u64) -> i64 { std.sync.Shared.with_mutex<Plan, i64>(p, { mut p => { p.calls.push("unregister"); p.gone } }) }
+    fn all() -> Vec<str> { std.sync.Shared.with_mutex<Plan, Vec<str>>(p, { mut p => std.mem.replace(mut p.calls, []) }) }
+    fn answer(numbers: Vec<i64>, status: i64, gone: i64) { std.sync.Shared.with_mutex<Plan, ()>(p, { mut p => { p.answers = numbers.clone(); p.status = status; p.gone = gone } }) }
+}
+
+test "each answer of launchd's is understood, and one that it kept makes room first" {
+    provide { MadeUp, LaunchdAgent } {
+        for (said, status, taken) in [
+            (0i64, 1i64, Taken.Yes), (0, 2, .Barred), (DENIED, 0, .Barred), (-1, 2, .Barred), (BAD_SIGNATURE, 0, .Broken), (NO_PLIST, 3, .Broken), (TOOL_NOT_VALID, 0, .Broken),
+            (BAD_PLIST, 0, .Broken), (2, 0, .No(2)), (-1, 0, .No(-1)),
+        ] {
+            Calls.answer([said], status, 0)
+            assert Agent.register() == taken && Calls.all() == ["register"]
+        }
+        Calls.answer([ALREADY, 0], 1, 0)
+        assert Agent.register() == .Yes && Calls.all() == ["register", "unregister", "register"]
+        // It doesn't let go of it, and nobody asks for ever.
+        Calls.answer([ALREADY], 1, LATE)
+        assert Agent.register() == .No(LATE) && Calls.all().len() == 2
+        for (status, known) in [(0i64, Known.No), (1, .Yes), (2, .Barred), (3, .No), (9, .No)] { Calls.answer([0], status, 0); assert Agent.known() == known }
+        for (gone, status, fine) in [(0i64, 0i64, true), (6, 0, true), (22, 3, true), (6, 1, false), (22, 2, false), (LATE, 1, false), (LATE, 0, false), (-1, 1, false)] {
+            Calls.answer([0], status, gone)
+            assert Agent.unregister() == fine
+        }
+    }
+}
+
+/// A Keychain in memory, which can be closed, or lose what it is given.
+priv service Box { fn set(text: Option<str>, fault: i64, loses: bool); }
+priv struct Inside { text: Option<str>, fault: i64, loses: bool }
+priv layer Drawer: Chest, Box {
+    let b: std.sync.Shared<std.sync.Mutex<Inside>> = std.sync.Shared.new_mutex<Inside>(Inside { text: .None, fault: 0, loses: false })
+    fn put(text: str) -> i64 { std.sync.Shared.with_mutex<Inside, i64>(b, { mut b => { if b.fault == 0 && !b.loses { b.text = .Some(text.clone()) }; b.fault } }) }
+    fn get() -> Result<str, i64> {
+        std.sync.Shared.with_mutex<Inside, Result<str, i64>>(b, { mut b => if b.fault != 0 { .Err(b.fault) } else { match b.text.clone() { .Some(t) => .Ok(t), .None => .Err(NOT_FOUND) } } })
+    }
+    fn set(text: Option<str>, fault: i64, loses: bool) { std.sync.Shared.with_mutex<Inside, ()>(b, { mut b => { b.text = text.clone(); b.fault = fault; b.loses = loses } }) }
+}
+priv const ME: str = "{\"BackendState\":\"Running\",\"Self\":{\"ID\":\"nMe\",\"UserID\":77,\"TailscaleIPs\":[\"100.64.0.1\"]}}"
+priv fn reply(body: str) -> Vec<u8> { std.bytes.of_str("HTTP/1.0 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body") }
+priv layer Tailscale: bloodmoon.who.LocalApi {
+    fn get(path: str) -> Vec<u8> fails { bloodmoon.who.NoAnswer } { if path.contains("prefs") { reply("{\"ControlURL\":\"https://control.example\"}") } else { reply(ME) } }
+}
+priv layer Silent: bloodmoon.who.LocalApi { fn get(_path: str) -> Vec<u8> fails { bloodmoon.who.NoAnswer } { fail .TooSlow } }
+
+test "the owner is kept whole or not at all, and a closed Keychain isn't an empty one" {
+    provide { Drawer, ChestKept } {
+        assert OwnerKept.kept() == .None
+        provide { Tailscale, ChestKeep } {
+            assert OwnerKeep.keep() == .Yes
+            assert OwnerKept.kept() == .Owner(bloodmoon.who.Owner { user: 77, control: "https://control.example" })
+            for n in [MAY_NOT_ASK, HAS_TO_ASK, LOCKED] { Box.set(.None, n, false); assert OwnerKeep.keep() == .Closed && OwnerKept.kept() == .Closed }
+            Box.set(.None, NOT_OURS, false)
+            assert OwnerKeep.keep() == .Taken && OwnerKept.kept() == .Closed
+            Box.set(.None, -25291, false)
+            assert OwnerKeep.keep() == .Refused(-25291) && OwnerKept.kept() == .Closed
+            // It said yes, and what is there is somebody else's.
+            Box.set(.Some(owner_text(bloodmoon.who.Owner { user: 78, control: "https://control.example" })), 0, true)
+            assert OwnerKeep.keep() == .Refused(ODD)
+        }
+        // Without Tailscale's word nothing is written.
+        Box.set(.None, 0, false)
+        provide { Silent, ChestKeep } { assert OwnerKeep.keep() == .NoAnswer && OwnerKept.kept() == .None }
+        let whole = owner_text(bloodmoon.who.Owner { user: 77, control: "https://control.example" })
+        assert owner_from(whole) is .Some(_)
+        for n in 0..whole.len() { assert owner_from(whole[..n].clone()) is .None }
+        for bad in ["${whole}x", whole.replace("77", "+77"), whole.replace("77", "077"), whole.replace("77", "0"), whole.replace("owner 1", "owner 2")] { assert owner_from(bad) is .None }
+    }
+}
+
+/// What macOS would say. `here` is for this process and `anew` for a new one: 1 for the screen and 2 for the keys.
+priv service Person { fn says(here: u64, anew: u64); fn asked() -> Vec<bloodmoon.app.Permission>; }
+priv struct Answers { here: u64, anew: u64, asked: Vec<bloodmoon.app.Permission> }
+priv fn bit(what: bloodmoon.app.Permission) -> u64 { match what { .Screen => 1, .Keys => 2, .Background => 4 } }
+priv layer MadeUpRights: Rights, Person {
+    let a: std.sync.Shared<std.sync.Mutex<Answers>> = std.sync.Shared.new_mutex<Answers>(Answers { here: 0, anew: 0, asked: [] })
+    fn has(what: bloodmoon.app.Permission) -> bool { std.sync.Shared.with_mutex<Answers, bool>(a, { mut a => a.here & bit(what) != 0 }) }
+    fn has_anew(what: bloodmoon.app.Permission) -> bool { std.sync.Shared.with_mutex<Answers, bool>(a, { mut a => a.anew & bit(what) != 0 }) }
+    fn ask(what: bloodmoon.app.Permission) { std.sync.Shared.with_mutex<Answers, ()>(a, { mut a => a.asked.push(what) }) }
+    fn says(here: u64, anew: u64) { std.sync.Shared.with_mutex<Answers, ()>(a, { mut a => { a.here = here; a.anew = anew } }) }
+    fn asked() -> Vec<bloodmoon.app.Permission> { std.sync.Shared.with_mutex<Answers, Vec<bloodmoon.app.Permission>>(a, { mut a => std.mem.replace(mut a.asked, [])}) }
+}
+
+test "the person is asked once for each click, and never at a sign-in" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpRights } {
+        std.sys.Fs.make_dir_all("/home")?
+        assert make_folder(AT)
+        // A sign-in, or the end of a crash: nobody clicked.
+        let p = Permits.new(AT)
+        for i in 0..5u64 { assert p.round(i * 10 * S) == .Missing(.Screen) }
+        assert Person.asked().is_empty()
+        for _ in 0..2u64 {
+            assert ask_anew(AT)
+            for i in 10..15u64 { assert p.round(i * 10 * S) == .Missing(.Screen) }
+            p = Permits.new(AT)
+            // They say no, and nothing more is asked, also not by the next host. What to do is in the switch.
+            for i in 20..25u64 { assert p.round(i * 10 * S) == .Missing(.Screen) }
+            assert Person.asked() == [.Screen]
+            p = Permits.new(AT)
+        }
+        // The screen is allowed, so the keys come next, once. And when both are there, nobody is asked.
+        Person.says(1, 1)
+        for i in 30..35u64 { assert p.round(i * 10 * S) == .Missing(.Keys) }
+        assert Person.asked() == [.Keys]
+        let fresh = Permits.new(AT)
+        Person.says(3, 3)
+        assert fresh.round(0) == .Yes && Person.asked().is_empty()
+    }
+    // What can't be noted isn't asked, or each start would ask.
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpRights } { let p = Permits.new(AT); assert p.round(0) == .Missing(.Screen) && Person.asked().is_empty() }
+}
+
+test "a permission that came asks for a new process, but never for one after the other" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpRights } {
+        std.sys.Fs.make_dir_all("/home")?
+        assert make_folder(AT)
+        let p = Permits.new(AT)
+        assert p.round(100 * S) == .Missing(.Screen)
+        // This process goes on hearing its first answer. A new one knows better.
+        Person.says(0, 1)
+        assert p.round(103 * S) == .Missing(.Keys)
+        Person.says(2, 3)
+        assert p.round(106 * S) == .Renew
+        // launchd starts the next one, and there it still isn't so.
+        for i in 0..5u64 { let next = Permits.new(AT); assert next.round((116 + i * 10) * S) == .Missing(.Screen) }
+        let later = Permits.new(AT)
+        assert later.round(167 * S) == .Renew
+        Person.says(3, 3)
+        let good = Permits.new(AT)
+        assert good.round(178 * S) == .Yes
+        // Taken away while it shares, and given back.
+        Person.says(1, 1)
+        assert good.round(300 * S) == .Missing(.Keys)
+        Person.says(3, 3)
+        assert good.round(303 * S) == .Renew
+    }
+    for (code, screen, keys) in [(80i64, false, false), (81, true, false), (82, false, true), (83, true, true), (0, false, false), (1, false, false), (2, false, false), (3, false, false), (84, false, false), (255, false, false)] {
+        assert code_has(code, .Screen) == screen && code_has(code, .Keys) == keys
+    }
+}
+
+test "the app in another place is registered again, as after an update" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        assert Asked.all() == ["register"]
+        let same = window(S)
+        let _ = same.round(S)
+        assert Asked.all() == ["register"]
+        let moved = window(2 * S, "2.0.0", true, "/Users/a/Applications/A")
+        let _ = moved.round(2 * S)
+        assert Asked.all() == ["register", "unregister", "register"] && wish(AT) == .On
+        // From where it won't stay nothing is registered, and what was on can only be turned off.
+        let image = window(3 * S, "2.0.0", false)
+        let now = image.round(3 * S).sharing()
+        assert Asked.all().len() == 3 && now.on && now.can && now.line == "First move it to Applications"
+        image.turn(false, 4 * S)
+        assert !image.round(4 * S).sharing().on && wish(AT) == .Off
+    }
+}
+
+test "what went wrong at the click is said, and the next click tries all of it again" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Nobody } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        let now = w.round(1).sharing()
+        assert !now.on && now.can && now.line == bloodmoon.app.Trouble.NoOwner.line()
+    }
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
+        // No folder can be made where there is no home.
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        assert !w.round(1).sharing().on && w.round(1).sharing().line == bloodmoon.app.Trouble.NotWritten.line() && Asked.all().is_empty()
+        std.sys.Fs.make_dir_all("/home")?
+        // launchd refuses. It is asked again after a minute, and not in each round.
+        Asked.refuse(true)
+        w.turn(true, 2)
+        for i in 3..9u64 { assert w.round(i).sharing().line == "macOS error 2: turn off and on" && w.round(i).sharing().on }
+        assert Asked.all() == ["register"]
+        Asked.refuse(false)
+        assert w.round(61 * S).sharing().line == "Starting" && Asked.all() == ["register", "register"]
+        // Off and on again, as the line says, when launchd still has one that doesn't live.
+        w.turn(false, 62 * S)
+        Asked.refuse(true)
+        let _ = w.round(62 * S)
+        Asked.refuse(false)
+        assert !w.round(63 * S).sharing().on && Agent.known() == .Yes
+        std.sys.write_text("$AT/trouble", "3\n")?
+        w.turn(true, 64 * S)
+        assert !(std.sys.Fs.exists("$AT/trouble")?)
+        let _ = w.round(64 * S)
+        assert Asked.all() == ["register", "register", "unregister", "unregister", "register"]
+    }
+}
+
+test "hosts that die one after the other while they start aren't starting for ever" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        for i in 0..4u64 {
+            let .Some(held) = hold(AT) else { assert false; return }
+            says((1 + i * 10) * S, .Starting)
+            let line = w.round((1 + i * 10) * S).sharing().line
+            assert line == (if i < 2 { "Starting" } else { "Doesn't start: turn off and on" })
+            held.drop()
+            let _ = w.round((2 + i * 10) * S)
+        }
+        // One that gets further is all right again.
+        let .Some(held) = hold(AT) else { assert false; return }
+        says(50 * S, .Ready)
+        assert w.round(50 * S).sharing().line == "Ready while unlocked"
+        held.drop()
+        assert w.round(55 * S).sharing().line == "Starting"
+    }
+}
+
+test "a host that could only take its wish away was stopped, and the next window says so and writes it down" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        says(S, .Ready)
+        let removed: Result<(), std.sys.IoError> = try std.sys.Fs.remove("$AT/wish")
+        assert removed is .Ok(_)
+        let next = window(2 * S)
+        let now = next.round(2 * S).sharing()
+        assert !now.on && now.warns && now.line == bloodmoon.app.Trouble.StoppedUnwritten.line()
+        assert std.sys.Fs.exists("$AT/wish")? && wish(AT) == .Off && Agent.known() == .No
+        // Said once.
+        let third = window(3 * S)
+        assert !third.round(3 * S).sharing().warns
+    }
+}
+
+test "allowed again under Login Items, the host gets its time to start" {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
+        std.sys.Fs.make_dir_all("/home")?
+        Asked.bar(true)
+        let w = window(0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        assert w.round(40 * S).sharing().need is .Some(n) && n.what == .Background
+        Asked.bar(false)
+        assert w.round(42 * S).sharing().line == "Starting" && w.round(58 * S).sharing().line == "Doesn't start: turn off and on"
+    }
+}
+
+test "the window's log names nobody" {
+    for said in [bloodmoon.app.Said.Connected("Kitchen PC"), .PortTaken("guest")] {
+        let line = trace(bloodmoon.app.MacHost { wish: true, alive: true, said: .Some(said.clone()) })
+        assert !line.contains("Kitchen") && !line.contains("guest") && line.contains("alive true")
+    }
+}
+
+/// Only what asks nobody and changes nothing. `registerAndReturnError:` and the two requests for a permission are never called by a test.
+extern service Real {
+    @c_symbol("SMAppServiceErrorDomain") fn domain() -> std.ffi.Ptr<Obj>
+    @objc_class("NSError") fn errors() -> Obj
+    @objc("errorWithDomain:code:userInfo:") fn error(c: Obj, domain: Obj, code: i64, about: Option<Obj>) -> Obj
+}
+
+@target(os: "macos")
+test "Apple's errors are read, and a description that isn't there is nowhere registered" {
+    provide { std.Unsafe, Apple, Real, bloodmoon.mac.threads.Threads } {
+        let pool = Apple.pool_push()
+        defer Apple.pool_pop(pool)
+        assert number_of(.None) == 0
+        assert number_of(.Some(Real.error(Real.errors(), Real.domain().read(), 11, .None))) == DENIED
+        assert number_of(.Some(Real.error(Real.errors(), Apple.string(Apple.strings(), c"NSPOSIXErrorDomain"), 1, .None))) == -1
+        // The block that launchd's answer comes into, called as the system calls it.
+        let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+        let block = new_block(bell)
+        assert block.read().said == LATE
+        on_done(block, .Some(Real.error(Real.errors(), Real.domain().read(), 6, .None)))
+        bloodmoon.mac.threads.wait_for(bell, 1_000_000)
+        assert block.read().said == 6
+        provide { SystemLaunchd("com.hortonsoftware.bloodmoon.test.nothing.plist"), LaunchdAgent } { assert Agent.known() == .No }
+    }
+}
+
+@target(os: "macos")
+test "an item that nobody made isn't in the Keychain, and this Mac says its version" {
+    provide { std.Unsafe, Keys, Sysctl } {
+        provide { LoginKeychain("com.hortonsoftware.bloodmoon.test.nothing") } { assert Chest.get() == .Err(NOT_FOUND) }
+        assert macos() is .Some(v) && v.major >= 15
+    }
+    assert macos_from("27.2.1") == .Some(bloodmoon.app.MacOs { major: 27, minor: 2 }) && macos_from("28") == .Some(bloodmoon.app.MacOs { major: 28, minor: 0 })
+    for bad in ["", "x", "27.x"] { assert macos_from(bad) is .None }
+}

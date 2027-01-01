@@ -487,8 +487,9 @@ test "on a Mac the switch is beside the window's buttons, and a press on it does
     // It is drawn where `bar` says.
     assert share_left(s) == b.from && share_wide(s) == b.to - b.from
     // What there is to say fits beside it in the smallest window. A letter is 7.8 points wide.
-    let others = [MacHost { in_place: false }, MacHost { no_owner: true }, MacHost { key_down: true }, MacHost { wish: true, late: true }].map({ h => h.sharing().line })
+    let others = [MacHost { in_place: false }, MacHost { key_down: true }, MacHost { wish: true, late: true }].map({ h => h.sharing().line })
     for said in [Said.NoTailscale, .Ready, .NoEncoder, .PortTaken(""), .OtherAccount] { let h = MacHost { wish: true, alive: true, said: .Some(said.clone()) }.sharing(); others.push(h.line.clone()) }
+    for t in [Trouble.NoOwner, .KeychainClosed, .KeychainTaken, .Keychain(-25293), .NotWritten, .StoppedUnwritten, .Broken, .Launchd(-999_999), .Launchd(12)] { others.push(t.line()) }
     for line in others { assert line != "" && b.to + APART + line.len().to_f32() * 7.8 <= 640.0 - b.far - APART }
     // Without those three it begins at the edge, in full screen and on Windows.
     let full = mac_says(.Ready)
@@ -529,9 +530,20 @@ test "the switch says off only when the host is gone" {
     }
     let going = MacHost { alive: true, said: .Some(.Ready) }.sharing()
     assert going.line == "Stopping" && !going.can
-    assert MacHost { wish: true }.sharing().line == "Starting" && MacHost { wish: true, late: true }.sharing().line == "Doesn't start"
+    assert MacHost { wish: true }.sharing().line == "Starting" && MacHost { wish: true, late: true }.sharing().line == "Doesn't start: turn off and on"
     let silent = MacHost { wish: true, alive: true }.sharing()
-    assert silent.line == "Doesn't answer" && silent.warns && silent.can
+    assert silent.line == "Doesn't answer: turn off and on" && silent.warns && silent.can
+    // What failed is said, also while the person still wants it. A host that is there has the last word.
+    for wish in [true, false] {
+        let failed = MacHost { wish, late: true, trouble: .Some(.Launchd(2)) }.sharing()
+        assert failed.on == wish && failed.can && failed.warns && failed.line == "macOS error 2: turn off and on"
+        assert MacHost { wish, alive: true, said: .Some(.Ready), trouble: .Some(.Broken) }.sharing().line != Trouble.Broken.line()
+    }
+    // The app was moved away while it was on: it can still be turned off.
+    let moved = MacHost { wish: true, in_place: false }.sharing()
+    assert moved.on && moved.can && moved.line == "First move it to Applications"
+    // One host after the other that dies while it starts.
+    assert MacHost { wish: true, alive: true, said: .Some(.Starting), late: true }.sharing().warns
     // A host that was ended by force is gone, and what it may have left is said all the same.
     let forced = MacHost { key_down: true }.sharing()
     assert !forced.on && forced.warns && forced.line.contains("key")
