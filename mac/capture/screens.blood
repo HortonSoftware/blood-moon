@@ -29,3 +29,129 @@ pub service Screens {
     /// Rises when the list, a size or a place may have changed. Ask in every round.
     fn changes() -> u64;
 }
+
+/// What the system says about one display that is plugged in, also while it sleeps.
+@derive(Copy, Eq, Show)
+pub struct Display {
+    pub display: u32,
+    /// Its UUID, in two halves. Both 0 when it has none.
+    pub id: (u64, u64),
+    /// Its place and size in points, the way that it is turned.
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Of its mode. The mode of a turned display may still be the panel's.
+    pub pixels: bloodmoon.picture.Size,
+    pub is_main: bool,
+    /// It repeats another display, so there is nothing of its own to see.
+    pub repeats: bool,
+}
+
+/// One display that was there once, so that it is recognized.
+@derive(Copy)
+priv struct Known { id: (u64, u64), twin: u32, number: u16, last: Display }
+
+/// More than anybody plugs in while a program runs. When there are more, the one that was gone longest is forgotten.
+priv const MOST_KNOWN: u64 = 256
+
+/// The displays and their numbers. One for as long as the program runs.
+pub struct Book { priv known: Vec<Known>, priv shown: Vec<Shown>, priv left_out: u8, priv changes: u64 }
+
+pub fn Book.new() -> Book { Book { known: [], shown: [], left_out: 0, changes: 0 } }
+pub fn Book.changes(b: Book) -> u64 { b.changes }
+
+/// Takes in all displays that are plugged in now. `changes` rises when something about them is different.
+pub fn Book.look(mut b: Book, all: Vec<Display>) {
+    let order: Vec<(u32, u64)> = []
+    for i in 0..all.len() { if !all[i].repeats { order.push((all[i].display, i)) } }
+    order.sort()
+    let here: Vec<Known> = []
+    for o in order {
+        let d = all[o.1]
+        let id = if d.id == (0, 0) { (0u64, d.display.to_u64()) } else { d.id }
+        // Two of the same kind may say the same UUID.
+        let twin: u32 = 0
+        for h in here { if h.id == id { twin += 1 } }
+        here.push(b.recognize(id, twin, d))
+    }
+    while b.known.len() > MOST_KNOWN { let _ = b.known.try_remove(0) }
+    let shown: Vec<Shown> = []
+    for k in here { if k.last.is_whole() { shown.push(k.last.shown(k.number)) } }
+    shown.retain({ s => (bloodmoon.wire.ScreenList { screens: [s.info(1)] }).is_right() })
+    let main = main_of(shown)
+    // The main one is always among those that fit.
+    if main >= bloodmoon.wire.MAX_SCREENS { let kept = shown[main]; main = bloodmoon.wire.MAX_SCREENS - 1; shown[main] = kept }
+    shown.truncate(bloodmoon.wire.MAX_SCREENS)
+    for i in 0..shown.len() { shown[i].is_main = i == main }
+    let left_out = std.num.min(here.len() - shown.len(), 255).to_u8()
+    if shown != b.shown || left_out != b.left_out { b.changes += 1 }
+    b.shown = move shown
+    b.left_out = left_out
+}
+
+/// The display with the number that it had before, or with a new one. It is the newest in `known` after that.
+priv fn Book.recognize(mut b: Book, id: (u64, u64), twin: u32, d: Display) -> Known {
+    let now = Known { id, twin, number: 0, last: d }
+    let old = b.known.find_index({ k => k.id == id && k.twin == twin })
+    if old is .Some(i) {
+        let k = b.known[i]
+        now.number = k.number
+        // One that sleeps may not say its size, and then the last one counts.
+        if !d.is_whole() { now.last = Display { display: d.display, is_main: d.is_main, ..k.last } }
+        let _ = b.known.try_remove(i)
+    } else { now.number = b.free_number(id, twin) }
+    b.known.push(now)
+    now
+}
+
+/// 16 bits of the UUID, so that the next program finds the same number too, and the next free one when it is taken.
+priv fn Book.free_number(b: Book, id: (u64, u64), twin: u32) -> u16 {
+    let h = mix(mix(mix(0xCBF2_9CE4_8422_2325, id.0), id.1), twin.to_u64())
+    let n = ((h ^ (h >> 16) ^ (h >> 32) ^ (h >> 48)) & 0xFFFF).to_u16()
+    while n == 0 || b.known.any({ k => k.number == n }) { n = if n == 0xFFFF { 1 } else { n + 1 } }
+    n
+}
+
+/// FNV-1a over the eight bytes of `v`.
+@overflow(wrap)
+priv fn mix(h: u64, v: u64) -> u64 {
+    let out = h
+    for i in 0..8u64 { out = (out ^ ((v >> (i * 8).to_u8()) & 0xFF)) * 0x0000_0100_0000_01B3 }
+    out
+}
+
+priv fn main_of(all: Vec<Shown>) -> u64 {
+    for i in 0..all.len() { if all[i].is_main { return i } }
+    // The main display's corner is where the desktop is counted from.
+    for i in 0..all.len() { if all[i].left == 0.0 && all[i].top == 0.0 { return i } }
+    0
+}
+
+priv fn Display.is_whole(d: Display) -> bool { d.width >= 1.0 && d.height >= 1.0 && d.pixels.width >= 1 && d.pixels.height >= 1 }
+
+priv fn Display.shown(d: Display, number: u16) -> Shown {
+    let turned = (d.width > d.height) != (d.pixels.width > d.pixels.height)
+    let size = if turned { bloodmoon.picture.Size { width: d.pixels.height, height: d.pixels.width } } else { d.pixels }
+    // Larger than any picture of ours, as a very wide screen with two pixels to a point can be: then a point is one pixel, and capture makes it smaller.
+    if !size.is_usable() { size = bloodmoon.picture.Size { width: d.width.to_u32(), height: d.height.to_u32() } }
+    Shown { number, display: d.display, left: d.left, top: d.top, size, scale: size.width.to_f64() / d.width, is_main: d.is_main }
+}
+
+/// `label` is what people call it. The place is rounded to whole points.
+priv fn Shown.info(s: Shown, label: u16) -> bloodmoon.wire.ScreenInfo {
+    bloodmoon.wire.ScreenInfo { number: s.number, label, left: s.left.to_i32(), top: s.top.to_i32(), size: s.size, is_main: s.is_main }
+}
+
+/// The labels are counted from 1, in the order of the system's own numbers.
+pub fn Book.list(b: Book) -> bloodmoon.wire.ScreenList {
+    let screens: Vec<bloodmoon.wire.ScreenInfo> = []
+    for i in 0..b.shown.len() { screens.push(b.shown[i].info((i + 1).to_u16())) }
+    bloodmoon.wire.ScreenList { screens, left_out: b.left_out }
+}
+
+/// The one with this number, or the main one for 0.
+pub fn Book.find(b: Book, number: u16) -> Option<Shown> {
+    for s in b.shown { if if number == 0 { s.is_main } else { s.number == number } { return .Some(s) } }
+    .None
+}

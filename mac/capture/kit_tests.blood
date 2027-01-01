@@ -1,0 +1,184 @@
+/// The glue to the system, with samples and errors of our own, handed over as the system does it. Nothing here asks for the screen: no display of
+/// ScreenCaptureKit's, no stream, and no step of `turn` but the release of a made-up stream.
+namespace bloodmoon.mac.capture
+
+@target(os: "macos")
+pub extern service MadeUp {
+    fn new_picture(allocator: u64, width: u64, height: u64, kind: u32, about: u64, mut out: Option<Obj>) -> i32 = "CVPixelBufferCreate"
+    fn format_of(allocator: u64, picture: Obj, mut out: Option<Obj>) -> i32 = "CMVideoFormatDescriptionCreateForImageBuffer"
+    fn new_sample(allocator: u64, picture: Obj, format: Obj, timing: Timing, mut out: Option<Obj>) -> i32 = "CMSampleBufferCreateReadyWithImageBuffer"
+    fn put(d: Obj, key: Obj, value: Obj) = "CFDictionarySetValue"
+    fn number(allocator: u64, kind: i64, mut value: i64) -> Obj = "CFNumberCreate"
+    fn holders(o: Obj) -> i64 = "CFGetRetainCount"
+    fn letters(block: std.ffi.MutPtr<AnswerBlock>) -> std.ffi.CStr = "_Block_signature"
+    @objc_class("NSError") fn error_class() -> Obj
+    @objc("errorWithDomain:code:userInfo:") fn error(c: Obj, domain: Obj, code: i64, info: Option<Obj>) -> Obj
+    @objc("stream:didOutputSampleBuffer:ofType:") fn show(eye: Obj, stream: Obj, sample: Obj, kind: i64)
+    @objc("stream:didStopWithError:") fn end(eye: Obj, stream: Obj, error: Option<Obj>)
+    @objc("conformsToProtocol:") fn promises(o: Obj, p: Obj) -> bool
+    @objc("width") fn width(s: Obj) -> u64
+    @objc("height") fn height(s: Obj) -> u64
+    @objc("pixelFormat") fn pixels(s: Obj) -> u32
+    @objc("showsCursor") fn cursor(s: Obj) -> bool
+    @objc("queueDepth") fn depth(s: Obj) -> i64
+    @objc("minimumFrameInterval") fn interval(s: Obj) -> MediaTime
+    @objc("preservesAspectRatio") fn shape(s: Obj) -> bool
+    @objc("colorMatrix") fn matrix(s: Obj) -> Option<Obj>
+    @objc("colorSpaceName") fn space(s: Obj) -> Option<Obj>
+    fn new_bell(count: i64) -> u64 = "dispatch_semaphore_create"
+    fn wait(bell: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+}
+/// `CMSampleTimingInfo`, which nobody reads here.
+@derive(Copy) @repr(C)
+pub struct Timing { length: MediaTime, at: MediaTime, decode: MediaTime }
+priv const NO_TIME: MediaTime = MediaTime { value: 0, scale: 0, flags: 0, epoch: 0 }
+
+/// A picture of 64x48 as the system hands it over. Both references are the caller's.
+priv fn made_up(status: i64, ticks: u64) -> (Obj, Obj) needs { std.Unsafe, Apple, Kit, MadeUp } {
+    let none = Obj { raw: 0 }
+    let (p, f, s): (Option<Obj>, Option<Obj>, Option<Obj>) = (.None, .None, .None)
+    assert MadeUp.new_picture(0, 64, 48, PIXELS_420V, 0, mut p) == 0
+    let picture = p ?? none
+    assert MadeUp.format_of(0, picture, mut f) == 0
+    let format = f ?? none
+    assert MadeUp.new_sample(0, picture, format, Timing { length: NO_TIME, at: NO_TIME, decode: NO_TIME }, mut s) == 0
+    let sample = s ?? none
+    let about = Kit.array_item(Kit.attachments(sample, 1) ?? none, 0) ?? none
+    for pair in [(Kit.key_status().read(), status), (Kit.key_shown().read(), ticks.to_i64())] {
+        let value = pair.1
+        let n = MadeUp.number(0, 4, mut value)
+        MadeUp.put(about, pair.0, n)
+        Apple.release(n)
+    }
+    Apple.release(format)
+    (picture, sample)
+}
+priv fn rang(bell: u64) -> bool needs { MadeUp } { MadeUp.wait(bell, 0) == 0 }
+
+@target(os: "macos")
+test "a picture from the system is kept with one reference, and given back with it" {
+    provide { std.Unsafe, Apple, Kit, MadeUp } {
+        let bell = MadeUp.new_bell(0)
+        let at = open_desk(bell)
+        let eye = Obj { raw: std.ffi.Ptr.from_raw<Desk>(at).read().eye }
+        // Any object may stand for the stream.
+        let stream = Kit.make(Kit.object_class())
+        let size = bloodmoon.picture.Size { width: 64, height: 48 }
+        let began = clock_us()
+        with_course<()>(at, ()) { mut c =>
+            let _ = c.open(Want { display: 1, size, codec: .Hevc420, pointer: false }, began) ?? .None
+            assert c.next() == .Wake && c.next() == .Ask { ask: 1 }
+            c.begun = c.round
+            let _ = c.began(1, stream.raw, .None)
+            c.awake = false
+        }
+        let (first, one) = made_up(4, Apple.ticks())
+        let (second, two) = made_up(0, Apple.ticks())
+        let alone = MadeUp.holders(first)
+        MadeUp.show(eye, stream, one, 0)
+        assert MadeUp.holders(first) == alone + 1 && rang(bell)
+        // Sound isn't a picture.
+        MadeUp.show(eye, stream, two, 1)
+        assert MadeUp.holders(second) == alone
+        // Nobody took the first one.
+        MadeUp.show(eye, stream, two, 0)
+        assert MadeUp.holders(first) == alone && MadeUp.holders(second) == alone + 1 && rang(bell) && !rang(bell)
+        let w = with_course<Option<Waiting>>(at, .None) { mut c => c.take() } ?? Waiting { buffer: 0, shown_us: 0, ready_us: 0 }
+        assert w.buffer == second.raw && w.shown_us >= began && w.shown_us <= w.ready_us && w.ready_us <= clock_us()
+        Apple.release(second)
+        // An idle one, and one of a stream that isn't ours.
+        let (idle, three) = made_up(1, Apple.ticks())
+        MadeUp.show(eye, stream, three, 0)
+        MadeUp.show(eye, eye, one, 0)
+        assert MadeUp.holders(idle) == alone && MadeUp.holders(first) == alone && !rang(bell)
+        // The person's stop, as the system says it.
+        let pool = Apple.pool_push()
+        MadeUp.show(eye, stream, one, 0)
+        assert rang(bell)
+        MadeUp.end(eye, stream, .Some(MadeUp.error(MadeUp.error_class(), Kit.error_domain().read(), -3817, .None)))
+        Apple.pool_pop(pool)
+        assert rang(bell)
+        assert with_course<Option<NoCapture>>(at, .None) { mut c => c.is_over(0) } == .Some(NoCapture { why: .StoppedHere, code: -3817 })
+        // One waits while the layer ends. After that everything is still right, and nothing is kept.
+        close_desk(at)
+        assert MadeUp.holders(first) == alone
+        MadeUp.show(eye, stream, one, 0)
+        MadeUp.end(eye, stream, .None)
+        assert MadeUp.holders(first) == alone && !rang(bell)
+        for o in [one, two, three, first, second, idle] { Apple.release(o) }
+    }
+}
+
+@target(os: "macos")
+test "an answer that nobody waits for is given back" {
+    provide { std.Unsafe, Apple, Kit, MadeUp } {
+        let at = open_desk(0)
+        let content = Kit.make(Kit.object_class())
+        let block = answer_block(at, 3)
+        on_answer(block, .Some(content), .None)
+        assert MadeUp.holders(content) == 1
+        on_answer(block, .None, .None)
+        on_started(start_block(at, 3), .None)
+        close_desk(at)
+        on_answer(block, .Some(content), .None)
+        assert MadeUp.holders(content) == 1
+        Apple.release(content)
+    }
+}
+
+@target(os: "macos")
+test "the blocks and the eye are as the system wants them" {
+    provide { std.Unsafe, Apple, Kit, MadeUp } {
+        let at = open_desk(0)
+        let d = std.ffi.Ptr.from_raw<Desk>(at).read()
+        assert MadeUp.letters(answer_block(at, 0)).to_str()? == "v24@?0@8@16"
+        let same = Apple.retain(Obj { raw: answer_block(at, 1).raw() })
+        assert same.raw == answer_block(at, 1).raw()
+        assert answer_block(at, 64).raw() == answer_block(at, 0).raw() && start_block(at, 63).raw() == at + DESK_ROOM + 127 * BLOCK_SIZE
+        for name in [c"SCStreamOutput", c"SCStreamDelegate"] { if Kit.protocol(name) is .Some(p) { assert MadeUp.promises(Obj { raw: d.eye }, p) } }
+        assert std.mem.size_of<Desk>() <= DESK_ROOM && std.mem.size_of<AnswerBlock>() == BLOCK_SIZE && std.mem.size_of<StartBlock>() == BLOCK_SIZE
+        close_desk(at)
+    }
+}
+
+@target(os: "macos")
+test "the system's own settings say what we told them" {
+    provide { std.Unsafe, Apple, Kit, MadeUp } {
+        let want = Want { display: 1, size: bloodmoon.picture.Size { width: 2560, height: 1440 }, codec: .Hevc420, pointer: true }
+        for most in [0u32, 120] {
+            let .Some(ours) = want.settings(most) else { assert false; return }
+            let s = new_settings(ours)
+            assert MadeUp.width(s) == 2560 && MadeUp.height(s) == 1440 && MadeUp.pixels(s) == PIXELS_420V && MadeUp.cursor(s) && MadeUp.depth(s) == 6 && !MadeUp.shape(s)
+            let t = MadeUp.interval(s)
+            assert t.value == (if most == 0 { 0i64 } else { 1 }) && t.scale == (if most == 0 { 1 } else { 120 }) && t.flags == 1
+            let none = Obj { raw: 0 }
+            assert Kit.same(MadeUp.matrix(s) ?? none, Kit.bt709().read()) && Kit.same(MadeUp.space(s) ?? none, Kit.srgb().read())
+            Apple.release(s)
+        }
+    }
+}
+
+@target(os: "macos")
+test "a wish that can't be met asks the system for nothing" {
+    provide { std.Unsafe, Apple, Kit, ScreenCapture(0) } {
+        let size = bloodmoon.picture.Size { width: 64, height: 48 }
+        // Both fail before the queue hears of them. Any other wish would ask for the screen.
+        assert (try Capture.open(0, size, .Hevc420, false)) == .Err(NoCapture { why: .NoScreen, code: 0 })
+        assert (try Capture.open(1, size, .H264, false)) == .Err(NoCapture { why: .Failed, code: 0 })
+        Capture.close()
+        if Capture.take() is .Some(s) { Capture.give_back(move s); assert false }
+        assert Capture.is_over() is .None && !Capture.is_blank() && CaptureMeter.counts() == Counts {}
+    }
+}
+
+@target(os: "macos")
+test "the display is kept on only until it is let go of" {
+    provide { std.Unsafe, Apple, Kit } {
+        // Nothing is turned on here: this only keeps one that is on from going to sleep, for a moment.
+        let pool = Apple.pool_push()
+        defer Apple.pool_pop(pool)
+        let id = keep_awake(Kit.string(Kit.string_class(), c"Blood Moon: a test"))
+        assert id != 0
+        assert Kit.let_go(id) == 0 && Kit.let_go(id) != 0
+    }
+}

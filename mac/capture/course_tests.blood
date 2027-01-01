@@ -1,0 +1,299 @@
+/// Made-up pictures: a buffer is only a number, and the tests count who has it.
+namespace bloodmoon.mac.capture
+
+priv const SMALL: bloodmoon.picture.Size = bloodmoon.picture.Size { width: 640, height: 400 }
+priv fn want() -> Want { Want { display: 1, size: SMALL, codec: .Hevc420, pointer: false } }
+priv fn sample(status: i64, buffer: u64, now_us: u64) -> Sample { Sample { status: .Some(status), buffer, size: SMALL, pixels: PIXELS_420V, now_us, display_now_us: 5_000_000 + now_us, display_us: .Some(5_000_000 + now_us - 300) } }
+priv const FAILED: NoCapture = NoCapture { why: .Failed, code: 0 }
+priv const USER_STOP: NoCapture = NoCapture { why: .StoppedHere, code: -3817 }
+
+/// Goes through the steps with a system that answers at once, until stream `stream` runs.
+priv fn run(mut c: Course, stream: u64) -> Vec<Do> {
+    let out: Vec<Do> = []
+    loop {
+        let step = c.next()
+        out.push(step)
+        match step {
+            .Nothing => break
+            .Ask { ask } => { let _ = c.answer(ask, 900, .None) }
+            .Begin { round, .. } => { let _ = c.began(round, stream, .None) }
+            _ => ()
+        }
+    }
+    out
+}
+priv fn opened(stream: u64) -> Course {
+    let c = Course.new()
+    let _ = c.open(want(), 1000) ?? .None
+    let _ = run(mut c, stream)
+    c
+}
+
+test "a picture that nobody takes is given back when a newer one comes" {
+    let c = opened(7)
+    assert c.sample(7, sample(4, 11, 2000)) == Heard { give_back: .None, ring: true }
+    assert c.sample(7, sample(0, 12, 3000)) == Heard { give_back: .Some(11), ring: true }
+    assert c.take() == .Some(Waiting { buffer: 12, shown_us: 2700, ready_us: 3000 })
+    assert c.take() is .None
+    // What was taken is the caller's, so nothing is given back for it.
+    assert c.sample(7, sample(0, 13, 4000)) == Heard { give_back: .None, ring: true }
+    assert c.close() == .Some(13)
+    assert c.close() is .None
+    assert c.take() is .None
+    assert c.counts().pictures == 3 && c.counts().replaced == 1 && c.counts().started == 1
+}
+
+test "only complete and started are pictures" {
+    let c = opened(7)
+    for status in [Option<i64>.None, .Some(1), .Some(3), .Some(6), .Some(-1)] { assert c.sample(7, Sample { status, ..sample(0, 20, 2000) }) == Heard { give_back: .Some(20), ring: false } }
+    // Complete, but without a picture.
+    assert c.sample(7, sample(0, 0, 2000)) == Heard { give_back: .None, ring: false }
+    assert c.take() is .None
+    for status in [0i64, 4] {
+        assert c.sample(7, sample(status, 21, 2000)).ring
+        assert c.take() is .Some(_)
+    }
+}
+
+test "a display that sleeps is blank until a picture comes" {
+    let c = opened(7)
+    assert c.sample(7, sample(2, 0, 2000)) == Heard { give_back: .None, ring: true }
+    assert c.is_blank()
+    // It is said once.
+    assert !c.sample(7, sample(2, 0, 3000)).ring
+    assert !c.sample(7, sample(1, 0, 4000)).ring && c.is_blank()
+    assert c.sample(7, sample(0, 31, 5000)).ring && !c.is_blank()
+    assert c.is_over(60_000_000) is .None
+    let _ = c.sample(7, sample(2, 0, 6000))
+    let _ = c.open(want(), 7000) ?? .None
+    assert !c.is_blank()
+}
+
+test "a picture's time is our clock's, never later than now and never from before it was asked for" {
+    let c = opened(7)
+    let _ = c.sample(7, sample(0, 1, 9000))
+    assert (c.take() ?? Waiting { buffer: 0, shown_us: 0, ready_us: 0 }) == Waiting { buffer: 1, shown_us: 8700, ready_us: 9000 }
+    // Shown in the future, an hour ago, or not said.
+    let _ = c.sample(7, Sample { display_us: .Some(99_000_000), ..sample(0, 2, 9000) })
+    assert (c.take() ?? Waiting { buffer: 0, shown_us: 0, ready_us: 0 }).shown_us == 9000
+    let _ = c.sample(7, Sample { display_us: .Some(5), ..sample(4, 3, 9000) })
+    assert (c.take() ?? Waiting { buffer: 0, shown_us: 0, ready_us: 0 }).shown_us == 1000
+    let _ = c.sample(7, Sample { display_us: .None, ..sample(0, 4, 9000) })
+    assert (c.take() ?? Waiting { buffer: 0, shown_us: 0, ready_us: 0 }).shown_us == 9000
+}
+
+test "no picture comes from before the last open, and after a close none at all" {
+    let c = opened(7)
+    let _ = c.sample(7, sample(0, 41, 2000))
+    // The picture that waited goes back.
+    assert (c.open(Want { display: 2, ..want() }, 3000) ?? .None) == .Some(41)
+    assert c.sample(7, sample(0, 42, 3100)) == Heard { give_back: .Some(42), ring: false }
+    let steps = run(mut c, 8)
+    assert steps[0] == Do.End { stream: 7, running: true }
+    assert c.sample(7, sample(0, 43, 3200)) == Heard { give_back: .Some(43), ring: false }
+    assert c.sample(8, sample(0, 44, 3300)).ring
+    // The old stream is still ending while the new one runs.
+    assert c.sample(7, sample(0, 46, 3350)) == Heard { give_back: .Some(46), ring: false }
+    assert c.close() == .Some(44)
+    assert c.sample(8, sample(0, 45, 3400)) == Heard { give_back: .Some(45), ring: false }
+    assert run(mut c, 9) == [Do.End { stream: 8, running: true }, .LetSleep, .Nothing]
+}
+
+test "another size or kind than the one that was asked for is never handed on" {
+    let c = opened(7)
+    assert c.sample(7, Sample { size: bloodmoon.picture.Size { width: 640, height: 402 }, ..sample(0, 51, 2000) }) == Heard { give_back: .Some(51), ring: true }
+    assert c.is_over(2000) == .Some(FAILED) && c.take() is .None
+    let d = opened(7)
+    assert d.sample(7, Sample { pixels: PIXELS_BGRA, ..sample(0, 52, 2000) }).give_back == .Some(52)
+    assert d.is_over(2000) == .Some(FAILED)
+}
+
+test "what capture is told fits the encoder" {
+    let s = want().settings(0)
+    assert s == .Some(Settings { width: 640, height: 400, pixels: PIXELS_420V, matrix: true, pointer: false, buffers: 6, most: 0 })
+    assert Want { codec: .Hevc444, pointer: true, ..want() }.settings(60) == .Some(Settings { width: 640, height: 400, pixels: PIXELS_BGRA, matrix: false, pointer: true, buffers: 6, most: 60 })
+    assert Want { codec: .H264, ..want() }.settings(0) is .None
+    assert Want { size: bloodmoon.picture.Size { width: 641, height: 400 }, ..want() }.settings(0) is .None
+    let c = Course.new()
+    assert (try c.open(Want { codec: .H264, ..want() }, 0)) == .Err(FAILED)
+    assert (try c.open(Want { display: 0, ..want() }, 0)) == .Err(NoCapture { why: .NoScreen, code: 0 })
+    assert c.next() == .Nothing
+}
+
+test "each end has its reason" {
+    assert NoCapture.from_error(true, -3801).why == .Forbidden
+    assert NoCapture.from_error(true, -3817).why == .StoppedHere
+    assert NoCapture.from_error(true, -3815).why == .NoScreen && NoCapture.from_error(true, -3814).why == .NoScreen
+    assert NoCapture.from_error(true, -3821) == NoCapture { why: .Failed, code: -3821 }
+    // The same number of somebody else.
+    assert NoCapture.from_error(false, -3817).why == .Failed
+}
+
+test "when the person stops it in the menu bar it stays stopped" {
+    let c = opened(7)
+    let _ = c.sample(7, sample(0, 61, 2000))
+    // The stream says first that it stopped, and the reason comes later.
+    let _ = c.sample(7, sample(5, 0, 2100))
+    assert c.is_over(2200) is .None
+    assert c.stopped(7, USER_STOP)
+    assert c.is_over(2300) == .Some(USER_STOP)
+    // The stream ended by itself, so it isn't stopped again.
+    assert c.next() == .End { stream: 7, running: false }
+    assert c.next() == .Nothing
+    assert c.close() == .Some(61)
+    assert c.next() == .LetSleep
+    assert c.is_over(2400) == .Some(USER_STOP)
+    assert (try c.open(want(), 3000)) == .Err(USER_STOP)
+    assert c.next() == .Nothing && c.is_over(3000) == .Some(USER_STOP)
+}
+
+test "the person's stop counts for a stream that was just closed too" {
+    let c = opened(7)
+    let _ = c.open(Want { display: 2, ..want() }, 2000) ?? .None
+    assert run(mut c, 8).len() > 0
+    assert c.stopped(7, USER_STOP)
+    assert c.is_over(2100) == .Some(USER_STOP)
+    assert c.next() == .End { stream: 8, running: true }
+    // Any other end of the old one is nobody's business.
+    let d = opened(7)
+    let _ = d.open(want(), 2000) ?? .None
+    let _ = run(mut d, 8)
+    assert !d.stopped(7, NoCapture { why: .Failed, code: -3821 }) && d.is_over(2100) is .None
+    // It also replaces a failure that was there first.
+    assert d.stopped(8, NoCapture { why: .Failed, code: -3805 }) && d.stopped(8, USER_STOP)
+    assert d.is_over(2200) == .Some(USER_STOP)
+}
+
+test "a taken permission is told, and a stream that stops without a reason counts as failed after a second" {
+    let c = opened(7)
+    assert c.stopped(7, NoCapture.from_error(true, -3801))
+    assert c.is_over(2000) == .Some(NoCapture { why: .Forbidden, code: -3801 })
+    // The answer stays after the close, until the next open.
+    let _ = c.close()
+    assert c.is_over(2000) is .Some(_)
+    let _ = c.open(want(), 3000) ?? .None
+    assert c.is_over(3000) is .None
+    let d = opened(7)
+    let _ = d.sample(7, sample(5, 0, 50_000))
+    assert d.is_over(50_000 + REASON_US - 1) is .None
+    assert d.is_over(50_000 + REASON_US) == .Some(FAILED)
+    // The reason comes after all.
+    assert d.stopped(7, NoCapture { why: .Forbidden, code: -3801 })
+    assert d.is_over(2_000_000) == .Some(NoCapture { why: .Forbidden, code: -3801 })
+}
+
+test "a screen that is gone is told, and can be opened again when it is back" {
+    let c = Course.new()
+    let _ = c.open(want(), 0) ?? .None
+    assert c.next() == .Wake
+    assert c.next() == .Ask { ask: 1 }
+    let _ = c.answer(1, 900, .None)
+    assert c.next() == .Begin { content: 900, round: 1, want: want() }
+    assert c.began(1, 0, .Some(NoCapture { why: .NoScreen, code: 0 }))
+    assert c.is_over(10) == .Some(NoCapture { why: .NoScreen, code: 0 })
+    assert c.next() == .Nothing
+    let _ = c.open(want(), 20) ?? .None
+    // The display is turned on again each time: it may have gone to sleep.
+    assert run(mut c, 7) == [Do.Wake, .Ask { ask: 2 }, .Begin { content: 900, round: 2, want: want() }, .Nothing]
+    assert c.is_over(30) is .None
+}
+
+test "a system that says nothing counts as failed after ten seconds, and the next open asks again" {
+    let c = Course.new()
+    let _ = c.open(want(), 1000) ?? .None
+    assert c.next() == .Wake && c.next() == .Ask { ask: 1 } && c.next() == .Nothing
+    assert c.is_over(1000 + SILENT_US - 1) is .None
+    assert c.is_over(1000 + SILENT_US) == .Some(FAILED)
+    let _ = c.open(want(), 20_000_000) ?? .None
+    assert c.next() == .Wake && c.next() == .Ask { ask: 2 }
+    // The old answer comes after all. It goes back.
+    assert c.answer(1, 901, .None) == Heard { give_back: .Some(901), ring: false }
+    assert c.next() == .Nothing
+    let _ = c.answer(2, 902, .None)
+    assert c.next() is .Begin { .. }
+    // A screen that rests says nothing more, and that is fine.
+    assert !c.began(2, 7, .None) && !c.started(2, .None)
+    assert c.is_over(900_000_000) is .None
+}
+
+test "whatever happens, each buffer, answer and stream is given back once, and one stream runs at a time" {
+    let pictures: u64 = 0
+    for seed in 0..300u64 {
+        let r = std.rand.seeded(seed)
+        let c = Course.new()
+        let now: u64 = 1000
+        // What is out: buffers, answers and streams, all with numbers of their own.
+        let out: Vec<u64> = []
+        let asks: Vec<u64> = []
+        let streams: Vec<u64> = []
+        let old: Vec<u64> = []
+        let awake = false
+        let next: u64 = 100
+        for step in 0..240u64 {
+            now += r.below(400_000)
+            let last = step >= 200
+            let what = if last { 9u64 } else { r.below(10) }
+            let back: Option<u64> = .None
+            match what {
+                0 => { let w = Want { display: 1 + r.below(2).to_u32(), ..want() }; back = c.open(w, now) ?? .None }
+                1 => back = c.close()
+                2 => if c.take() is .Some(w) { assert w.shown_us <= w.ready_us; back = .Some(w.buffer); pictures += 1 }
+                3 => if !asks.is_empty() {
+                    let a = asks.try_remove(0) ?? 0
+                    next += 1
+                    let bad = r.below(4) == 0
+                    let content = if bad && r.below(2) == 0 { 0u64 } else { next }
+                    if content != 0 { out.push(content) }
+                    back = c.answer(a, content, if bad { .Some(FAILED) } else { .None }).give_back
+                }
+                4 => if !streams.is_empty() { let _ = c.stopped(streams[0], if seed % 3 == 0 && r.below(8) == 0 { USER_STOP } else { NoCapture { why: .Failed, code: -3805 } }) }
+                5 => { let _ = c.is_over(now) }
+                9 => if last && step == 200 { back = c.close() }
+                _ => {
+                    // A picture, also of a stream that is gone.
+                    let from = if !streams.is_empty() && (old.is_empty() || r.below(4) != 0) { streams[0] } else if !old.is_empty() { old[r.below(old.len())] } else { 5u64 }
+                    let mine = streams == [from]
+                    let status = [0i64, 0, 0, 4, 1, 2, 3, 5][r.below(8)]
+                    next += 1
+                    out.push(next)
+                    back = c.sample(from, sample(status, next, now)).give_back
+                    assert mine || back == .Some(next)
+                }
+            }
+            if back is .Some(b) { take_one(mut out, b) }
+            // The queue takes its steps, but not always at once.
+            if r.below(3) != 0 || last {
+                loop {
+                    match c.next() {
+                        .Nothing => break
+                        .Wake => awake = true
+                        .LetSleep => awake = false
+                        .Ask { ask } => asks.push(ask)
+                        .Drop { content } => take_one(mut out, content)
+                        .Begin { content, round, .. } => {
+                            take_one(mut out, content)
+                            if r.below(6) == 0 { let _ = c.began(round, 0, .Some(NoCapture { why: .NoScreen, code: 0 })) } else {
+                                next += 1
+                                assert streams.is_empty()
+                                streams.push(next)
+                                let _ = c.began(round, next, .None)
+                            }
+                        }
+                        .End { stream, .. } => { assert streams == [stream]; streams.clear(); old.push(stream) }
+                    }
+                }
+            }
+        }
+        for a in asks { next += 1; out.push(next); if c.answer(a, next, .None).give_back is .Some(b) { take_one(mut out, b) } }
+        loop { match c.next() { .Nothing => break, .Drop { content } => take_one(mut out, content), _ => () } }
+        assert out.is_empty() && streams.is_empty() && !awake
+    }
+    // It isn't about nothing.
+    assert pictures > 100
+}
+/// It was out, and now it isn't.
+priv fn take_one(mut out: Vec<u64>, what: u64) {
+    let at = out.find_index({ o => o == what }) ?? 999_999
+    assert at < out.len()
+    let _ = out.try_remove(at)
+}

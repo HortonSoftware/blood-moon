@@ -1,0 +1,141 @@
+/// The parts of macOS that the three layers call: displays, ScreenCaptureKit, and keeping the display on. Blood doesn't check these against Apple's headers.
+/// What no test calls, because macOS could ask the person, is marked with **(permission)**.
+namespace bloodmoon.mac.capture
+
+/// Any object of the system.
+@derive(Copy) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@derive(Copy) @repr(C)
+pub struct Rect { x: f64, y: f64, width: f64, height: f64 }
+/// `CMTime`.
+@derive(Copy) @repr(C)
+pub struct MediaTime { value: i64, scale: i32, flags: u32, epoch: i64 }
+/// `CFUUIDBytes`.
+@derive(Copy) @repr(C)
+pub struct Uuid { high: u64, low: u64 }
+/// Ticks to nanoseconds.
+@derive(Copy) @repr(C)
+pub struct Ratio { above: u32, below: u32 }
+
+/// Objective-C blocks in memory of our own, for an answer of the system. They are marked as global ones, so the system never copies or frees them. `desk` and `number` are ours.
+@derive(Copy) @repr(C)
+pub struct AnswerBlock { isa: u64, flags: u32, reserved: u32, call: std.ffi.CFn<fn(std.ffi.MutPtr<AnswerBlock>, Option<Obj>, Option<Obj>) -> ()>, about: u64, desk: u64, number: u64 }
+@derive(Copy) @repr(C)
+pub struct StartBlock { isa: u64, flags: u32, reserved: u32, call: std.ffi.CFn<fn(std.ffi.MutPtr<StartBlock>, Option<Obj>) -> ()>, about: u64, desk: u64, number: u64 }
+
+pub shareable extern service Apple {
+    fn calloc(count: u64, size: u64) -> u64 = "calloc"
+    fn copy_text(s: std.ffi.CStr) -> u64 = "strdup"
+    fn lock(address: u64) = "os_unfair_lock_lock"
+    fn unlock(address: u64) = "os_unfair_lock_unlock"
+    fn nanoseconds(clock: u32) -> u64 = "clock_gettime_nsec_np"
+    fn ticks() -> u64 = "mach_absolute_time"
+    fn ticks_info(mut ratio: Ratio) -> i32 = "mach_timebase_info"
+    fn retain(o: Obj) -> Obj = "CFRetain"
+    fn release(o: Obj) = "CFRelease"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(p: u64) = "objc_autoreleasePoolPop"
+
+    fn new_queue(label: std.ffi.CStr, kind: u64) -> u64 = "dispatch_queue_create"
+    fn queue_kind(base: u64, class: u32, less: i32) -> u64 = "dispatch_queue_attr_make_with_qos_class"
+    fn later(queue: u64, desk: u64, call: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    fn now(queue: u64, desk: u64, call: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_sync_f"
+    fn ring(bell: u64) -> i64 = "dispatch_semaphore_signal"
+    @c_symbol("bloodmoon_mac_capture_turn") fn on_turn() -> std.ffi.CFn<fn(u64) -> ()>
+
+    fn online(most: u32, @ptr mut all: [u32], mut count: u32) -> i32 = "CGGetOnlineDisplayList"
+    fn display_id(d: u32) -> Option<Obj> = "CGDisplayCreateUUIDFromDisplayID"
+    fn id_bytes(id: Obj) -> Uuid = "CFUUIDGetUUIDBytes"
+    fn bounds(d: u32) -> Rect = "CGDisplayBounds"
+    fn mode(d: u32) -> Option<Obj> = "CGDisplayCopyDisplayMode"
+    fn pixels_wide(mode: Obj) -> u64 = "CGDisplayModeGetPixelWidth"
+    fn pixels_high(mode: Obj) -> u64 = "CGDisplayModeGetPixelHeight"
+    fn main_display() -> u32 = "CGMainDisplayID"
+    fn repeats(d: u32) -> u32 = "CGDisplayMirrorsDisplay"
+    fn tell_displays(call: std.ffi.CFn<fn(u32, u32, u64) -> ()>, count: u64) -> i32 = "CGDisplayRegisterReconfigurationCallback"
+    fn forget_displays(call: std.ffi.CFn<fn(u32, u32, u64) -> ()>, count: u64) -> i32 = "CGDisplayRemoveReconfigurationCallback"
+    @c_symbol("bloodmoon_mac_displays") fn on_displays() -> std.ffi.CFn<fn(u32, u32, u64) -> ()>
+
+    fn may_record() -> bool = "CGPreflightScreenCaptureAccess"
+}
+
+/// Time as `MacClock` of `bloodmoon.mac.decode` has it, which every `PacketClock` on a Mac is. The system's threads have no other way to it.
+priv fn clock_us() -> u64 needs { Apple } { Apple.nanoseconds(4) / 1000 } // CLOCK_MONOTONIC_RAW
+
+/// Whether this program may record the screen. It doesn't ask the person. The answer may stay the first one for as long as the program runs.
+pub fn may_record() -> bool needs { Apple } { Apple.may_record() }
+
+// ---- Displays
+
+/// The most displays that are looked at.
+priv const MOST_ONLINE: u64 = 32
+/// How often they are looked at without news. The news only comes while the first thread's main run loop runs.
+priv const LOOK_AGAIN_US: u64 = 2_000_000
+
+/// Every display that is plugged in, also one that sleeps: the list of the "active" ones leaves those out, and then nobody would turn it on. Nothing here asks the person. `.None` when the system doesn't say.
+pub fn look_at_displays() -> Option<Vec<Display>> needs { std.Unsafe, Apple } {
+    let ids: Vec<u32> = Vec.filled(MOST_ONLINE, 0u32)
+    let count: u32 = 0
+    if Apple.online(MOST_ONLINE.to_u32(), mut ids, mut count) != 0 { return .None }
+    let main = Apple.main_display()
+    let all: Vec<Display> = []
+    for display in ids[..std.num.min(count.to_u64(), MOST_ONLINE)] {
+        let id: (u64, u64) = (0, 0)
+        if Apple.display_id(display) is .Some(u) {
+            let b = Apple.id_bytes(u)
+            id = (b.high, b.low)
+            Apple.release(u)
+        }
+        let pixels = bloodmoon.picture.Size { width: 0, height: 0 }
+        if Apple.mode(display) is .Some(m) {
+            pixels = bloodmoon.picture.Size { width: std.num.min(Apple.pixels_wide(m), 1 << 20).to_u32(), height: std.num.min(Apple.pixels_high(m), 1 << 20).to_u32() }
+            Apple.release(m)
+        }
+        let b = Apple.bounds(display)
+        all.push(Display { display, id, left: b.x, top: b.y, width: b.width, height: b.height, pixels, is_main: display == main, repeats: Apple.repeats(display) != 0 })
+    }
+    .Some(move all)
+}
+
+/// The system calls this on the first thread, before and after each change, once for each display. `count` is four bytes that are never freed, because a call may still be on its way.
+@c_fn("bloodmoon_mac_displays")
+pub fn on_displays(_display: u32, flags: u32, count: u64) {
+    // 1: it is about to begin, and nothing is different yet.
+    if flags & 1 != 0 { return () }
+    provide { std.Unsafe } {
+        let at = std.ffi.MutPtr.from_raw<u32>(count)
+        at.write((at.read().to_u64() + 1).to_u32())
+    }
+}
+
+priv struct Looks { book: Book, told: u32, next_us: u64 }
+
+priv fn Looks.look(mut l: Looks, count: u64) needs { std.Unsafe, Apple } {
+    let told = std.ffi.Ptr.from_raw<u32>(count).read()
+    let now = clock_us()
+    if told == l.told && now < l.next_us { return () }
+    l.told = told
+    l.next_us = now + LOOK_AGAIN_US
+    // When nobody can say, there are none.
+    l.book.look(look_at_displays() ?? [])
+}
+
+/// This Mac's displays. `changes` looks at them when the system told of a change, and every 2 seconds without that. `list` and `find` answer from memory.
+pub layer SystemScreens: Screens needs { std.Unsafe, Apple } {
+    let count: u64 = new_count()
+    let state: std.sync.Shared<std.sync.Mutex<Looks>> = first_look(count)
+    let _told: i32 = tell(count)
+    defer forget(count)
+    fn list() -> bloodmoon.wire.ScreenList { std.sync.Shared.with_mutex<Looks, bloodmoon.wire.ScreenList>(state, { mut s => s.book.list() }) }
+    fn find(number: u16) -> Option<Shown> { std.sync.Shared.with_mutex<Looks, Option<Shown>>(state, { mut s => s.book.find(number) }) }
+    fn changes() -> u64 { std.sync.Shared.with_mutex<Looks, u64>(state, { mut s => s.look(count); s.book.changes() }) }
+}
+priv fn first_look(count: u64) -> std.sync.Shared<std.sync.Mutex<Looks>> needs { std.Unsafe, Apple } {
+    let l = Looks { book: Book.new(), told: 0, next_us: 0 }
+    l.look(count)
+    std.sync.Shared.new_mutex<Looks>(move l)
+}
+priv fn new_count() -> u64 needs { Apple } { Apple.calloc(1, 16) }
+priv fn tell(count: u64) -> i32 needs { Apple } { Apple.tell_displays(Apple.on_displays(), count) }
+priv fn forget(count: u64) needs { Apple } { let _ = Apple.forget_displays(Apple.on_displays(), count) }

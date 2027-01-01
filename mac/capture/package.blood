@@ -1,6 +1,31 @@
-/// Mac: the screens, pictures of one of them, and the pointer. So far only what the parts agree on: the layers come with pieces J and M of `docs/MACHOST.md`.
+/// Mac: the screens, pictures of one of them, and the pointer. See `docs/MACHOST.md`.
 Package {
     name: "bloodmoon.mac.capture"
-    caps: []
-    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }]
+    deps: [Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.annexb" }]
+    ffi: Ffi {
+        symbols: [
+            "bloodmoon_mac_capture_turn", "bloodmoon_mac_capture_answer", "bloodmoon_mac_capture_started", "bloodmoon_mac_capture_sample", "bloodmoon_mac_capture_ended", "bloodmoon_mac_displays",
+            "calloc", "strdup", "os_unfair_lock_lock", "os_unfair_lock_unlock", "clock_gettime_nsec_np", "mach_absolute_time", "mach_timebase_info", "CFRetain", "CFRelease", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+            "dispatch_queue_create", "dispatch_queue_attr_make_with_qos_class", "dispatch_async_f", "dispatch_sync_f", "dispatch_semaphore_signal",
+            "CGGetOnlineDisplayList", "CGDisplayCreateUUIDFromDisplayID", "CFUUIDGetUUIDBytes", "CGDisplayBounds", "CGDisplayCopyDisplayMode", "CGDisplayModeGetPixelWidth", "CGDisplayModeGetPixelHeight",
+            "CGMainDisplayID", "CGDisplayMirrorsDisplay", "CGDisplayRegisterReconfigurationCallback", "CGDisplayRemoveReconfigurationCallback", "CGPreflightScreenCaptureAccess",
+            "SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCStream", "NSArray", "NSObject", "NSString", "SCStreamErrorDomain", "SCStreamFrameInfoStatus", "SCStreamFrameInfoDisplayTime",
+            "new", "alloc", "array", "count", "objectAtIndex:", "code", "domain", "isEqualToString:", "stringWithUTF8String:",
+            "getShareableContentWithCompletionHandler:", "displays", "displayID", "initWithDisplay:excludingWindows:", "initWithFilter:configuration:delegate:",
+            "addStreamOutput:type:sampleHandlerQueue:error:", "startCaptureWithCompletionHandler:", "stopCaptureWithCompletionHandler:",
+            "setWidth:", "setHeight:", "setPixelFormat:", "setColorMatrix:", "setColorSpaceName:", "setShowsCursor:", "setCapturesAudio:", "setQueueDepth:", "setMinimumFrameInterval:", "setScalesToFit:",
+            "setPreservesAspectRatio:", "setCaptureResolution:", "kCVImageBufferYCbCrMatrix_ITU_R_709_2", "kCGColorSpaceSRGB",
+            "CMSampleBufferGetSampleAttachmentsArray", "CMSampleBufferGetImageBuffer", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFDictionaryGetValue", "CFNumberGetValue",
+            "CVPixelBufferGetPixelFormatType", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight",
+            "objc_lookUpClass", "objc_allocateClassPair", "class_addIvar", "class_addMethod", "objc_getProtocol", "class_addProtocol", "objc_registerClassPair", "sel_registerName",
+            "object_setInstanceVariable", "object_getInstanceVariable", "_NSConcreteGlobalBlock",
+            "IOPMAssertionDeclareUserActivity", "IOPMAssertionCreateWithName", "IOPMAssertionRelease",
+            // Only the tests: made-up pictures as the system hands them over, and a look at our own settings.
+            "CVPixelBufferCreate", "CMVideoFormatDescriptionCreateForImageBuffer", "CMSampleBufferCreateReadyWithImageBuffer", "CFDictionarySetValue", "CFNumberCreate", "CFGetRetainCount",
+            "_Block_signature", "errorWithDomain:code:userInfo:", "NSError", "width", "height", "pixelFormat", "showsCursor", "queueDepth", "minimumFrameInterval", "preservesAspectRatio", "colorMatrix", "colorSpaceName",
+            "conformsToProtocol:",
+            "stream:didOutputSampleBuffer:ofType:", "stream:didStopWithError:", "dispatch_semaphore_create", "dispatch_semaphore_wait",
+        ]
+        macos: Link { frameworks: ["Foundation", "CoreGraphics", "ColorSync", "CoreFoundation", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "IOKit"] }
+    }
 }

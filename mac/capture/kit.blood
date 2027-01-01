@@ -1,0 +1,430 @@
+/// ScreenCaptureKit behind `Capture`.
+///
+/// One serial queue does everything with the system: `turn` takes the steps that `Course` names, and the pictures come there too. The caller only leaves its wish under the lock and
+/// goes on. What the system answers on threads of its own goes into `Course` under the same lock, and then `turn` runs again.
+namespace bloodmoon.mac.capture
+
+pub shareable extern service Kit {
+    @objc_class("SCShareableContent") fn content_class() -> Obj
+    @objc_class("SCContentFilter") fn filter_class() -> Obj
+    @objc_class("SCStreamConfiguration") fn settings_class() -> Obj
+    @objc_class("SCStream") fn stream_class() -> Obj
+    @objc_class("NSArray") fn array_class() -> Obj
+    @objc_class("NSObject") fn object_class() -> Obj
+    @objc_class("NSString") fn string_class() -> Obj
+    @objc("new") fn make(c: Obj) -> Obj
+    @objc("alloc") fn alloc(c: Obj) -> Obj
+    @objc("array") fn empty(c: Obj) -> Obj
+    @objc("count") fn count(a: Obj) -> u64
+    @objc("objectAtIndex:") fn item(a: Obj, i: u64) -> Obj
+    @objc("code") fn code(e: Obj) -> i64
+    @objc("domain") fn domain(e: Obj) -> Obj
+    @objc("isEqualToString:") fn same(a: Obj, b: Obj) -> bool
+    @objc("stringWithUTF8String:") fn string(c: Obj, s: std.ffi.CStr) -> Obj
+
+    /// **(permission)**
+    @objc("getShareableContentWithCompletionHandler:") fn ask(c: Obj, block: std.ffi.MutPtr<AnswerBlock>)
+    @objc("displays") fn displays(content: Obj) -> Obj
+    @objc("displayID") fn display(d: Obj) -> u32
+    /// **(permission)**, like all that needs a display of ScreenCaptureKit's: the filter, the stream, and its start and stop.
+    @objc("initWithDisplay:excludingWindows:") fn init_filter(f: Obj, display: Obj, without: Obj) -> Obj
+    @objc("initWithFilter:configuration:delegate:") fn init_stream(s: Obj, filter: Obj, settings: Obj, eye: Obj) -> Option<Obj>
+    @objc("addStreamOutput:type:sampleHandlerQueue:error:") fn add_output(s: Obj, eye: Obj, kind: i64, queue: u64, mut error: Option<Obj>) -> bool
+    @objc("startCaptureWithCompletionHandler:") fn start(s: Obj, block: std.ffi.MutPtr<StartBlock>)
+    @objc("stopCaptureWithCompletionHandler:") fn stop(s: Obj, block: u64)
+
+    @objc("setWidth:") fn set_width(s: Obj, n: u64)
+    @objc("setHeight:") fn set_height(s: Obj, n: u64)
+    @objc("setPixelFormat:") fn set_pixels(s: Obj, n: u32)
+    @objc("setColorMatrix:") fn set_matrix(s: Obj, name: Obj)
+    @objc("setColorSpaceName:") fn set_space(s: Obj, name: Obj)
+    @objc("setShowsCursor:") fn set_cursor(s: Obj, yes: bool)
+    @objc("setCapturesAudio:") fn set_sound(s: Obj, yes: bool)
+    @objc("setQueueDepth:") fn set_depth(s: Obj, n: i64)
+    @objc("setMinimumFrameInterval:") fn set_interval(s: Obj, move t: MediaTime)
+    @objc("setScalesToFit:") fn set_scales(s: Obj, yes: bool)
+    @objc("setPreservesAspectRatio:") fn set_shape(s: Obj, yes: bool)
+    @objc("setCaptureResolution:") fn set_resolution(s: Obj, n: i64)
+    @c_symbol("kCVImageBufferYCbCrMatrix_ITU_R_709_2") fn bt709() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGColorSpaceSRGB") fn srgb() -> std.ffi.Ptr<Obj>
+    @c_symbol("SCStreamErrorDomain") fn error_domain() -> std.ffi.Ptr<Obj>
+    @c_symbol("SCStreamFrameInfoStatus") fn key_status() -> std.ffi.Ptr<Obj>
+    @c_symbol("SCStreamFrameInfoDisplayTime") fn key_shown() -> std.ffi.Ptr<Obj>
+
+    fn attachments(sample: Obj, make: u8) -> Option<Obj> = "CMSampleBufferGetSampleAttachmentsArray"
+    fn picture(sample: Obj) -> Option<Obj> = "CMSampleBufferGetImageBuffer"
+    fn array_count(a: Obj) -> i64 = "CFArrayGetCount"
+    fn array_item(a: Obj, i: i64) -> Option<Obj> = "CFArrayGetValueAtIndex"
+    fn lookup(d: Obj, key: Obj) -> Option<Obj> = "CFDictionaryGetValue"
+    fn number(n: Obj, kind: i64, mut out: i64) -> u8 = "CFNumberGetValue"
+    fn pixels(p: Obj) -> u32 = "CVPixelBufferGetPixelFormatType"
+    fn width(p: Obj) -> u64 = "CVPixelBufferGetWidth"
+    fn height(p: Obj) -> u64 = "CVPixelBufferGetHeight"
+
+    fn find_class(name: std.ffi.CStr) -> Option<Obj> = "objc_lookUpClass"
+    fn new_class(parent: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    fn add_field(c: Obj, name: std.ffi.CStr, size: u64, align: u8, about: std.ffi.CStr) -> bool = "class_addIvar"
+    fn add_frames(c: Obj, name: Obj, call: std.ffi.CFn<fn(Obj, Obj, Obj, Obj, i64) -> ()>, about: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_ended(c: Obj, name: Obj, call: std.ffi.CFn<fn(Obj, Obj, Obj, Option<Obj>) -> ()>, about: std.ffi.CStr) -> bool = "class_addMethod"
+    fn protocol(name: std.ffi.CStr) -> Option<Obj> = "objc_getProtocol"
+    fn promise(c: Obj, p: Obj) -> bool = "class_addProtocol"
+    fn finish(c: Obj) = "objc_registerClassPair"
+    fn selector(name: std.ffi.CStr) -> Obj = "sel_registerName"
+    fn set_field(o: Obj, name: std.ffi.CStr, value: u64) -> u64 = "object_setInstanceVariable"
+    fn get_field(o: Obj, name: std.ffi.CStr, mut out: u64) -> u64 = "object_getInstanceVariable"
+    @c_symbol("_NSConcreteGlobalBlock") fn global_block() -> std.ffi.Ptr<u8>
+    @c_symbol("bloodmoon_mac_capture_answer") fn on_answer() -> std.ffi.CFn<fn(std.ffi.MutPtr<AnswerBlock>, Option<Obj>, Option<Obj>) -> ()>
+    @c_symbol("bloodmoon_mac_capture_started") fn on_started() -> std.ffi.CFn<fn(std.ffi.MutPtr<StartBlock>, Option<Obj>) -> ()>
+    @c_symbol("bloodmoon_mac_capture_sample") fn on_sample() -> std.ffi.CFn<fn(Obj, Obj, Obj, Obj, i64) -> ()>
+    @c_symbol("bloodmoon_mac_capture_ended") fn on_ended() -> std.ffi.CFn<fn(Obj, Obj, Obj, Option<Obj>) -> ()>
+
+    fn user_is_here(name: Obj, kind: u32, mut id: u32) -> i32 = "IOPMAssertionDeclareUserActivity"
+    fn keep(kind: Obj, level: u32, name: Obj, mut id: u32) -> i32 = "IOPMAssertionCreateWithName"
+    fn let_go(id: u32) -> i32 = "IOPMAssertionRelease"
+}
+
+/// How many blocks of each kind there are. Each question and each start takes the next one, so one is used again only 64 later.
+priv const BLOCKS: u64 = 64
+priv const BLOCK_SIZE: u64 = 48
+/// Room for `Desk`, and behind it the two kinds of blocks.
+priv const DESK_ROOM: u64 = 128
+
+/// It lies outside Blood's memory and is **never freed**, because the system may still call after the end. The queue and the eye stay for the same reason. About 6 KB for each `ScreenCapture` layer, and a program has one.
+/// `lock` guards what is in `course`. `here` and `awake`, the system's numbers for what keeps the display on, belong to the queue.
+@derive(Copy) @repr(C)
+pub struct Desk { lock: u64, course: u64, bell: u64, queue: u64, eye: u64, most: u32, here: u32, awake: u32, unused: u32 }
+priv const MOST_AT: u64 = 40
+priv const HERE_AT: u64 = 44
+priv const AWAKE_AT: u64 = 48
+
+/// A `Course` may be gone already, when the system calls after the end: then `gone` is the answer.
+priv fn with_course<R>(at: u64, move gone: R, f: (mut Course) -> R) -> R needs { std.Unsafe, Apple } {
+    let box = std.ffi.Ptr.from_raw<Desk>(at).read().course
+    Apple.lock(at)
+    let out = std.hot.try_with_box_mut<Course, R>(box, f) ?? gone
+    Apple.unlock(at)
+    out
+}
+
+priv fn open_desk(bell: u64) -> u64 needs { std.Unsafe, Apple, Kit } {
+    let at = Apple.calloc(1, DESK_ROOM + 2 * BLOCKS * BLOCK_SIZE)
+    // What is said about a block: its size, and its parameters in Apple's letters, which some of the system's parts ask for.
+    let two = block_about(c"v24@?0@8@16")
+    let one = block_about(c"v16@?0@8")
+    for i in 0..BLOCKS {
+        answer_block(at, i).write(AnswerBlock { isa: Kit.global_block().raw(), flags: BLOCK_FLAGS, reserved: 0, call: Kit.on_answer(), about: two, desk: at, number: 0 })
+        start_block(at, i).write(StartBlock { isa: Kit.global_block().raw(), flags: BLOCK_FLAGS, reserved: 0, call: Kit.on_started(), about: one, desk: at, number: 0 })
+    }
+    let eye = new_eye(at)
+    let course = std.hot.box_new_shared<Course>(Course.new())
+    // 0x21: as urgent as what a person waits for.
+    let queue = Apple.new_queue(c"bloodmoon.capture", Apple.queue_kind(0, 0x21, 0))
+    std.ffi.MutPtr.from_raw<Desk>(at).write(Desk { lock: 0, course, bell, queue, eye: eye.raw, most: 0, here: 0, awake: 0, unused: 0 })
+    at
+}
+
+/// A global block, with its parameters' letters.
+priv const BLOCK_FLAGS: u32 = 0x5000_0000
+priv fn block_about(letters: std.ffi.CStr) -> u64 needs { std.Unsafe, Apple } {
+    let at = std.ffi.MutPtr.from_raw<u64>(Apple.calloc(3, 8))
+    at.write_at(1, BLOCK_SIZE)
+    // A `CStr` that is written into memory from here came out as 0 with Blood 0.0.30, so the system makes the copy.
+    at.write_at(2, Apple.copy_text(letters))
+    at.raw()
+}
+priv fn answer_block(at: u64, n: u64) -> std.ffi.MutPtr<AnswerBlock> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<AnswerBlock>(at + DESK_ROOM + n % BLOCKS * BLOCK_SIZE) }
+priv fn start_block(at: u64, n: u64) -> std.ffi.MutPtr<StartBlock> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<StartBlock>(at + DESK_ROOM + (BLOCKS + n % BLOCKS) * BLOCK_SIZE) }
+
+/// The object that hears of pictures and of the end. Its class is made once for the program.
+priv fn new_eye(desk: u64) -> Obj needs { Kit } {
+    let class = Kit.find_class(c"BloodmoonEye") ?? new_eye_class()
+    let eye = Kit.make(class)
+    let _ = Kit.set_field(eye, c"desk", desk)
+    eye
+}
+priv fn new_eye_class() -> Obj needs { Kit } {
+    let class = Kit.new_class(Kit.object_class(), c"BloodmoonEye", 0) ?? Kit.object_class()
+    let _ = Kit.add_field(class, c"desk", 8, 3, c"Q")
+    let _ = Kit.add_frames(class, Kit.selector(c"stream:didOutputSampleBuffer:ofType:"), Kit.on_sample(), c"v@:@^{opaqueCMSampleBuffer=}q")
+    let _ = Kit.add_ended(class, Kit.selector(c"stream:didStopWithError:"), Kit.on_ended(), c"v@:@@")
+    // On macOS 27.2 neither is known by name, so nobody can ask for them. Another version may.
+    for name in [c"SCStreamOutput", c"SCStreamDelegate"] { if Kit.protocol(name) is .Some(p) { let _ = Kit.promise(class, p) } }
+    Kit.finish(class)
+    class
+}
+
+/// The end of the layer: nothing of the system's is left with us, and no picture waits.
+priv fn close_desk(at: u64) needs { std.Unsafe, Apple, Kit } {
+    give_up(at)
+    let d = std.ffi.Ptr.from_raw<Desk>(at).read()
+    // It waits for a picture that is just coming in, and for the steps before.
+    Apple.now(d.queue, at, Apple.on_turn())
+    Apple.lock(at)
+    let _ = std.hot.try_box_drop<Course>(d.course)
+    Apple.unlock(at)
+}
+priv fn give_up(at: u64) needs { std.Unsafe, Apple } { give_back(with_course<Option<u64>>(at, .None, { mut c => c.close() })) }
+priv fn give_back(buffer: Option<u64>) needs { Apple } { if buffer is .Some(b) { Apple.release(Obj { raw: b }) } }
+priv fn soon(at: u64) needs { std.Unsafe, Apple } { Apple.later(std.ffi.Ptr.from_raw<Desk>(at).read().queue, at, Apple.on_turn()) }
+/// Under the lock, so that the bell isn't rung after the layer's end, when the program may have ended it.
+priv fn ring(at: u64) needs { std.Unsafe, Apple } {
+    let bell = std.ffi.Ptr.from_raw<Desk>(at).read().bell
+    with_course<()>(at, ()) { mut _c => if bell != 0 { let _ = Apple.ring(bell) } }
+}
+
+// ---- The layer
+
+/// For the trial.
+pub service CaptureMeter {
+    /// What the system said so far.
+    fn counts() -> Counts;
+    /// The most pictures a second that the system gives, from the next `open` on. 0, as at first, is as many as the display shows: the host has its own `Pace`.
+    fn set_most(rate: u32);
+}
+
+/// Pictures of this Mac's screen. `bell` is a semaphore that is rung, and never ended here. One for a program.
+pub layer ScreenCapture(bell: u64): Capture, CaptureMeter needs { std.Unsafe, Apple, Kit } {
+    let at: u64 = open_desk(bell)
+    defer close_desk(at)
+    fn open(display: u32, size: bloodmoon.picture.Size, codec: bloodmoon.wire.Codec, pointer_in_picture: bool) fails { NoCapture } {
+        let want = Want { display, size, codec, pointer: pointer_in_picture }
+        let now = clock_us()
+        let done = with_course<Result<Option<u64>, NoCapture>>(at, .Ok(.None)) { mut c => try c.open(want, now) }
+        give_back(done?)
+        soon(at)
+    }
+    fn take() -> Option<Shot> {
+        let .Some(w) = with_course<Option<Waiting>>(at, .None) { mut c => c.take() } else { return .None }
+        .Some(Shot.new(w.buffer, w.shown_us, w.ready_us))
+    }
+    fn give_back(move shot: Shot) { Apple.release(Obj { raw: Shot.into_buffer(move shot) }) }
+    fn is_over() -> Option<NoCapture> {
+        let now = clock_us()
+        let (over, ended) = with_course<(Option<NoCapture>, bool)>(at, (.None, false)) { mut c =>
+            let before = c.over
+            let over = c.is_over(now)
+            (over, over != before)
+        }
+        if ended { soon(at) }
+        over
+    }
+    fn is_blank() -> bool { with_course<bool>(at, false) { mut c => c.is_blank() } }
+    fn close() { give_up(at); soon(at) }
+    fn counts() -> Counts { with_course<Counts>(at, Counts {}) { mut c => c.counts() } }
+    fn set_most(rate: u32) { std.ffi.MutPtr.from_raw<u32>(at + MOST_AT).write(rate) }
+}
+
+// ---- On the queue
+
+/// Takes all steps that are to be taken now.
+@c_fn("bloodmoon_mac_capture_turn")
+pub fn on_turn(at: u64) {
+    provide { std.Unsafe, Apple, Kit } {
+        let pool = Apple.pool_push()
+        loop {
+            match with_course<Do>(at, .Nothing, { mut c => c.next() }) {
+                .Nothing => break
+                .Wake => wake(at)
+                .LetSleep => let_sleep(at)
+                .Ask { ask } => {
+                    std.ffi.MutPtr.from_raw<u64>(answer_block(at, ask).raw() + 40).write(ask)
+                    Kit.ask(Kit.content_class(), answer_block(at, ask))
+                }
+                .Drop { content } => Apple.release(Obj { raw: content })
+                .Begin { content, round, want } => begin(at, Obj { raw: content }, round, want)
+                .End { stream, running } => {
+                    // The answer doesn't matter: nothing of this stream counts any more.
+                    if running { Kit.stop(Obj { raw: stream }, 0) }
+                    Apple.release(Obj { raw: stream })
+                }
+            }
+        }
+        Apple.pool_pop(pool)
+    }
+}
+
+/// Turns the display on, and keeps it on until `let_sleep`.
+priv fn wake(at: u64) needs { std.Unsafe, Kit } {
+    let d = std.ffi.Ptr.from_raw<Desk>(at).read()
+    let name = Kit.string(Kit.string_class(), c"Blood Moon: somebody watches this screen")
+    let here = d.here
+    // 0: as if the person were at this Mac. The system's number is handed in again each time, as the header wants it.
+    if Kit.user_is_here(name, 0, mut here) == 0 { std.ffi.MutPtr.from_raw<u32>(at + HERE_AT).write(here) }
+    if d.awake != 0 { return () }
+    let awake = keep_awake(name)
+    std.ffi.MutPtr.from_raw<u32>(at + AWAKE_AT).write(awake)
+}
+/// 0 when the system refuses.
+priv fn keep_awake(name: Obj) -> u32 needs { Kit } {
+    let id: u32 = 0
+    if Kit.keep(Kit.string(Kit.string_class(), c"PreventUserIdleDisplaySleep"), 255, name, mut id) == 0 { id } else { 0 }
+}
+priv fn let_sleep(at: u64) needs { std.Unsafe, Kit } {
+    let d = std.ffi.Ptr.from_raw<Desk>(at).read()
+    if d.here != 0 { let _ = Kit.let_go(d.here) }
+    if d.awake != 0 { let _ = Kit.let_go(d.awake) }
+    std.ffi.MutPtr.from_raw<u32>(at + HERE_AT).write(0)
+    std.ffi.MutPtr.from_raw<u32>(at + AWAKE_AT).write(0)
+}
+
+/// **(permission)** Makes the stream, and starts it.
+priv fn begin(at: u64, content: Obj, round: u64, want: Want) needs { std.Unsafe, Apple, Kit } {
+    let made = try new_stream(at, content, want)
+    Apple.release(content)
+    match made {
+        .Ok(stream) => {
+            let _ = with_course<bool>(at, false) { mut c => c.began(round, stream.raw, .None) }
+            let block = start_block(at, round)
+            std.ffi.MutPtr.from_raw<u64>(block.raw() + 40).write(round)
+            Kit.start(stream, block)
+        }
+        .Err(e) => if with_course<bool>(at, false, { mut c => c.began(round, 0, .Some(e)) }) { ring(at) }
+    }
+}
+
+/// A stream with one reference for the caller.
+priv fn new_stream(at: u64, content: Obj, want: Want) -> Obj needs { std.Unsafe, Apple, Kit } fails { NoCapture } {
+    let d = std.ffi.Ptr.from_raw<Desk>(at).read()
+    let .Some(settings) = want.settings(d.most) else { fail NoCapture { why: .Failed, code: 0 } }
+    let displays = Kit.displays(content)
+    let found: Option<Obj> = .None
+    for i in 0..Kit.count(displays) { if Kit.display(Kit.item(displays, i)) == want.display { found = .Some(Kit.item(displays, i)) } }
+    let .Some(display) = found else { fail NoCapture { why: .NoScreen, code: 0 } }
+    let eye = Obj { raw: d.eye }
+    let filter = Kit.init_filter(Kit.alloc(Kit.filter_class()), display, Kit.empty(Kit.array_class()))
+    let told = new_settings(settings)
+    let made = Kit.init_stream(Kit.alloc(Kit.stream_class()), filter, told, eye)
+    Apple.release(filter)
+    Apple.release(told)
+    let .Some(stream) = made else { fail NoCapture { why: .Failed, code: 0 } }
+    let error: Option<Obj> = .None
+    if !Kit.add_output(stream, eye, 0, d.queue, mut error) {
+        let why = reason(error)
+        Apple.release(stream)
+        fail why
+    }
+    stream
+}
+
+/// Apple's own object with our settings, and one reference for the caller.
+priv fn new_settings(s: Settings) -> Obj needs { std.Unsafe, Kit } {
+    let out = Kit.make(Kit.settings_class())
+    Kit.set_width(out, s.width)
+    Kit.set_height(out, s.height)
+    Kit.set_pixels(out, s.pixels)
+    if s.matrix { Kit.set_matrix(out, Kit.bt709().read()) }
+    Kit.set_space(out, Kit.srgb().read())
+    Kit.set_cursor(out, s.pointer)
+    Kit.set_sound(out, false)
+    Kit.set_depth(out, s.buffers)
+    // `kCMTimeZero` when there is no limit.
+    Kit.set_interval(out, MediaTime { value: if s.most == 0 { 0 } else { 1 }, scale: if s.most == 0 { 1 } else { s.most.to_i32() }, flags: 1, epoch: 0 })
+    // The whole picture is the screen, also when even sides changed its shape by a pixel: a place in the picture is a place on the screen.
+    Kit.set_scales(out, true)
+    Kit.set_shape(out, false)
+    // 1: the best one, which is the display's own pixels.
+    Kit.set_resolution(out, 1)
+    out
+}
+
+/// What an `NSError` means.
+priv fn reason(error: Option<Obj>) -> NoCapture needs { std.Unsafe, Kit } {
+    let .Some(e) = error else { return NoCapture { why: .Failed, code: 0 } }
+    NoCapture.from_error(Kit.same(Kit.domain(e), Kit.error_domain().read()), Kit.code(e))
+}
+
+// ---- What the system calls
+
+/// Which displays there are, or why it doesn't say.
+@c_fn("bloodmoon_mac_capture_answer")
+pub fn on_answer(block: std.ffi.MutPtr<AnswerBlock>, content: Option<Obj>, error: Option<Obj>) {
+    provide { std.Unsafe, Apple, Kit } {
+        let b = block.read()
+        let kept: u64 = match content { .Some(c) => Apple.retain(c).raw, .None => 0 }
+        let problem: Option<NoCapture> = if kept != 0 && error is .None { .None } else { .Some(reason(error)) }
+        let gone = Heard { give_back: if kept != 0 { .Some(kept) } else { .None }, ring: false }
+        settle(b.desk, with_course<Heard>(b.desk, gone) { mut c => c.answer(b.number, kept, problem) }, true)
+    }
+}
+
+@c_fn("bloodmoon_mac_capture_started")
+pub fn on_started(block: std.ffi.MutPtr<StartBlock>, error: Option<Obj>) {
+    provide { std.Unsafe, Apple, Kit } {
+        let b = block.read()
+        let problem: Option<NoCapture> = if error is .None { .None } else { .Some(reason(error)) }
+        let over = with_course<bool>(b.desk, false) { mut c => c.started(b.number, problem) }
+        settle(b.desk, Heard { give_back: .None, ring: over }, over)
+    }
+}
+
+/// On our queue. The sample is only lent. Its picture is retained, which copies no pixels, and the sample itself goes back to the system at once.
+@c_fn("bloodmoon_mac_capture_sample")
+pub fn on_sample(eye: Obj, _name: Obj, stream: Obj, sample: Obj, kind: i64) {
+    if kind != 0 { return () }
+    provide { std.Unsafe, Apple, Kit } {
+        let desk = desk_of(eye)
+        if desk == 0 { return () }
+        let s = read_sample(sample)
+        let gone = Heard { give_back: if s.buffer != 0 { .Some(s.buffer) } else { .None }, ring: false }
+        let (heard, over) = with_course<(Heard, bool)>(desk, (gone, false)) { mut c =>
+            let h = c.sample(stream.raw, s)
+            (h, c.over is .Some(_))
+        }
+        settle(desk, heard, over)
+    }
+}
+
+@c_fn("bloodmoon_mac_capture_ended")
+pub fn on_ended(eye: Obj, _name: Obj, stream: Obj, error: Option<Obj>) {
+    provide { std.Unsafe, Apple, Kit } {
+        let desk = desk_of(eye)
+        if desk == 0 { return () }
+        let why = reason(error)
+        let over = with_course<bool>(desk, false) { mut c => c.stopped(stream.raw, why) }
+        settle(desk, Heard { give_back: .None, ring: over }, over)
+    }
+}
+
+priv fn desk_of(eye: Obj) -> u64 needs { Kit } {
+    let at: u64 = 0
+    let _ = Kit.get_field(eye, c"desk", mut at)
+    at
+}
+
+/// The reference goes back before the bell rings. `turn`: there may be steps to take.
+priv fn settle(at: u64, heard: Heard, turn: bool) needs { std.Unsafe, Apple } {
+    give_back(heard.give_back)
+    if turn { soon(at) }
+    if heard.ring { ring(at) }
+}
+
+/// The sample's status and time, and its picture with a reference of our own.
+priv fn read_sample(sample: Obj) -> Sample needs { std.Unsafe, Apple, Kit } {
+    let status: Option<i64> = .None
+    let shown: Option<u64> = .None
+    if Kit.attachments(sample, 0) is .Some(all) && Kit.array_count(all) > 0 && Kit.array_item(all, 0) is .Some(about) {
+        status = number_in(about, Kit.key_status().read())
+        shown = number_in(about, Kit.key_shown().read()).map({ move t => ticks_us(t.to_u64()) })
+    }
+    let none = bloodmoon.picture.Size { width: 0, height: 0 }
+    let out = Sample { status, buffer: 0, size: none, pixels: 0, now_us: clock_us(), display_now_us: ticks_us(Apple.ticks()), display_us: shown }
+    if Kit.picture(sample) is .Some(p) {
+        out.buffer = Apple.retain(p).raw
+        out.size = bloodmoon.picture.Size { width: std.num.min(Kit.width(p), 1 << 20).to_u32(), height: std.num.min(Kit.height(p), 1 << 20).to_u32() }
+        out.pixels = Kit.pixels(p)
+    }
+    out
+}
+priv fn number_in(about: Obj, key: Obj) -> Option<i64> needs { Kit } {
+    let .Some(n) = Kit.lookup(about, key) else { return .None }
+    let out: i64 = 0
+    // 4: 64 bits.
+    if Kit.number(n, 4, mut out) != 0 { .Some(out) } else { .None }
+}
+priv fn ticks_us(ticks: u64) -> u64 needs { Apple } {
+    let r = Ratio { above: 1, below: 1 }
+    let _ = Apple.ticks_info(mut r)
+    // In two parts, because the whole product wouldn't fit.
+    let below = std.num.max(r.below, 1).to_u64() * 1000
+    ticks / below * r.above.to_u64() + ticks % below * r.above.to_u64() / below
+}
