@@ -19,22 +19,35 @@ test "a picture counts as the first one also while the window is minimised" {
     }
 }
 
-/// On this computer's real card, with a window that is never shown.
+/// What `CreateSwapChainForHwnd` says in Windows' session 0, where programs run that were started over ssh: there is no screen to show anything on.
+/// 0x887A0022, `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`.
+priv const NO_SCREEN: Option<bloodmoon.seams.SinkError> = .Some(.System { code: -2_005_270_494 })
+
+/// On this computer's real card, with a window that is never shown. Started over ssh it goes up to the new card's window; for a signed-in person all the way.
 @target(os: "windows")
 test "a card that is lost while nothing moves is replaced, and a complete picture is asked for" {
     provide { std.Unsafe, Desk, bloodmoon.win.decode.Win, bloodmoon.win.decode.Com, bloodmoon.win.capture.WinClock } {
         let s = stage(.Own { title: "test", visible: false })
         let stream = bloodmoon.wire.StreamConfig { config: 1, codec: .Hevc420, size: SMALL, screen: SMALL, rate: 60, color: COLORS }
-        assert fault_of_open(mut s, stream) is .None && s.works is .Some(_)
+        let opened = fault_of_open(mut s, stream)
+        assert opened is .None || opened == NO_SCREEN
+        if opened is .Some(_) {
+            assert s.works is .None && s.decoder is .None
+            let card = bloodmoon.win.decode.Card.open()?
+            s.decoder = .Some(bloodmoon.win.decode.Decoder.new(card, stream)?)
+            s.works = .Some(Works { card, painter: Painter.open(card)?, chain: Chain.empty(), pointers: [] })
+        }
+        assert s.works is .Some(_) && s.decoder is .Some(_)
         s.newest = 8
         lose_card(mut s)
         assert s.works is .None && s.decoder is .None && s.events.pop_front() == .Some(.Broken { frame: 8, last_good: 0 })
         // One that builds on the lost ones is no use, and isn't taken for a missing decoder.
         let f = bloodmoon.wire.Frame { config: 1, frame: 9, base: 8, shown_us: 1, encoded_us: 2, data: [0, 0, 1, 2] }
         assert show_frame(mut s, f) == .Some(.System { code: 0 })
-        // A complete one brings the card back. This one is nonsense, so it is only called broken.
-        assert show_frame(mut s, bloodmoon.wire.Frame { frame: 10, base: 0, ..f }) is .None
-        assert s.works is .Some(_) && s.decoder is .Some(_) && s.events.pop_front() == .Some(.Broken { frame: 10, last_good: 0 })
+        // A complete one opens a new card.
+        assert show_frame(mut s, bloodmoon.wire.Frame { frame: 10, base: 0, ..f }) == opened
+        // And then there is a picture again. This one is nonsense, so it is only called broken.
+        if opened is .None { assert s.works is .Some(_) && s.decoder is .Some(_) && s.events.pop_front() == .Some(.Broken { frame: 10, last_good: 0 }) }
         stop_works(mut s)
         if s.window is .Some(w) { let old = w; old.close() }
     }
