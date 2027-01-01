@@ -144,7 +144,8 @@ test "a file is cut into its frames" {
     for i in 0..9 { assert h.plan(all[cut[i].from..cut[i].to])?.poc == i.to_i32() }
 }
 
-/// Frames 1 to 27 without those from `lost` to `back`: what each one was made from, 0 for nothing. 99 for one that builds on a picture that isn't there.
+/// Frames 1 to 27 without those from `lost` to `back`: what each one was made from, 0 for nothing. 99 for one that builds on a picture that isn't there,
+/// 96 for one that is damaged.
 priv fn made_from(data: Vec<u8>, lost: u64, back: u64) -> Vec<u64> fails { StreamError } {
     let h = Hevc.new()
     let in_slot: Vec<u64> = Vec.filled(64, 0u64)
@@ -161,6 +162,7 @@ priv fn made_from(data: Vec<u8>, lost: u64, back: u64) -> Vec<u64> fails { Strea
             if used.is_empty() { if p.entry && p.instant && p.intra { 0u64 } else { 98 } } else if used.len() == 1 { used[0] } else { 97 }
         } catch {
             StreamError.NoReference => 99u64
+            StreamError.Damaged => 96
             _ => ?
         })
     }
@@ -190,6 +192,15 @@ test "a clip of Apple's encoder is understood, and each frame names what it is m
             // Without the frame that the repair builds on, only the complete picture helps.
             assert made_from(data, 15, 19)? == [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 99, 99, 99, 99, 0, 24, 25, 26]
         }
+    }
+}
+
+test "a refresh that Apple's encoder couldn't do breaks the stream until the next complete picture" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("mac/decode/clips/apple_broken.clip")?
+        // Frame 18 was asked to build on an acknowledged frame that the encoder no longer had. It is complete, and yet the frames after it
+        // name pictures from before it, one of them at an impossible distance. Frame 22 was asked for as a complete picture.
+        assert made_from(data, 0, 0)? == [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0, 99, 96, 99, 0, 22, 23]
     }
 }
 
