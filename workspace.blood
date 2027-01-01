@@ -2,5 +2,5 @@
 /// Two folders of the website draw the Moon and the lettering, and the app draws with them too.
 Workspace {
     members: ["pkg/*", "win/*", "mac/*", "apps/*", "website/moon", "website/press"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
 }

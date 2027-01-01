@@ -12,7 +12,7 @@ blood build --release bloodmoon.win.host.main -o out\bloodmoon-host.exe || exit 
 blood build --release bloodmoon.win.app.main -o out\bloodmoon.exe || exit /b 1
 blood build --release bloodmoon.win.setup.main -o out\bloodmoon-setup.exe || exit /b 1
 rem The notices of the compiler go along, because its library is in the programs, and those of the fonts.
-set "blood=%BLOODMOON_TOOLS%\blood-0.0.28"
+set "blood=%BLOODMOON_TOOLS%\blood-0.0.30"
 out\pack.exe host out\bloodmoon-host.exe || exit /b 1
 out\pack.exe window out\bloodmoon.exe || exit /b 1
 out\pack.exe fonts website\site\files\fonts out || exit /b 1

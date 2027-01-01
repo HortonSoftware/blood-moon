@@ -6,7 +6,7 @@ Before copying any, add its name, source address, exact version and full licence
 without a licence, may not be copied or opened: see "Source rules" in the design, section 4.
 
 The compiler (Blood, MIT) builds its own standard library and runtime into our programs. A release must carry the
-`LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` that come with Blood 0.0.28.
+`LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` that come with Blood 0.0.30.
 
 `scripts/build-app.sh` and `scripts/release.sh` put them in. The Windows programs also contain Microsoft's C runtime (`libvcruntime`, from
 the Visual C++ Build Tools), which its licence allows in programs built with them.

@@ -3,7 +3,7 @@ rem Call this first in a cmd window on the AI PC. It changes that window only.
 rem This checkout is ROOT\src\BRANCH, so the folder with the tools and caches is found from here.
 for %%r in ("%~dp0..\..\..") do set "BLOODMOON_ROOT=%%~fr"
 set "BLOODMOON_TOOLS=%BLOODMOON_ROOT%\tools"
-set "PATH=%BLOODMOON_TOOLS%\blood-0.0.28\bin;%BLOODMOON_TOOLS%\shim;%PATH%"
+set "PATH=%BLOODMOON_TOOLS%\blood-0.0.30\bin;%BLOODMOON_TOOLS%\shim;%PATH%"
 set "BLOOD_CC=%BLOODMOON_TOOLS%\shim\clang.exe"
 set "BLOOD_TOOLCHAIN=local"
 set "BLOOD_CACHE_DIR=%BLOODMOON_ROOT%\cache\store"

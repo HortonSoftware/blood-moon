@@ -8,8 +8,8 @@
 - `DESIGN.md`, which some files name, is not in this repo
 
 It is built on a Mac with Apple silicon and a Windows PC with an NVIDIA card, which the Mac reaches over ssh. The texts call that one the AI PC.
-For the Mac's part alone, no PC is needed, but `local.env` still has to name one. The Mac needs Xcode's command line tools and
-[Blood](https://blood-lang.org/) 0.0.28.
+For the Mac's part alone, no PC is needed, but `local.env` still has to name one. The Mac needs Xcode's command line tools with Apple Clang 17 or newer, and
+[Blood](https://blood-lang.org/) 0.0.30.
 
 ## Settings
 
