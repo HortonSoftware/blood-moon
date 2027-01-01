@@ -264,6 +264,7 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - Pointer images keep their number for as long as the host runs, also across `HostSource.start`. A sink keeps at least 256, as many
   as the session remembers. A host that was started again begins at 1, so a new image takes the place of an old one with its number.
 - A frame is handed over whole. Sending slices before the frame is finished would need another form of `Frame`; nobody needs it yet.
+- No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
 - No frame may say that it was shown after it was encoded: the session drops one whose `encoded_us` is before its `shown_us`.
 
 **What a shared Mac does with them**
@@ -277,7 +278,6 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 - **`Doorman`** is `DoorThread`, with `OwnedDoor` behind it: the same rule, and a no for everybody while the Mac belongs to another Tailscale user than when sharing was turned on. One round of questions has 2 seconds.
 - **`PacketNet`** is `MacHostNet`, at the Mac's Tailscale address only. `AddressWatch` says when the addresses may have changed.
 - All but the door's own thread is called from one thread, and the first thread of the program must run the main run loop, or the lock isn't heard of.
-- No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
 
 ## 4. The app's window on Windows, from 0.4.0 on
 
