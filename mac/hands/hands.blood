@@ -71,6 +71,8 @@ pub struct HandsCounts {
     pub again: u64 = 0,
     /// Keys and buttons that may still be down on the Mac now, although nobody holds them.
     pub owed: u64 = 0,
+    /// Whether anything can be pressed now.
+    pub open: bool = false,
 }
 
 /// A notch of a wheel is 120, and 40 points.
@@ -340,7 +342,7 @@ pub layer MacHands: bloodmoon.seams.HostInput, HandsCare needs { MacInjector, bl
         let now = bloodmoon.seams.PacketClock.now_us()
         tell(std.sync.Shared.with_mutex<Hands, Vec<Act>>(hands, { mut h => h.pay(answers, now, AGAIN_US) }))
     }
-    fn counts() -> HandsCounts { std.sync.Shared.with_mutex<Hands, HandsCounts>(hands, { mut h => HandsCounts { owed: h.owed.len(), ..h.counts } }) }
+    fn counts() -> HandsCounts { std.sync.Shared.with_mutex<Hands, HandsCounts>(hands, { mut h => HandsCounts { owed: h.owed.len(), open: h.open, ..h.counts } }) }
 }
 
 priv fn end_all(hands: std.sync.Shared<std.sync.Mutex<Hands>>) needs { MacInjector, bloodmoon.seams.PacketClock } {

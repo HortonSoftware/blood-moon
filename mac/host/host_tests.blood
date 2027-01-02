@@ -218,7 +218,7 @@ test "an old status of a living host isn't off" {
 }
 
 test "half a status file counts as none" {
-    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .PortTaken("guest"), .OtherAccount, .Failed, .Missing(.Screen), .Missing(.Keys)] {
+    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .NoHands, .PortTaken("guest"), .OtherAccount, .Failed, .Missing(.Screen), .Missing(.Keys)] {
         for key_down in [true, false] {
             let s = Status { at: 1234567, version: "2.0.0", said: said.clone(), key_down }
             let text = s.text()

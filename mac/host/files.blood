@@ -71,6 +71,7 @@ pub fn Status.text(s: Status) -> str {
         .Ready => "ready "
         .Connected(name) => "connected ${plain(name)}"
         .NoEncoder => "no-encoder "
+        .NoHands => "no-hands "
         .PortTaken(who) => "port-taken ${plain(who)}"
         .OtherAccount => "other-account "
         .Failed => "failed "
@@ -96,7 +97,7 @@ pub fn status_from(text: str) -> Option<Status> {
         "missing" => match more { "background" => .Missing(.Background), "screen" => .Missing(.Screen), "keys" => .Missing(.Keys), _ => return .None }
         _ => {
             if more != "" { return .None }
-            match word { "starting" => .Starting, "no-tailscale" => .NoTailscale, "ready" => .Ready, "no-encoder" => .NoEncoder, "other-account" => .OtherAccount, "failed" => .Failed, _ => return .None }
+            match word { "starting" => .Starting, "no-tailscale" => .NoTailscale, "ready" => .Ready, "no-encoder" => .NoEncoder, "no-hands" => .NoHands, "other-account" => .OtherAccount, "failed" => .Failed, _ => return .None }
         }
     }
     let key_down = match lines[4] { "key-down" => true, "-" => false, _ => return .None }

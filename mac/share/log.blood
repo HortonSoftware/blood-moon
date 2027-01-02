@@ -52,6 +52,7 @@ priv fn word_of(said: bloodmoon.app.Said) -> str {
         .Ready => "ready, the port is open"
         .Connected(_) => "a device is connected"
         .NoEncoder => "no encoder"
+        .NoHands => "the screen can be seen, but nothing can be pressed"
         .PortTaken(_) => "another program has the port"
         .OtherAccount => "this Mac belongs to another Tailscale account"
         .Missing(.Background) => "missing: background"

@@ -10,7 +10,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "bloodmoon_mac_share_role_host", "bloodmoon_mac_share_role_helper", "bloodmoon_mac_share_signals", "bloodmoon_mac_share_host", "bloodmoon_mac_share_dev", "bloodmoon_mac_share_trial", "bloodmoon_mac_share_viewer", "pthread_sigmask", "sigwait", "usleep",
+            "bloodmoon_mac_share_role_host", "bloodmoon_mac_share_role_helper", "bloodmoon_mac_share_signals", "bloodmoon_mac_share_host", "bloodmoon_mac_share_dev", "bloodmoon_mac_share_trial", "bloodmoon_mac_share_viewer", "bloodmoon_mac_share_dead", "pthread_sigmask", "sigwait", "usleep",
             "IOPSGetTimeRemainingEstimate", "IOPMAssertionCreateWithName", "IOPMAssertionRelease", "CFStringCreateWithCString", "CFRelease",
         ]
         macos: Link { frameworks: ["CoreFoundation", "IOKit"] }

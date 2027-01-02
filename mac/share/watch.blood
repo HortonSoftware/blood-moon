@@ -39,6 +39,8 @@ pub service Place {
 /// How often Tailscale is asked whose this Mac is. Each caller is asked about more often than that, by `Door`.
 priv const HOME_US: u64 = 15_000_000
 priv const SECOND_US: u64 = 1_000_000
+/// Whoever has the permission and still can't press anything after this has no helper: see `Guard`. One has 5 seconds to be ready.
+priv const NO_HANDS_US: u64 = 10_000_000
 /// An idle host looks around this often. Packets, answers and signals wake it at once.
 priv const IDLE_US: u64 = 100_000
 
@@ -53,6 +55,9 @@ priv struct Watched {
     /// Since when a release is owed.
     owed_us: u64 = 0,
     seen: Option<bool> = .None,
+    /// Since when nothing can be pressed although the screen may be seen, and whether that was said.
+    shut_us: u64 = 0,
+    no_hands: bool = false,
     device: Option<str> = .None,
     no_encoder: bool = false,
     joined_us: u64 = 0,
@@ -96,9 +101,9 @@ pub layer Watch: bloodmoon.host.Keeper, Place
     fn lost() -> Option<Lost> { std.sync.Shared.with_mutex<Watched, Option<Lost>>(watched, { mut w => w.lost }) }
 }
 
-/// How it is while the port is open.
+/// How it is while the port is open. Who looks on comes before what doesn't work.
 priv fn Watched.say(w: Watched) needs { Care, bloodmoon.mac.door.HomeDesk } {
-    Care.say(if w.no_encoder { .NoEncoder } else if w.device is .Some(d) { .Connected(bloodmoon.mac.door.HomeDesk.name_of(d) ?? "") } else { .Ready })
+    Care.say(if w.no_encoder { .NoEncoder } else if w.device is .Some(d) { .Connected(bloodmoon.mac.door.HomeDesk.name_of(d) ?? "") } else if w.no_hands { .NoHands } else { .Ready })
 }
 
 priv fn Watched.round(mut w: Watched) -> bool
@@ -129,6 +134,10 @@ priv fn Watched.second(mut w: Watched, now: u64)
     if w.lost is .None && !bloodmoon.mac.host.Rights.has(.Keys) { HostLog.note("pressing keys isn't allowed any more"); w.lost = .Some(.Right(.Keys)) }
     let seen = bloodmoon.mac.sight.Sight.may_be_seen()
     if w.seen != .Some(seen) { HostLog.note(if seen { "the screen may be seen" } else { "locked, or nobody can say: nothing is shown or pressed" }); w.seen = .Some(seen) }
+    // Without a helper nothing is pressed, and nobody would know why.
+    if !seen || bloodmoon.mac.hands.HandsCare.counts().open { w.shut_us = 0 } else if w.shut_us == 0 { w.shut_us = now }
+    let no_hands = w.shut_us != 0 && now - w.shut_us >= NO_HANDS_US
+    if no_hands != w.no_hands { HostLog.note(if no_hands { "nothing can be pressed: the helper isn't ready" } else { "keys can be pressed again" }); w.no_hands = no_hands }
     // Each release is owed until it was looked at, so a moment says nothing.
     if bloodmoon.mac.hands.HandsCare.counts().owed == 0 { w.owed_us = 0; Care.key_down(false) }
     else if w.owed_us == 0 { w.owed_us = now }
