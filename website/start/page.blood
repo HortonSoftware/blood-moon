@@ -29,7 +29,7 @@ fn page(wasm: str, mut v: web.View<()>) {
         }
         v.div(class: "words") { v =>
             v.div(class: "lead") { v =>
-                v.p { v => v.text("a remote desktop app. see your Windows PC on your Mac or on another PC, and use it from there.") }
+                v.p { v => v.text("a remote desktop app. see your Windows PC or your Mac on another computer, and use it from there.") }
                 v.p { v =>
                     stamp(mut v, "one click")
                     stamp(mut v, "no PIN")
@@ -51,14 +51,14 @@ fn page(wasm: str, mut v: web.View<()>) {
             v.div { v =>
                 v.div(class: "two") { v =>
                     v.div { v =>
-                        v.p(class: "say") { v => v.text("a Mac you sit at") }
+                        v.p(class: "say") { v => v.text("a Mac you sit at, or want to use") }
                         v.p(class: "get") { v => plate(mut v, "$NEWEST/download/Blood-Moon-Mac.dmg", "Blood Moon for Mac") }
-                        v.p(class: "more") { v => v.text("it looks and controls. needs macOS 15 or newer and Apple silicon, so M1 or later. signed, and checked by Apple.") }
+                        v.p(class: "more") { v => v.text("it shows your other computers, and shares its own screen if you turn that on. needs macOS 15 or newer and Apple silicon, so M1 or later. signed, and checked by Apple.") }
                     }
                     v.div { v =>
                         v.p(class: "say") { v => v.text("the PC you want to use, or sit at") }
                         v.p(class: "get") { v => plate(mut v, "$NEWEST/download/Blood-Moon-Windows-Setup.exe", "Blood Moon for Windows") }
-                        v.p(class: "more") { v => v.text("it shares its screen, and shows your other PCs. needs Windows 11 and an administrator to install it. to be shared it needs an NVIDIA graphics card; without one it can only look.") }
+                        v.p(class: "more") { v => v.text("it shares its screen, and shows your other computers. needs Windows 11 and an administrator to install it. to be shared it needs an NVIDIA graphics card; without one it can only look.") }
                     }
                 }
                 v.el("ol", class: "steps") { v =>
@@ -67,8 +67,8 @@ fn page(wasm: str, mut v: web.View<()>) {
                         v.link("https://tailscale.com/download", class: "go") { v => v.text("Tailscale") }
                         v.text(" on both, and sign in to the same account.")
                     } }
-                    v.li { v => v.span { v => v.text("run the setup on the PC.") } }
-                    v.li { v => v.span { v => v.text("open Blood Moon on the computer you sit at. the PC is in the list by itself: click it.") } }
+                    v.li { v => v.span { v => v.text("run the setup on the PC. to use a Mac, open Blood Moon there and turn on Share this Mac.") } }
+                    v.li { v => v.span { v => v.text("open Blood Moon on the computer you sit at. the other one is in the list by itself: click it.") } }
                 }
                 v.p(class: "more") { v =>
                     hot(mut v, "Windows will warn you,")
@@ -99,6 +99,10 @@ fn page(wasm: str, mut v: web.View<()>) {
                     v.text(", and its screen opens. your keyboard and mouse work there.")
                 }
                 v.p(class: "more") { v => v.text("the PC shares until you turn that off, also while it is locked: you see its lock screen, and type your password there. so give it one. after a restart that needs Run unattended, in the menu of Tailscale on the PC. one computer looks at a time: a second one takes over.") }
+                v.p(class: "more") { v =>
+                    hot(mut v, "sharing a Mac is new, and not yet tried by hand.")
+                    v.text(" it is off until you turn it on at the Mac, and macOS wants your yes for two things. you see the Mac only while it is unlocked.")
+                }
             }
         }
         v.section { v =>
@@ -111,7 +115,7 @@ fn page(wasm: str, mut v: web.View<()>) {
                     v.text(" to carry from one screen to the other.")
                 }
                 v.p(class: "more") { v => v.text("Tailscale is a private network you sign in to. it already knows which computers are yours, and everybody else is refused.") }
-                v.p(class: "more") { v => v.text("a computer is shared only if someone installs Blood Moon for Windows on it, and it is open only to devices of its own Tailscale user. other people in the same tailnet don't see it in their list and can't get in.") }
+                v.p(class: "more") { v => v.text("a PC is shared only if someone installs Blood Moon for Windows on it, and a Mac only if someone turns that on there. both are open only to devices of their own Tailscale user. other people in the same tailnet don't see them in their list and can't get in.") }
                 v.p(class: "more") { v => v.text("it checks whose computer is asking, not who is sitting at it.") }
             }
         }
@@ -188,15 +192,16 @@ fn page(wasm: str, mut v: web.View<()>) {
 }
 
 /// Which of the small moons, what, and how far that is. As of January 1, 2027.
-priv const STAND: [(u64, str, str); 8] = [
+priv const STAND: [(u64, str, str); 9] = [
     (0, "a Windows PC, seen and used from a Mac.", "works."),
     (1, "the number pad and the Windows key.", "being tried"),
     (1, "the lock screen, signing in after a restart, administrator questions.", "being tried"),
     (1, "a Windows PC, used from another one.", "being tried"),
     (1, "a PC with several screens, one at a time.", "being tried"),
+    (1, "a Mac, used from another computer, while it is unlocked.", "being tried"),
     (1, "on other networks and other PCs than ours.", "being tried"),
     (2, "sound, copy and paste.", "next."),
-    (3, "phones, sharing a Mac.", "later.")
+    (3, "phones.", "later.")
 ]
 
 priv fn stamp(mut v: web.View<()>, words: str) { v.span(class: "stamp") { v => v.text(words) } }
