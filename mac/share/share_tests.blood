@@ -140,6 +140,24 @@ test "another Tailscale account shuts the port, and a moved address opens a new 
     }
 }
 
+test "after the socket broke the switch doesn't say ready until the port is open again" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
+        let life = begun()?
+        provide { HostCare(AT, life), bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, bloodmoon.mac.hands.MacHands, Watch } {
+            Place.look()
+            Place.open(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))
+            assert !bloodmoon.host.Keeper.should_stop() && said() == .Some(.Ready)
+            Place.broke()
+            // Each round takes some milliseconds, so the host looks around several times.
+            for _ in 0..3000u64 { assert !bloodmoon.host.Keeper.should_stop() }
+            assert said() == .Some(.Failed)
+            Place.look()
+            Place.open(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))
+            assert !bloodmoon.host.Keeper.should_stop() && said() == .Some(.Ready)
+        }
+    }
+}
+
 test "after three crashes in a row the host only says that it failed, and an end in order begins anew" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)), bloodmoon.mac.threads.Threads } {
         let life = begun()?

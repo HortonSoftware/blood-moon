@@ -33,6 +33,8 @@ pub service Place {
     fn found() -> Option<bloodmoon.mac.door.Here>;
     /// The port is open at this address.
     fn open(at: std.sys.Ipv4Addr);
+    /// The open port broke, and is shut until the next `open`. Says so, and nothing else says that it is ready in the meantime.
+    fn broke();
     fn lost() -> Option<Lost>;
 }
 
@@ -92,6 +94,10 @@ pub layer Watch: bloodmoon.host.Keeper, Place
             w.home_us = bloodmoon.seams.PacketClock.now_us() + HOME_US
             w.say()
         })
+    }
+    fn broke() {
+        std.sync.Shared.with_mutex<Watched, ()>(watched, { mut w => w.address = .None })
+        Care.say(.Failed)
     }
     fn lost() -> Option<Lost> { std.sync.Shared.with_mutex<Watched, Option<Lost>>(watched, { mut w => w.lost }) }
 }

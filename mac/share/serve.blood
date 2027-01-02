@@ -97,7 +97,7 @@ priv fn serve_one(mut h: bloodmoon.session.Host, port: u16, bell: u64) -> bool n
                 return Place.lost() == .Some(.Home)
             }
             .NoAddress => { HostLog.note("the address is gone"); GONE_US }
-            .Broken => { HostLog.note("the socket broke"); Care.say(.Failed); PORT_US }
+            .Broken => { HostLog.note("the socket broke"); Place.broke(); PORT_US }
             .NoSocket(code) => {
                 HostLog.note("no port, code $code")
                 match code {
