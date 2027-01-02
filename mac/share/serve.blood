@@ -7,6 +7,8 @@ priv const BITS: u32 = 40_000_000
 priv const NAP_US: u64 = 4000
 /// How long until the port is tried again, and until Tailscale is asked again.
 priv const PORT_US: u64 = 5_000_000
+/// A network that comes and goes all the time doesn't make the host run in circles.
+priv const GONE_US: u64 = 100_000
 priv const ASK_US: u64 = 2_000_000
 
 priv bundle Around = {
@@ -20,27 +22,36 @@ priv fn share(port: u16, bell: u64) -> Option<bloodmoon.app.Permission>
         bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, Care, bloodmoon.mac.host.Rights, Eye, Awake, HostLog, bloodmoon.mac.hands.HandsCare,
         bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight, bloodmoon.mac.net.HostSock, bloodmoon.mac.threads.Threads, std.sys.Random
     } {
-    // It can take some tenths of a second, so it is asked before anybody can call.
-    let full = Eye.has_full_color()
-    HostLog.note("full colour: $full")
-    let settings = settings_for(full)
     try {
-        provide { bloodmoon.mac.net.AddressWatch, Watch } {
-            loop {
-                let .Some(seed) = random_number() else { HostLog.note("no random numbers"); stay_failed(bell); break }
-                // One that said goodbye lets nobody in any more, so the next round has its own.
-                let h = bloodmoon.session.Host.new(settings, seed)
-                if !serve_one(mut h, port, bell) { break }
-            }
-            last_hands()
-            if Place.lost() is .Some(.Right(what)) { .Some(what) } else { Option<bloodmoon.app.Permission>.None }
-        }
+        provide { bloodmoon.mac.net.AddressWatch } { share_while(port, bell) }
     } catch {
         bloodmoon.mac.net.NoSocket { code } => {
             HostLog.note("this Mac's addresses can't be watched, code $code")
             stay_failed(bell)
             .None
         }
+    }
+}
+
+/// `share`, with the news of this Mac's addresses.
+priv fn share_while(port: u16, bell: u64) -> Option<bloodmoon.app.Permission>
+    needs {
+        bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, Care, bloodmoon.mac.host.Rights, Eye, Awake, HostLog, bloodmoon.mac.hands.HandsCare,
+        bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight, bloodmoon.mac.net.HostSock, bloodmoon.mac.net.Addresses, bloodmoon.mac.threads.Threads, std.sys.Random
+    } {
+    // It can take some tenths of a second, so it is asked before anybody can call.
+    let full = Eye.has_full_color()
+    HostLog.note("full colour: $full")
+    let settings = settings_for(full)
+    provide { Watch } {
+        loop {
+            let .Some(seed) = random_number() else { HostLog.note("no random numbers"); stay_failed(bell); break }
+            // One that said goodbye lets nobody in any more, so the next round has its own.
+            let h = bloodmoon.session.Host.new(settings, seed)
+            if !serve_one(mut h, port, bell) { break }
+        }
+        last_hands()
+        if Place.lost() is .Some(.Right(what)) { .Some(what) } else { Option<bloodmoon.app.Permission>.None }
     }
 }
 
@@ -59,7 +70,8 @@ priv fn random_number() -> Option<u64> needs { std.sys.Random } {
 }
 
 /// Why one socket came to its end.
-priv enum Shut { Told, NoAddress, NoSocket(i32) }
+@derive(Copy)
+priv enum Shut { Told, NoAddress, Broken, NoSocket(i32) }
 
 /// True when this Mac belonged to somebody else for a while, and a new `Host` has to go on.
 priv fn serve_one(mut h: bloodmoon.session.Host, port: u16, bell: u64) -> bool needs { Around } {
@@ -74,7 +86,9 @@ priv fn serve_one(mut h: bloodmoon.session.Host, port: u16, bell: u64) -> bool n
             .Told
         } catch {
             bloodmoon.mac.net.NoSocket { code } => .NoSocket(code)
-            _ => .NoAddress
+            bloodmoon.seams.NetError.AddressGone => .NoAddress
+            bloodmoon.seams.NetError.NotNow => .Broken
+            bloodmoon.seams.NetError.Closed => .Broken
         }
         let wait = match shut {
             .Told => {
@@ -82,7 +96,8 @@ priv fn serve_one(mut h: bloodmoon.session.Host, port: u16, bell: u64) -> bool n
                 HostLog.note("the port is shut: ${n.repeated} parts sent again, ${n.skipped} pictures not sent, ${n.bad_packets} packets refused, ${n.lowest_bits / 1000} kbit/s at the lowest, ${n.holds} waits")
                 return Place.lost() == .Some(.Home)
             }
-            .NoAddress => { HostLog.note("the address is gone"); 0 }
+            .NoAddress => { HostLog.note("the address is gone"); GONE_US }
+            .Broken => { HostLog.note("the socket broke"); Care.say(.Failed); PORT_US }
             .NoSocket(code) => {
                 HostLog.note("no port, code $code")
                 match code {

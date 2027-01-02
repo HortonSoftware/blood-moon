@@ -123,7 +123,7 @@ priv fn Watched.round(mut w: Watched) -> bool
 /// Once a second.
 priv fn Watched.second(mut w: Watched, now: u64)
     needs {
-        Care, bloodmoon.mac.host.Rights, Awake, HostLog, bloodmoon.mac.hands.HandsCare, bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock
+        Care, bloodmoon.mac.host.Rights, Awake, HostLog, bloodmoon.mac.hands.HandsCare, bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight
     } {
     Awake.keep(w.address is .Some(_))
     if w.lost is .None && !bloodmoon.mac.host.Rights.has(.Keys) { HostLog.note("pressing keys isn't allowed any more"); w.lost = .Some(.Right(.Keys)) }

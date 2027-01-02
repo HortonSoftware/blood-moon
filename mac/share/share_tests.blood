@@ -18,6 +18,9 @@ priv struct Says {
     /// What this process found first, where that is another one.
     here: Option<bool> = .None,
     asked: u64 = 0,
+    joins: u64 = 0,
+    returns: u64 = 0,
+    gone: u64 = 0,
     /// After so many calls of `told` the host is told to end.
     rounds: u64 = std.u64.MAX,
 }
@@ -207,7 +210,8 @@ priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
 }
 
 /// The viewer's thread, for three seconds at most. What it saw goes into the box.
-priv struct Look { port: u16, clip: bool = false, pictures: u64 = 0 }
+@derive(Copy)
+priv struct Look { port: u16, clip: bool = false, most: u64 = 20, pictures: u64 = 0 }
 @target(os: "macos")
 priv shareable extern service ViewerEntry { @c_symbol("bloodmoon_mac_share_viewer") fn viewer() -> std.ffi.CFn<fn(u64) -> u64> }
 priv fn with_look<R>(q: u64, f: (mut Look) -> R) -> R needs { Own } {
@@ -242,9 +246,9 @@ priv layer TookClip: bloodmoon.seams.ViewerSink, Took needs { bloodmoon.seams.Pa
     fn poll() -> Option<bloodmoon.seams.SinkEvent> { std.sync.Shared.with_mutex<Reader, Option<bloodmoon.seams.SinkEvent>>(r, { mut r => r.events.pop_front() }) }
     fn pictures() -> u64 { std.sync.Shared.with_mutex<Reader, u64>(r, { mut r => r.good }) }
 }
-/// Ends after 20 pictures of the host.
-priv layer Enough(end_us: u64): bloodmoon.view.Watcher needs { bloodmoon.seams.PacketClock, Took } {
-    fn should_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us || Took.pictures() >= 20 }
+/// Ends after `most` pictures of the host.
+priv layer Enough(end_us: u64, most: u64): bloodmoon.view.Watcher needs { bloodmoon.seams.PacketClock, Took } {
+    fn should_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us || Took.pictures() >= most }
     fn hear(_news: bloodmoon.view.News) { () }
 }
 @target(os: "macos")
@@ -263,44 +267,72 @@ priv fn viewer_entry(q: u64) -> u64 {
 priv fn view_it(q: u64, at: std.sys.SocketAddr)
     needs { Own, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, Took, bloodmoon.seams.PacketClock, std.sys.Random } {
     let settings = bloodmoon.session.ViewerSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), largest: bloodmoon.picture.Size { width: 1920, height: 1080 } }
-    provide { NoActs, Enough(bloodmoon.seams.PacketClock.now_us() + 10_000_000) } {
+    let most = with_look<u64>(q) { mut l => l.most }
+    provide { NoActs, Enough(bloodmoon.seams.PacketClock.now_us() + 10_000_000, most) } {
         let _: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(settings, at, random_number() ?? 7, 1000)
         with_look<()>(q) { mut l => l.pictures = Took.pictures() }
     }
 }
 
-/// Ends the host once its one viewer is gone.
-priv layer OneGuest(end_us: u64): Care needs { bloodmoon.seams.PacketClock } {
+/// Counts what a test looks for.
+priv layer Counted: HostLog needs { Play } {
+    fn note(line: str) {
+        if line == "a device joins" { Play.change({ mut s => s.joins += 1 }) }
+        if line == "the device is back" { Play.change({ mut s => s.returns += 1 }) }
+        if line == "the address is gone" { Play.change({ mut s => s.gone += 1 }) }
+    }
+}
+
+priv fn shared_number(n: u64) -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex<u64>(n) }
+/// Ends the host once its one viewer is gone. With 0 for `moves_us` this Mac's addresses change a while after the viewer came,
+/// and then the viewer is away for a moment and comes back.
+priv layer OneGuest(end_us: u64, moves_us: u64): Care needs { bloodmoon.seams.PacketClock, Play } {
+    let move_us: std.sync.Shared<std.sync.Mutex<u64>> = shared_number(moves_us)
     let words: std.sync.Shared<std.sync.Mutex<Vec<bloodmoon.app.Said>>> = std.sync.Shared.new_mutex<Vec<bloodmoon.app.Said>>([])
-    fn round() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us || std.sync.Shared.with_mutex<Vec<bloodmoon.app.Said>, bool>(words, { mut w => w.len() >= 3 }) }
+    fn round() -> bool {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let due = std.sync.Shared.with_mutex<u64, bool>(move_us, { mut t => {
+            if t == 0 && Play.now().joins != 0 { t = now + 150_000 }
+            if t == 0 || now < t { false } else { t = std.u64.MAX; true }
+        } })
+        if due { Play.change({ mut s => s.changes += 1 }) }
+        now >= end_us || std.sync.Shared.with_mutex<Vec<bloodmoon.app.Said>, bool>(words, { mut w => w.len() >= (if Play.now().gone == 0 { 3 } else { 5 }) })
+    }
     fn say(said: bloodmoon.app.Said) { std.sync.Shared.with_mutex<Vec<bloodmoon.app.Said>, ()>(words, { mut w => if w.is_empty() || w[w.len() - 1] != said { w.push(said.clone()) } }) }
     fn key_down(yes: bool) { assert !yes }
     fn stopped_here() { assert false }
     fn allowed() { assert false }
-    /// 1 when it was ready, connected and ready again.
-    fn last() -> u8 { if std.sync.Shared.with_mutex<Vec<bloodmoon.app.Said>, bool>(words, { mut w => w == [.Ready, .Connected("Kitchen PC"), .Ready] }) { 1 } else { 0 } }
+    /// 1 when it was ready, connected and ready again, and the last two once more after a moved address.
+    fn last() -> u8 {
+        let want: Vec<bloodmoon.app.Said> = [.Ready, .Connected("Kitchen PC"), .Ready]
+        if Play.now().gone != 0 { want.push(.Connected("Kitchen PC")); want.push(.Ready) }
+        if std.sync.Shared.with_mutex<Vec<bloodmoon.app.Said>, bool>(words, { mut w => w == want }) { 1 } else { 0 }
+    }
 }
 
 /// Serves one viewer on this Mac, and gives how many pictures it took.
-priv fn with_viewer(clip: bool) -> u64
+priv fn with_viewer(clip: bool, moves: bool) -> u64
     needs {
-        std.sys.Net, Own, ViewerEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, std.sys.Random, std.sys.Fs, std.sys.Clock
+        std.sys.Net, Own, ViewerEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, std.sys.Random
     } fails { std.sys.IoError } {
     provide {
-        Played, Anybody, bloodmoon.host.DoorHere, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, bloodmoon.mac.hands.MacHands, LogFile("/dev/null"),
-        OneGuest(bloodmoon.seams.PacketClock.now_us() + 15_000_000)
+        Played, Anybody, bloodmoon.host.DoorHere, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, bloodmoon.mac.hands.MacHands, Counted,
+        OneGuest(bloodmoon.seams.PacketClock.now_us() + 15_000_000, if moves { 0 } else { std.u64.MAX })
     } {
         let bell = bloodmoon.mac.threads.Threads.new_bell(0)
         defer bloodmoon.mac.threads.Threads.drop_bell(bell)
         let port = free_port()?
-        let q = std.hot.box_new_shared<Look>(Look { port, clip })
+        let q = std.hot.box_new_shared<Look>(Look { port, clip, most: if moves { 150 } else { 20 } })
         let thread: u64 = 0
         assert bloodmoon.mac.threads.Threads.create(mut thread, 0, ViewerEntry.viewer(), q) == 0
-        assert share(port, bell) is .None
+        assert (if moves { share_while(port, bell) } else { share(port, bell) }) is .None
         let _ = bloodmoon.mac.threads.Threads.join(thread, 0)
         let pictures = with_look<u64>(q) { mut l => l.pictures }
         let _ = std.hot.try_box_drop<Look>(q)
         assert Care.last() == 1
+        // One session, whatever became of the address.
+        let moved: u64 = if moves { 1 } else { 0 }
+        assert Play.now().joins == 1 && Play.now().returns == moved && Play.now().gone == moved
         pictures
     }
 }
@@ -308,7 +340,15 @@ priv fn with_viewer(clip: bool) -> u64
 @target(os: "macos")
 test "a viewer on this Mac sees the pattern" {
     provide { std.sys.Host, Own, ViewerEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.sim.SimSource } {
-        assert with_viewer(false)? >= 20
+        assert with_viewer(false, false)? >= 20
+    }
+}
+
+@target(os: "macos")
+test "when this Mac's addresses change, the port is opened again and the same session goes on" {
+    provide { std.sys.Host, Own, ViewerEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.sim.SimSource } {
+        // They take over two seconds, and the host looks after its address once in each.
+        assert with_viewer(false, true)? >= 150
     }
 }
 
@@ -316,6 +356,6 @@ test "a viewer on this Mac sees the pattern" {
 test "a viewer on this Mac can read the clip" {
     provide { std.sys.Host, Own, ViewerEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock } {
         let .Some((frames, size)) = clip_frames("mac/decode/clips/apple.clip") else { assert false; return }
-        provide { bloodmoon.sim.ClipSource(frames, size) } { assert with_viewer(true)? >= 20 }
+        provide { bloodmoon.sim.ClipSource(frames, size) } { assert with_viewer(true, false)? >= 20 }
     }
 }
