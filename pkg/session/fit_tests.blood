@@ -101,6 +101,7 @@ test "measured: delays and stops on five networks" {
             repeated += w.host.numbers().repeated
         }
         let _ = dbg("${net.0}: frames $shown of $made, picture ${share(delays, 50)} / ${share(delays, 95)} / ${share(delays, 99)} us, longest stop $freeze us, key ${share(keys, 50)} / ${share(keys, 95)} / ${share(keys, 100)} us, parts again $repeated, lowest Mbit/s ${lowest / 1_000_000}, complete again $complete")
-        assert shown * 100 >= made * 90
+        // The worst network shows 93 of 100 on average. Four seeds differ by chance: of 80 such groups the lowest had 87.
+        assert shown * 100 >= made * 85
     }
 }
