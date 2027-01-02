@@ -2,7 +2,7 @@
 namespace start
 
 priv const ADDRESS: str = "https://hortonsoftware.github.io/blood-moon/"
-priv const ABOUT: str = "A remote desktop app, written in Blood. See your Windows PC on your Mac, and use it from there. An early version, free and open source."
+priv const ABOUT: str = "A remote desktop app, written in Blood. See your Windows PC or your Mac on another computer, and use it from there. An early version, free and open source."
 priv const POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
 
 pub fn main() -> u8 {

@@ -148,6 +148,8 @@ If the Mac's firewall is on, macOS may ask whether Blood Moon may accept connect
 
 Then click the Mac in the list on your other computer. If it isn't there, look at the switch on the Mac.
 
+**Stay at the Mac for the first connection.** macOS may ask once more when the first viewer connects, and until somebody answers there the viewer reads "Starting". This was not tried yet.
+
 ## What the switch says
 
 | It says | What to do |
