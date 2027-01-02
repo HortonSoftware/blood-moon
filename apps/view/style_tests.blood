@@ -1,0 +1,109 @@
+/// How the loop keeps the keys and their style together, when the thread that reads the keys hears late of a change. Each round is one millisecond.
+namespace bloodmoon.view
+
+priv const A: u8 = 4
+priv const B: u8 = 5
+
+/// What the host heard, and what the program around the loop was told.
+pub struct Story { heard: Vec<bloodmoon.wire.InputEvent>, told: Vec<bloodmoon.wire.KeyStyle> }
+pub service Listener { fn story() -> Story; }
+
+priv struct There { host: bloodmoon.session.Host, rounds: u64, s: Story }
+priv fn host_of(computer: bloodmoon.wire.System, seed: u64) -> bloodmoon.session.Host {
+    bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000, computer }, seed)
+}
+priv fn new_there(computer: bloodmoon.wire.System) -> std.sync.Shared<std.sync.Mutex<There>> {
+    std.sync.Shared.new_mutex<There>(There { host: host_of(computer, 9), rounds: 0, s: Story { heard: [], told: [] } })
+}
+
+/// A host without a picture. With `changes` another program answers after 3 seconds: a Windows PC, and after 9 seconds a Mac again.
+layer Answering(computer: bloodmoon.wire.System, changes: bool, rounds: u64): Watcher, Listener
+    needs { bloodmoon.sim.ClockControl, bloodmoon.sim.NetControl, bloodmoon.seams.PacketClock } {
+    let far: std.sync.Shared<std.sync.Mutex<There>> = new_there(computer)
+    fn should_stop() -> bool {
+        bloodmoon.sim.ClockControl.advance(1000)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let arrived = bloodmoon.sim.NetControl.take_sent()
+        let out = std.sync.Shared.with_mutex<There, Vec<Vec<u8>>>(far, { mut f => {
+            f.rounds += 1
+            if changes && f.rounds == 3000 { f.host = host_of(.Windows, 10) }
+            if changes && f.rounds == 9000 { f.host = host_of(.Mac, 11) }
+            let out: Vec<Vec<u8>> = []
+            for p in arrived { f.host.receive(std.sys.SocketAddr.localhost(5000), p.packet, now) }
+            while f.host.next_event() is .Some(e) {
+                match e {
+                    .Ask { caller } => f.host.answer(caller, .Allowed { device: "mac" }, now)
+                    .Joined { resumed: false, .. } => f.s.heard.push(.Text("joined"))
+                    .Input(i) => f.s.heard.push(i.clone())
+                    _ => ()
+                }
+            }
+            let packet: Vec<u8> = []
+            while f.host.next_packet(now, mut packet) is .Some(_) { out.push(packet.clone()) }
+            out
+        } })
+        for p in out { bloodmoon.sim.NetControl.deliver(std.sys.SocketAddr.localhost(HOST), p) }
+        std.sync.Shared.with_mutex<There, bool>(far, { mut f => f.rounds > rounds })
+    }
+    fn hear(_news: News) { () }
+    fn keys_are(style: bloodmoon.wire.KeyStyle) { std.sync.Shared.with_mutex<There, ()>(far, { mut f => f.s.told.push(style) }) }
+    fn story() -> Story { std.sync.Shared.with_mutex<There, Story>(far, { mut f => Story { heard: f.s.heard.clone(), told: f.s.told.clone() } }) }
+}
+
+/// A person who presses a key every 5 ms: A on a PC's keyboard, and B on a Mac's. Their thread hears `late_us` late of a change.
+@derive(Copy)
+priv struct Person { style: bloodmoon.wire.KeyStyle, known: u64, change_us: u64, next_us: u64, down: bool }
+layer Typist(late_us: u64): bloodmoon.seams.ViewerInput needs { Listener, bloodmoon.seams.PacketClock } {
+    let me: std.sync.Shared<std.sync.Mutex<Person>> = new_person()
+    fn poll() -> Option<bloodmoon.seams.ViewerAct> {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let told = Listener.story().told
+        std.sync.Shared.with_mutex<Person, Option<bloodmoon.seams.ViewerAct>>(me, { mut p => typed(mut p, told, late_us, now) })
+    }
+}
+priv fn new_person() -> std.sync.Shared<std.sync.Mutex<Person>> { std.sync.Shared.new_mutex<Person>(Person { style: .Pc, known: 0, change_us: 0, next_us: 0, down: false }) }
+priv fn typed(mut p: Person, told: Vec<bloodmoon.wire.KeyStyle>, late_us: u64, now: u64) -> Option<bloodmoon.seams.ViewerAct> {
+    if told.len() > p.known { p.known = told.len(); p.change_us = now + late_us }
+    if p.known > 0 && now >= p.change_us && p.style != told[p.known - 1] {
+        p.style = told[p.known - 1]
+        return .Some(.Event(.Keys(p.style)))
+    }
+    if now < p.next_us { return .None }
+    p.next_us = now + 5000
+    p.down = !p.down
+    .Some(.Event(.Key { usage: if p.style == .Mac { B } else { A }, down: p.down }))
+}
+
+priv fn from_a(keys: bloodmoon.wire.KeyStyle) -> bloodmoon.session.ViewerSettings { bloodmoon.session.ViewerSettings { keys, ..settings() } }
+
+test "a key that was pressed in the old style goes nowhere, however late the window hears of the new one" {
+    for late_us in [0u64, 3000, 40_000] {
+        provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSink, Answering(.Mac, true, 14_000) } { provide { Typist(late_us) } {
+            let r = watch(from_a(.Mac), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+            let s = Listener.story()
+            assert s.told == [.Mac, .Pc, .Mac]
+            let style: bloodmoon.wire.KeyStyle = .Pc
+            let (pc, mac, joined) = (0u64, 0u64, 0u64)
+            for e in s.heard {
+                match e {
+                    .Text(_) => { joined += 1; style = .Pc }
+                    .Keys(now) => style = now
+                    .Key { usage, down: true } => { assert usage == (if style == .Mac { B } else { A }); if style == .Mac { mac += 1 } else { pc += 1 } }
+                    _ => ()
+                }
+            }
+            assert joined == 3 && pc > 100 && mac > 300 && r.acts > 1000
+        } }
+    }
+}
+
+test "a viewer with a PC's keys hears of no style, and a Mac hears only that they are a PC's" {
+    for computer in [bloodmoon.wire.System.Windows, .Mac] {
+        provide { bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSink, Answering(computer, false, 1500) } { provide { Typist(0) } {
+            let _ = watch(from_a(.Pc), std.sys.SocketAddr.localhost(HOST), 5, 1000)?
+            let s = Listener.story()
+            assert s.told.is_empty() && s.heard.filter({ e => e is .Key { down: true, .. } }).len() > 100 && !s.heard.contains(.Key { usage: B, down: true })
+            assert s.heard.filter({ e => e is .Keys(_) }) == (if computer == .Mac { [.Keys(.Pc)] } else { [] })
+        } }
+    }
+}

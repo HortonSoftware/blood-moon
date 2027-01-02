@@ -212,3 +212,37 @@ test "an inbox that nobody reads doesn't grow for ever" {
         assert left[0] == .Event(.ReleaseAll) && left.len() < 1000
     }
 }
+
+@target(os: "macos")
+test "when the host says that it is a Mac, everything is let go of first, and then Command is Command" {
+    let h = Hands.new()
+    provide { bloodmoon.hands.WindowInput(h.inbox()) } {
+        h.focus(true, 0)
+        let _ = h.take(.Modifier { code: 0x37, flags: 0x100008 }, .None)
+        let _ = h.take(.Key { code: 0x08, down: true, flags: 0x100008 }, .None)
+        assert acts() == [.Event(.CapsLock(false)), usage(0xE0, true), usage(0x06, true)]
+        bloodmoon.hands.tell_keys(h.news(), .Mac)
+        // The next key is the first that the window's thread hears after that.
+        let _ = h.take(.Key { code: 0x09, down: true, flags: 0x100008 }, .None)
+        let all = acts()
+        assert all[0] == .Event(.ReleaseAll) && all[1] == .Event(.Keys(.Mac)) && all[all.len() - 2] == usage(0xE3, true) && all[all.len() - 1] == usage(0x19, true)
+        assert all.filter({ a => a is .Event(.Key { .. }) | .Event(.Keys(_)) }).len() == 3
+        let _ = h.take(.Modifier { code: 0x37, flags: 0 }, .None)
+        assert acts() == [usage(0x19, false), usage(0xE3, false)]
+        // A break changes nothing about it.
+        bloodmoon.hands.tell_connection(h.news())
+        h.catch_up(0)
+        assert acts() == [.Event(.ReleaseAll), .Event(.CapsLock(false))]
+        // Another computer answers at that address, while the window is behind another one.
+        h.focus(false, 0)
+        let _ = acts()
+        bloodmoon.hands.tell_keys(h.news(), .Pc)
+        h.focus(true, 0)
+        let _ = h.take(.Modifier { code: 0x37, flags: 0x100008 }, .None)
+        let _ = h.take(.Key { code: 0x08, down: true, flags: 0x100008 }, .None)
+        let last = acts()
+        let .Some(said) = last.find_index({ a => a == .Event(.Keys(.Pc)) }) else { assert false; return () }
+        let .Some(control) = last.find_index({ a => a == usage(0xE0, true) }) else { assert false; return () }
+        assert said < control && last[control + 1] == usage(0x06, true) && !last.contains(usage(0xE3, true))
+    }
+}

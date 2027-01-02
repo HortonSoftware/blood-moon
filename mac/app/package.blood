@@ -13,6 +13,7 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
     ]
+    test_deps: [Dep { name: "bloodmoon.sim" }, Dep { name: "bloodmoon.keys" }]
     ffi: Ffi {
         symbols: [
             "bloodmoon_mac_app_session", "bloodmoon_mac_app_find", "bloodmoon_mac_app_updates", "bloodmoon_mac_app_share", "pthread_create", "pthread_join", "socketpair",

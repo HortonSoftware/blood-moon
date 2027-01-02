@@ -1,0 +1,160 @@
+/// The Mac app with each kind of computer: the table in section 4 of `docs/MACHOST.md`. Its hands, its mailbox, the loop and the session are the real
+/// ones. The network is memory, the events are made up, and no window is opened.
+namespace bloodmoon.mac.app
+
+/// The other computer, and the person's hands here.
+priv struct Pair {
+    host: bloodmoon.session.Host,
+    /// The newest version of the wire that the other program knows.
+    knows: u8,
+    hands: bloodmoon.mac.input.Hands,
+    heard: Vec<bloodmoon.wire.InputEvent>,
+    /// What a Mac makes of it, with a terminal in front.
+    typing: bloodmoon.keys.MacTyping,
+    made: str,
+    round: u64,
+    /// After this many rounds this computer answers instead.
+    next: Option<(u64, bloodmoon.wire.System, u8)>,
+    lost: u64,
+}
+priv fn in_pair<R>(p: u64, f: (mut Pair) -> R) -> R { std.hot.with_box_mut<Pair, R>(p, f) }
+priv fn computer_of(system: bloodmoon.wire.System, seed: u64) -> bloodmoon.session.Host {
+    bloodmoon.session.Host.new(bloodmoon.session.HostSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), bits_per_second: 40_000_000, computer: system }, seed)
+}
+
+/// An older program picks the newest version that both know, so to it the app's `Hello` is one that knows no more.
+priv fn as_known(knows: u8, packet: Vec<u8>) -> Vec<u8> {
+    let out = packet.clone()
+    // The kind of a `Hello` is 1, and its second byte is the newest version.
+    if out.len() > bloodmoon.wire.HEADER_LEN + 1 && out[3] == 1 { out[bloodmoon.wire.HEADER_LEN + 1] = std.num.min(out[bloodmoon.wire.HEADER_LEN + 1], knows) }
+    out
+}
+
+priv fn Pair.turn(mut p: Pair, arrived: Vec<bloodmoon.sim.Parcel>, now: u64) -> Vec<Vec<u8>> {
+    p.round += 1
+    if p.next is .Some((at, system, knows)) && at == p.round {
+        p.lost += p.host.numbers().bad_packets
+        p.host = computer_of(system, 77)
+        p.knows = knows
+        p.next = .None
+    }
+    for a in arrived { p.host.receive(std.sys.SocketAddr.localhost(5000), as_known(p.knows, a.packet), now) }
+    while p.host.next_event() is .Some(e) {
+        match e {
+            .Ask { caller } => p.host.answer(caller, .Allowed { device: "mac" }, now)
+            .Input(what) => { p.hear(what); p.heard.push(what.clone()) }
+            .ReleaseAll => p.make(p.typing.release())
+            _ => ()
+        }
+    }
+    let out: Vec<Vec<u8>> = []
+    let packet: Vec<u8> = []
+    while p.host.next_packet(now, mut packet) is .Some(_) { out.push(packet.clone()) }
+    out
+}
+priv fn Pair.hear(mut p: Pair, what: bloodmoon.wire.InputEvent) {
+    let keys: Vec<bloodmoon.keys.MacKey> = match what {
+        .Key { usage, down } => p.typing.key(usage, down, true)
+        .Keys(style) => p.typing.use_style(style)
+        .ReleaseAll => p.typing.release()
+        _ => []
+    }
+    p.make(keys)
+}
+priv fn Pair.make(mut p: Pair, keys: Vec<bloodmoon.keys.MacKey>) { for k in keys { p.made.push("${if k.down { "+" } else { "-" }}${k.code} ") } }
+
+/// One event in the window.
+priv fn Pair.press(mut p: Pair, seen: bloodmoon.mac.input.Seen) { let _ = p.hands.take(seen, .None) }
+/// Command goes down, then C down and up, V down and up, and Command up.
+priv fn Pair.copy_and_paste(mut p: Pair) {
+    let on: u64 = 0x100008
+    p.press(.Modifier { code: 0x37, flags: on })
+    for code in [0x08u16, 0x09] { for down in [true, false] { p.press(.Key { code, down, flags: on }) } }
+    p.press(.Modifier { code: 0x37, flags: 0 })
+}
+
+/// Plays the other computer and the person between the rounds of the loop.
+priv layer Beside(p: u64, rounds: u64): bloodmoon.desk.Showing needs { bloodmoon.sim.ClockControl, bloodmoon.sim.NetControl, bloodmoon.seams.PacketClock } {
+    fn is_closed() -> bool {
+        bloodmoon.sim.ClockControl.advance(1000)
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let arrived = bloodmoon.sim.NetControl.take_sent()
+        for packet in in_pair<Vec<Vec<u8>>>(p, { mut x => x.turn(arrived, now) }) { bloodmoon.sim.NetControl.deliver(std.sys.SocketAddr.localhost(1), packet) }
+        in_pair<bool>(p, { mut x => {
+            if x.round == 500 { x.hands.focus(true, 0) }
+            // While a Mac is locked. Nothing is pressed meanwhile.
+            if x.round == 700 { x.host.status(.LockedHere) }
+            if x.round == 900 { x.host.status(.Showing) }
+            if x.round == 1000 || x.round == 9000 { x.copy_and_paste() }
+            // With a finger still on both, the other computer goes away.
+            if x.round == 2000 && x.next is .Some(_) { x.press(.Modifier { code: 0x37, flags: 0x100008 }); x.press(.Key { code: 0x08, down: true, flags: 0x100008 }) }
+            if x.round == 8900 { x.press(.Key { code: 0x08, down: false, flags: 0x100008 }); x.press(.Modifier { code: 0x37, flags: 0 }) }
+            x.round > rounds
+        } })
+    }
+}
+
+/// What the session told the app, as the list of states of the other computer.
+priv fn states(mail: u64) -> Vec<bloodmoon.wire.HostStatus> {
+    let out: Vec<bloodmoon.wire.HostStatus> = []
+    for n in bloodmoon.desk.in_mail<Vec<bloodmoon.app.Note>>(mail, { mut m => m.notes.clone() }) { if n is .News { news: .Status(now), .. } { out.push(now) } }
+    out
+}
+
+/// What the app and the other computer did in `rounds` milliseconds.
+priv fn play(system: bloodmoon.wire.System, knows: u8, next: Option<(u64, bloodmoon.wire.System, u8)>, rounds: u64) -> (Vec<bloodmoon.wire.InputEvent>, str) needs { std.sys.Stdio } fails { bloodmoon.seams.NetError } {
+    let hands = bloodmoon.mac.input.Hands.new()
+    let j = bloodmoon.desk.Job { mail: bloodmoon.desk.open_mail(0), place: 0, board: 0, inbox: hands.inbox(), news: hands.news(), session: 1, address: 0, how: bloodmoon.desk.CONTROL }
+    let p = std.hot.box_new<Pair>(Pair { host: computer_of(system, 9), knows, hands: move hands, heard: [], typing: bloodmoon.keys.MacTyping.new(), made: "", round: 0, next, lost: 0 })
+    provide { Quiet, bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, bloodmoon.sim.SimSink, bloodmoon.hands.WindowInput(j.inbox) } {
+        provide { Beside(p, rounds) } { provide { bloodmoon.desk.Reporter(j) } {
+            let r = bloodmoon.view.watch(asks_for(j), std.sys.SocketAddr.localhost(1), 5, 1000)?
+            assert r.numbers.bad_packets == 0
+            // The word for it is in the tests of `apps/app`. No Windows PC says this: here it only shows what an app of ours hears from each version.
+            if next is .None { assert states(j.mail) == [if knows < 3 { .Locked } else if knows < 5 { .Starting } else { .LockedHere }, .Showing] }
+        } }
+    }
+    in_pair<(Vec<bloodmoon.wire.InputEvent>, str)>(p, { mut x => {
+        assert x.host.numbers().bad_packets == 0 && x.lost == 0
+        (x.heard.filter({ e => e is .Key { .. } | .Keys(_) }), x.made.clone())
+    } })
+}
+priv fn down(usage: u8) -> bloodmoon.wire.InputEvent { .Key { usage, down: true } }
+priv fn up(usage: u8) -> bloodmoon.wire.InputEvent { .Key { usage, down: false } }
+/// Command+C and Command+V as every Windows PC heard them from the app so far.
+priv fn as_ctrl() -> Vec<bloodmoon.wire.InputEvent> { [down(0xE0), down(0x06), up(0x06), down(0x19), up(0x19), up(0xE0)] }
+
+@target(os: "macos")
+test "the Mac app and a Mac: Command is Command, in a terminal too" {
+    provide { std.sys.SystemStdio } {
+        let (heard, made) = play(.Mac, 5, .None, 1500)?
+        assert heard == [.Keys(.Mac), down(0xE3), down(0x06), up(0x06), down(0x19), up(0x19), up(0xE3)]
+        assert made == "+55 +8 -8 +9 -9 -55 "
+    }
+}
+
+@target(os: "macos")
+test "the Mac app and a Windows PC of any version: everything is as before" {
+    provide { std.sys.SystemStdio } {
+        for knows in [1u8, 2, 3, 4, 5] {
+            let (heard, _) = play(.Windows, knows, .None, 1500)?
+            assert heard == as_ctrl()
+        }
+    }
+}
+
+@target(os: "macos")
+test "another computer answers at the address: no key reaches it in the style of the one before" {
+    provide { std.sys.SystemStdio } {
+        // A Mac goes while Command and C are down, and a PC with 0.4.0 comes. Then the other way.
+        let (heard, _) = play(.Mac, 5, .Some((2500, .Windows, 4)), 9500)?
+        let .Some(pc) = heard.find_index({ e => e == down(0xE0) }) else { assert false; return () }
+        assert heard[pc..].to_vec() == as_ctrl() && !heard[pc..].to_vec().contains(down(0xE3))
+        assert heard[..pc].to_vec().filter({ e => e == down(0xE3) }).len() == 2
+
+        let (other, made) = play(.Windows, 4, .Some((2500, .Mac, 5)), 9500)?
+        let .Some(mac) = other.find_index({ e => e == .Keys(.Mac) }) else { assert false; return () }
+        assert !other[mac..].to_vec().contains(down(0xE0)) && other[mac..].to_vec().filter({ e => e == down(0xE3) }).len() == 1
+        assert made.ends_with("+55 +8 -8 +9 -9 -55 ")
+    }
+}

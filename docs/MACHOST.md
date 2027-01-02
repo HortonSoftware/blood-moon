@@ -409,7 +409,10 @@ pub enum KeyStyle { Pc, Mac }
   session remembers it beyond the viewer, and at a new session it lets go and says `.Pc` to the hands if the last one said something else. Windows hosts never get it, and `WinHands` ignores it.
 - **The style must not get lost.** When the connection breaks, the viewer blanks what wasn't confirmed (`pkg/session/viewer.blood:381`), and a resumed session isn't told `Computer` again (`pkg/session/host.blood:445-450`). So `Viewer` keeps the wished style and what `Computer` said, and puts `Keys` into the
   input stream at `Computer(.Mac)` and after each resumed `Connected`, before any key, also when it is `.Pc`. So the hands often hear the style that they have.
-- **For the app** there is no new event. It wishes with `ViewerSettings.keys` or `Viewer.set_keys`, and asks `Viewer.computer()` and `Viewer.keys()` after each `receive` and before the next key. When `keys()` changes, `MacKeyboard` lets go of everything and then changes its own style. No app does this yet: step S.
+- **For the app** there is no new event. It wishes with `ViewerSettings.keys` or `Viewer.set_keys`, and asks `Viewer.computer()` and `Viewer.keys()` after each `receive` and before the next key. When `keys()` changes, `MacKeyboard` lets go of everything and then changes its own style.
+- **In the Mac app** the session and the keys have a thread each. The loop in `apps/view` asks after each `receive` and tells a change with `Watcher.keys_are`. The window's thread looks before each event (`Hands.catch_up`), lets go, changes, and puts `.Keys(style)` into the
+  inbox in front of the first key of the new style. The loop keeps that mark for itself. While it differs from `Viewer.keys()`, a press goes nowhere, and an end still goes: so a key that was typed in the very moment of a change is lost, but is never another key. An app whose wish is `.Pc`, as on Windows, never
+  hears of a style, and its keys never wait for one.
 - **`Keys` also counts while the viewer only looks.** Both sides drop input then (`pkg/session/viewer.blood:276`, `pkg/session/host.blood:654`), and the two streams don't wait for each other, so a `Keys` sent when looking ends could still be dropped. It presses nothing, so both let it through.
 - The Windows host says `Computer(.Windows)`, because that is what `HostSettings.computer` is without a word. **`mac/share` and `mac/host` must set `.Mac`.** No `Computer` means Windows.
 
@@ -419,6 +422,16 @@ pub enum KeyStyle { Pc, Mac }
 | new, on Windows | Mac | The same, and "Locked" |
 | new, on a Mac | Mac | The same, and Command is Command |
 | new | Windows, any version | As before. No `Computer` from an old one means Windows |
+
+**What proves it**, all with a network in memory. Nothing of it was tried with a real second Mac:
+
+| Row | Tests |
+|---|---|
+| 0.1.0 to 0.4.0 with a Mac | `pkg/session` "a viewer of 0.4.0 and a Mac understand each other", which plays wire versions 1 to 4; `pkg/keys` "Ctrl with a listed key is Command, and every other one stays Control" |
+| new, on Windows, with a Mac | `apps/view` "a viewer with a PC's keys hears of no style, and a Mac hears only that they are a PC's"; `apps/app` "a computer whose lock screen can't be shown is called locked" |
+| new, on a Mac, with a Mac | `mac/app` "the Mac app and a Mac: Command is Command, in a terminal too"; `pkg/keys` "from a Mac to a Mac every key with every modifier is the same key, in a terminal too" |
+| new with Windows, versions 1 to 5 | `mac/app` "the Mac app and a Windows PC of any version: everything is as before"; `pkg/session` "a Windows host never hears of a style" |
+| From one to another at the same address | `mac/app` "another computer answers at the address: no key reaches it in the style of the one before"; `apps/view` "a key that was pressed in the old style goes nowhere, however late the window hears of the new one" |
 
 **No change in the rest of the protocol, and two rules for the source** that the session already has:
 - A frame with `encoded_us < shown_us` counts as broken: the session drops it, cuts, and asks for a repair (`pkg/session/picture_out.blood:95-104`). Apple gives the time at which a picture *will be* shown, so that could go on for
@@ -735,7 +748,7 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 | P. The real screen, input noted | Windows viewer 0.4.0: picture, pointer, screens, loss, and a display that was asleep. Built, never run | N2, J, K, M, 0.6 |
 | Q. `--inject` | By hand in a test account: the table of section 6 from a PC and from a Mac. Command+C of the Mac app 0.4.0 in a terminal. Ctrl+C right after changing between a terminal and another program. Built, never run | P, B, C, L, 0.5 |
 | R. Agent, switch, permissions, lock, crash | Signed build: each row of sections 8 and 9 by hand, on 15, 26 and 27.3. `MACS_SHARE` becomes true only when all of it works. Also: an update while sharing; switched on again after launchd kept an agent whose host was gone; the window closed in the middle of switching off; stopped in the menu bar, then a new sign-in; Shift held, the host frozen, switched off; the port taken by another account | Q, F, 0.2, 0.3 |
-| S. Version 5 in the apps | New and old viewers with new and old hosts: the table of section 4 | R, A2 |
+| S. Version 5 in the apps: **built**, tested in memory only | New and old viewers with new and old hosts: the table of section 4, with its tests. By hand, from a Mac and with a real one: Command+C and Command+V in a terminal, Cmd+L, Cmd+Q | R, A2 |
 | T. 4:4:4 | `mac/encode`: "full colour is offered only when the encoder proved it". Loss with and without long-term frames, measured | P |
 | U. Texts | CONTRACTS.md (version 5), SECURITY.md (section 11), README.md, RUNNING.md | S |
 

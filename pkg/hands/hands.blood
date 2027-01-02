@@ -36,8 +36,11 @@ priv fn add(mut q: std.VecDeque<bloodmoon.seams.ViewerAct>, move act: bloodmoon.
     let again = act is .Motion(_) && (match q.back() { .Some(last) => last is .Motion(_), .None => false })
     if again { let _ = q.pop_back() }
     if q.len() >= MAX_WAITING {
-        q.clear()
+        // What is typed from here on is still meant as it was said last.
+        let style: Option<bloodmoon.wire.KeyStyle> = .None
+        while q.pop_front() is .Some(old) { if old is .Event(.Keys(s)) { style = .Some(s) } }
         q.push_back(.Event(.ReleaseAll))
+        if style is .Some(s) { q.push_back(.Event(.Keys(s))) }
     }
     q.push_back(move act)
 }
@@ -54,11 +57,27 @@ pub fn take_act(inbox: u64) -> Option<bloodmoon.seams.ViewerAct> {
     }
 }
 
-/// Counts how often the connection came or went. The session's thread counts, and the window's looks.
-pub fn new_news() -> u64 { std.hot.box_new_shared<u64>(0u64) }
+/// What the session's thread tells the window's.
+@derive(Copy, Eq, Show)
+pub struct News {
+    /// How often the connection came or went, or the host began to take the keys in another way.
+    pub count: u64 = 0,
+    /// How the host takes the keys now. Only the Mac's window asks for that.
+    pub keys: bloodmoon.wire.KeyStyle = .Pc,
+}
+
+/// The session's thread writes there, and the window's looks.
+pub fn new_news() -> u64 { std.hot.box_new_shared<News>(News {}) }
+/// Nobody needs them any more.
+pub fn end_news(news: u64) { let _ = std.hot.try_box_drop<News>(news) }
 /// The connection has come or gone.
-pub fn tell_connection(news: u64) { while std.hot.try_with_box_mut<u64, ()>(news, { mut n => n += 1 }) is .None {} }
-pub fn read_news(news: u64) -> u64 { loop { if std.hot.try_with_box_mut<u64, u64>(news, { mut n => n }) is .Some(n) { return n } } }
+pub fn tell_connection(news: u64) { while std.hot.try_with_box_mut<News, ()>(news, { mut n => n.count += 1 }) is .None {} }
+/// The host takes the keys like this from now on.
+pub fn tell_keys(news: u64, keys: bloodmoon.wire.KeyStyle) { while std.hot.try_with_box_mut<News, ()>(news, { mut n => { n.count += 1; n.keys = keys } }) is .None {} }
+/// Both at one moment.
+pub fn read_all_news(news: u64) -> News { loop { if std.hot.try_with_box_mut<News, News>(news, { mut n => n }) is .Some(n) { return n } } }
+/// The count alone.
+pub fn read_news(news: u64) -> u64 { read_all_news(news).count }
 
 /// The place on the wire for a part of the picture from 0 to 1. Pixels are counted first, so that the host gets back
 /// exactly the pixel under the pointer. Places beside the picture count as its edge.
