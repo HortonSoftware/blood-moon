@@ -48,7 +48,8 @@ screen, real key presses and a real lock.** So don't rely on this section as on 
 **Who gets in, and what they can do**
 
 - The same rule as for a PC. When Tailscale's answer is unclear, late or missing, nobody gets in.
-- Sharing is tied to the Tailscale user that the Mac had when you turned it on. If the Mac is signed in to another one later, sharing stops until you turn it off and on again.
+- Sharing is tied to the Tailscale user that the Mac had when you turned it on. If the Mac is signed in to another one later, sharing stops. It goes on by itself when the Mac is back
+  with the first one, and for the new one only after you turned it off and on again.
 - Whoever is let in sees everything that you see, and can also answer when macOS asks for an administrator, if they know the password.
 - A stranger gets no answer at all.
 
@@ -71,7 +72,8 @@ screen, real key presses and a real lock.** So don't rely on this section as on 
   program is behind it. If Tailscale crashes, any program on this Mac, another account's too, could take that port for a moment and say yes to a stranger.
 - **A Mac that forwards packets for others,** for example one that shares its internet connection. macOS normally drops packets for the Tailscale address that come in from another network. It doesn't while it forwards. Then
   somebody in the network beside it could send packets that seem to come from one of your devices. From reading the code, they could disturb or end a session, but not see or type anything. That wasn't tested. Don't share such a Mac.
-- **The login Keychain.** The Tailscale user that sharing is tied to is kept there. We don't know yet whether another program that runs as you can replace that entry. If it can, it could tie sharing to somebody else.
+- **The login Keychain.** The Tailscale user that sharing is tied to is kept there. Assume that another program that runs as you can put
+  an entry of its own in front of it, because macOS lets such a program choose which keychains are searched. We haven't tried it. It could then sign this Mac in to somebody else's Tailscale and let them in.
 - **Another account on the same Mac can pose as this Mac.** While sharing is off, before you sign in and after a crash, any account can use port 24870. Your viewer knows a computer only by its Tailscale address, so it
   could show you that program's picture, and send it what you type. If you share a Mac with people whom you don't trust, don't use this.
 
