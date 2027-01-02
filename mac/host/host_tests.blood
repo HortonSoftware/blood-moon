@@ -107,6 +107,43 @@ test "a host that hangs is ended by force after five seconds, and only its end i
     }
 }
 
+/// A folder that takes nothing more and gives nothing up, as no made-up disk does.
+priv fn set_rights(path: str, rights: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("/bin/chmod")
+    std.sys.arg(mut c, rights)
+    std.sys.arg(mut c, path)
+    let ran: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(c)
+    ran is .Ok(o) && o.status == .Code(0)
+}
+
+@target(os: "macos")
+test "off ends the host also when it can't be written down" {
+    provide { std.sys.Host, MadeUpAgent, Owner } {
+        let temp = std.r#test.TempDir.new()?
+        let at = temp.path().clone()
+        let w = Switch.new(at, "2.0.0", .Some("/Applications/A"), bloodmoon.app.MacOs { major: 27, minor: 3 }, 0)
+        let _ = w.round(0)
+        w.turn(true, 0)
+        let shut = set_rights(at, "500")
+        w.turn(false, 2 * S)
+        let first = w.round(2 * S).sharing()
+        let early = Asked.all()
+        let second = w.round(8 * S).sharing()
+        let _ = w.round(20 * S)
+        let asked = Asked.all()
+        let kept = wish(at)
+        let open = set_rights(at, "700")
+        let last = w.round(21 * S).sharing()
+        let now = wish(at)
+        temp.close()?
+        assert shut && open && kept == .On
+        // launchd lets go of it once, and the switch doesn't say off while the wish stands.
+        assert early == ["register"] && asked == ["register", "unregister"]
+        assert first.line == "Stopping" && second.on && second.line == "Stopping"
+        assert !last.on && now == .Off
+    }
+}
+
 test "stopped in the menu bar it stays off, and launchd forgets it" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
