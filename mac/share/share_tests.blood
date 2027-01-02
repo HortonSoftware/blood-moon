@@ -308,9 +308,9 @@ priv fn viewer_entry(q: u64) -> u64 {
         try {
             if clip { provide { bloodmoon.mac.net.MacNet(at), TookClip } { view_it(q, at) } }
             else { provide { bloodmoon.mac.net.MacNet(at), bloodmoon.sim.SimSink, TookPattern } { view_it(q, at) } }
-        } catch { _ => () }
+            0
+        } catch { bloodmoon.mac.net.NoSocket => 1 }
     }
-    0
 }
 priv fn view_it(q: u64, at: std.sys.SocketAddr)
     needs { Own, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, Took, bloodmoon.seams.PacketClock, std.sys.Random } {
