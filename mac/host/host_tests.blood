@@ -6,24 +6,24 @@ priv const S: u64 = 1_000_000_000
 /// What launchd was asked, in order, and what it says.
 priv service Asked { fn all() -> Vec<str>; fn refuse(on: bool); fn bar(on: bool); }
 priv struct Told { asked: Vec<str>, known: Known, refuses: bool, barred: bool }
-priv layer Launchd: Agent, Asked {
+priv layer MadeUpAgent: Agent, Asked {
     let t: std.sync.Shared<std.sync.Mutex<Told>> = std.sync.Shared.new_mutex<Told>(Told { asked: [], known: .No, refuses: false, barred: false })
     fn known() -> Known { std.sync.Shared.with_mutex<Told, Known>(t, { mut t => if t.barred { .Barred } else { t.known } }) }
-    fn register() -> bool { std.sync.Shared.with_mutex<Told, bool>(t, { mut t => { t.asked.push("register"); if t.refuses || t.barred { false } else { t.known = .Yes; true } } }) }
+    fn register() -> Taken { std.sync.Shared.with_mutex<Told, Taken>(t, { mut t => { t.asked.push("register"); if t.barred { .Barred } else if t.refuses { .No(2) } else { t.known = .Yes; .Yes } } }) }
     fn unregister() -> bool { std.sync.Shared.with_mutex<Told, bool>(t, { mut t => { t.asked.push("unregister"); if t.refuses { false } else { t.known = .No; true } } }) }
     fn all() -> Vec<str> { std.sync.Shared.with_mutex<Told, Vec<str>>(t, { mut t => t.asked.clone() }) }
     fn refuse(on: bool) { std.sync.Shared.with_mutex<Told, ()>(t, { mut t => t.refuses = on }) }
     fn bar(on: bool) { std.sync.Shared.with_mutex<Told, ()>(t, { mut t => t.barred = on }) }
 }
-priv layer Owner: OwnerKeep { fn keep() -> bool { true } }
-priv layer Nobody: OwnerKeep { fn keep() -> bool { false } }
+priv layer Owner: OwnerKeep { fn keep() -> Saved { .Yes } }
+priv layer Nobody: OwnerKeep { fn keep() -> Saved { .NoAnswer } }
 
-priv fn window(now: u64, version: str = "2.0.0", in_place: bool = true) -> Switch { Switch.new(AT, version, in_place, bloodmoon.app.MacOs { major: 27, minor: 3 }, now) }
+priv fn window(now: u64, version: str = "2.0.0", in_place: bool = true, place: str = "/Applications/A") -> Switch { Switch.new(AT, version, if in_place { .Some(place.clone()) } else { .None }, bloodmoon.app.MacOs { major: 27, minor: 3 }, now) }
 /// A host that lives and says this.
 priv fn says(at: u64, said: bloodmoon.app.Said, version: str = "2.0.0") needs { std.sys.Fs } { assert put_status(AT, Status { at, version: version.clone(), said: said.clone() }) }
 
 test "without a wish nothing is shared" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         // Nothing is there yet, and the window makes nothing by only looking.
         assert Life.begin(AT) is .None
@@ -40,17 +40,17 @@ test "without a wish nothing is shared" {
         // The click, and the wish is there before launchd is asked.
         w.turn(true, 2)
         assert wish(AT) == .On && Asked.all() == ["register"] && Life.begin(AT) is .Some(_)
-        assert w.round(2).sharing().line == "Starting" && w.round(20 * S).sharing().line == "Doesn't start"
+        assert w.round(2).sharing().line == "Starting" && w.round(20 * S).sharing().line == "Doesn't start: turn off and on"
     }
     // Without an owner, and from a disk image, there is no wish either.
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Nobody } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Nobody } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(0)
         let _ = w.round(0)
         w.turn(true, 0)
         assert wish(AT) == .Off && Asked.all().is_empty() && w.round(1).sharing().warns
     }
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(0, "2.0.0", false)
         let _ = w.round(0)
@@ -60,7 +60,7 @@ test "without a wish nothing is shared" {
 }
 
 test "a wish of off outlives a switch-off that broke in the middle" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(0)
         let _ = w.round(0)
@@ -85,7 +85,7 @@ test "a wish of off outlives a switch-off that broke in the middle" {
 }
 
 test "a host that hangs is ended by force after five seconds, and only its end is off" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(0)
         let _ = w.round(0)
@@ -108,7 +108,7 @@ test "a host that hangs is ended by force after five seconds, and only its end i
 }
 
 test "stopped in the menu bar it stays off, and launchd forgets it" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(0)
         let _ = w.round(0)
@@ -122,9 +122,9 @@ test "stopped in the menu bar it stays off, and launchd forgets it" {
 }
 
 test "each end has its code" {
-    for e in [End.Unwished, .StoppedHere, .Told] { assert e.code() == 0 }
+    for e in [End.Unwished, .StoppedHere, .Mute] { assert e.code() == 0 }
     // Those that launchd has to start again.
-    for e in [End.Allowed, .Second] { assert e.code() == 75 }
+    for e in [End.Told, .Allowed, .Second] { assert e.code() == 75 }
     provide { std.sim.SimDisk, std.sys.SimFs } {
         std.sys.Fs.make_dir_all(AT)?
         assert put_wish(AT, .On)
@@ -137,11 +137,28 @@ test "each end has its code" {
         assert put_wish(AT, .Renew) && new.end(AT, Signs {}) == .Some(.Unwished)
         // Off comes before a permission, or launchd would start it again.
         assert put_wish(AT, .Off) && new.end(AT, Signs { allowed: true }) == .Some(.Unwished)
+        // So is the end that launchd asks for once it is off, and the stop in the menu bar comes before everything.
+        assert new.end(AT, Signs { told: true }) == .Some(.Unwished)
+        assert put_wish(AT, .On) && new.end(AT, Signs { told: true, stopped_here: true }) == .Some(.StoppedHere) && wish(AT) == .Off
+    }
+}
+
+test "when off can't be written after the stop in the menu bar, no wish is left" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(AT)?
+        assert put_wish(AT, .On)
+        // As on a full disk: the old wish is still there.
+        stay_off(AT, false)
+        assert !(std.sys.Fs.exists("$AT/wish")?) && Life.begin(AT) is .None
+        // Where it was written, it stays.
+        assert put_wish(AT, .Off)
+        stay_off(AT, true)
+        assert std.sys.Fs.exists("$AT/wish")?
     }
 }
 
 test "an old status of a living host isn't off" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(10 * S)
         let _ = w.round(10 * S)
@@ -150,10 +167,10 @@ test "an old status of a living host isn't off" {
         says(20 * S, .Ready)
         assert w.round(25 * S).sharing().line == "Ready while unlocked"
         let old = w.round(25 * S + 1).sharing()
-        assert old.on && old.line == "Doesn't answer"
+        assert old.on && old.line == "Doesn't answer: turn off and on"
         // From before the Mac was started again, and no status at all.
         says(99 * S, .Ready)
-        assert w.round(26 * S).sharing().line == "Doesn't answer"
+        assert w.round(26 * S).sharing().line == "Doesn't answer: turn off and on"
         let removed: Result<(), std.sys.IoError> = try std.sys.Fs.remove("$AT/status")
         assert removed is .Ok(_)
         assert w.round(26 * S).sharing().on
@@ -164,7 +181,7 @@ test "an old status of a living host isn't off" {
 }
 
 test "half a status file counts as none" {
-    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .PortTaken("guest"), .OtherAccount, .Missing(.Screen), .Missing(.Keys)] {
+    for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .PortTaken("guest"), .OtherAccount, .Failed, .Missing(.Screen), .Missing(.Keys)] {
         for key_down in [true, false] {
             let s = Status { at: 1234567, version: "2.0.0", said: said.clone(), key_down }
             let text = s.text()
@@ -179,7 +196,7 @@ test "half a status file counts as none" {
 }
 
 test "a new version takes the old host's place, and only after launchd let go of it" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let old = window(0, "1.0.0")
         let _ = old.round(0)
@@ -207,7 +224,7 @@ test "a new version takes the old host's place, and only after launchd let go of
 }
 
 test "a key that may be down is named after an orderly end too, and when nobody is connected any more" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         for forced in [true, false] {
             let w = window(0)
@@ -233,7 +250,7 @@ test "a key that may be down is named after an orderly end too, and when nobody 
 }
 
 test "a host that can't be renewed isn't starting for ever" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let old = window(0, "1.0.0")
         let _ = old.round(0)
@@ -242,11 +259,11 @@ test "a host that can't be renewed isn't starting for ever" {
         Asked.refuse(true)
         let w = window(S)
         assert w.round(S).sharing().line == "Starting" && w.round(16 * S).sharing().line == "Starting"
-        assert w.round(16 * S + 1).sharing().line == "Doesn't start"
+        assert w.round(16 * S + 1).sharing().line == "Doesn't start: turn off and on"
         // It hangs and launchd doesn't end it.
         let .Some(held) = hold(AT) else { assert false; return }
         says(S, .Ready, "1.0.0")
-        assert w.round(17 * S).sharing().line == "Doesn't answer"
+        assert w.round(17 * S).sharing().line == "Doesn't answer: turn off and on"
         held.drop()
         Asked.refuse(false)
         let _ = w.round(30 * S)
@@ -255,7 +272,7 @@ test "a host that can't be renewed isn't starting for ever" {
 }
 
 test "only the new version's own word counts after an update" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         let w = window(0)
         let _ = w.round(0)
@@ -263,7 +280,7 @@ test "only the new version's own word counts after an update" {
         // launchd started the program that was there before.
         let .Some(held) = hold(AT) else { assert false; return }
         says(S, .Ready, "1.0.0")
-        assert w.round(S).sharing().line == "Doesn't answer" && w.round(S).sharing().warns
+        assert w.round(S).sharing().line == "Doesn't answer: turn off and on" && w.round(S).sharing().warns
         says(S, .Ready)
         assert w.round(S).sharing().line == "Ready while unlocked"
         // A newer one that is only looked at from its disk image takes nobody's place.
@@ -274,7 +291,7 @@ test "only the new version's own word counts after an update" {
 }
 
 test "switched off under Login Items the window asks for that" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Launchd, Owner } {
+    provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
         Asked.bar(true)
         let w = window(0)

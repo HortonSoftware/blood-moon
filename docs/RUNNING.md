@@ -1,6 +1,8 @@
-# Blood Moon on a Windows computer: install, block, run for long
+# Running Blood Moon
 
-**State: tried in a virtual machine, not yet on a real PC with an NVIDIA card.** What was tried and what wasn't: [LOCKSCREEN.md](LOCKSCREEN.md),
+First a Windows computer: install, block, run for long. Then [sharing a Mac](#share-a-mac).
+
+**State of the Windows part: tried in a virtual machine, not yet on a real PC with an NVIDIA card.** What was tried and what wasn't: [LOCKSCREEN.md](LOCKSCREEN.md),
 section 7. Measurements of 0.2.0 on one PC: [proofs/release.md](proofs/release.md) and [proofs/running.md](proofs/running.md).
 
 ## Install, update and remove
@@ -114,3 +116,100 @@ The session asks `Door` about its viewer every 2 seconds (`RECHECK_US` in `pkg/s
 | The same device, allowed | Goes on |
 | Blocked, another owner, another device at that address | The viewer is told `Blocked`, keys are let go, the session is over |
 | Tailscale doesn't know, or doesn't answer | Goes on for 10 seconds after the last yes (`GRACE_US`), then ends without a word |
+
+# Share a Mac
+
+**New in 0.5.0, and not yet tried by hand.** The parts passed their tests with made-up screens, keys and locks. The capture of a real screen, real key presses and the lock of a real Mac come from
+Apple's documentation and from reading, so some steps below may look different. Keep another way to the Mac. What is at stake: [SECURITY.md](../SECURITY.md#sharing-a-mac).
+
+It needs Apple silicon, macOS 15 or later, and Tailscale, signed in to the same account as your other computers.
+
+## Turn it on
+
+Sit at the Mac. Each step needs your yes there.
+
+1. Put Blood Moon into Applications and open it from there. From the disk image or the downloads it can't share.
+2. Turn on **Share this Mac**, at the top of the window.
+3. macOS says that Blood Moon can run in the background. If the switch asks for it, turn Blood Moon on in System Settings, General, **Login Items**.
+4. **The first permission: to record the screen.** In System Settings it is called **Screen & System Audio Recording**. Turn Blood Moon on there. If macOS offers **Quit & Reopen**, take it.
+5. **The second permission: to press keys and move the mouse.** Its page has had three names:
+
+   | macOS | Page | What to choose |
+   |---|---|---|
+   | 15 and 26 | Accessibility | Turn Blood Moon on |
+   | 27.0 to 27.2 | Device Control and Data Access | Turn Blood Moon on |
+   | 27.3 and later | System & App Protection Override | Add Blood Moon and choose **Bypass System Protections**, not **Choose Apps** |
+
+6. Wait until the line under the switch says **Ready while unlocked**. After a new permission that can take 10 seconds or more, because the part that shares starts again.
+
+The switch names the permission that is missing, and its button opens the page, or on 27.3 and later Privacy & Security, where the page is. If macOS asks nothing, open the page yourself, press + and choose Blood Moon in Applications. **Nothing is shared until both permissions are there.**
+
+If the Mac's firewall is on, macOS may ask whether Blood Moon may accept connections. Allow it.
+
+Then click the Mac in the list on your other computer. If it isn't there, look at the switch on the Mac.
+
+## What the switch says
+
+| It says | What to do |
+|---|---|
+| Ready while unlocked | Nothing |
+| ... is connected | Nothing. That device looks at this Mac now |
+| Starting | Wait, up to 15 seconds |
+| Doesn't start, Doesn't answer, or Can't share: turn off and on | Turn it off and on. If it stays, look at the logs |
+| Waiting for Tailscale | Start Tailscale on the Mac and sign in |
+| Open Tailscale, then turn it on | Tailscale didn't say whose Mac this is. Start it, sign in, and turn the switch on again |
+| Unlock the login Keychain first | In Keychain Access, unlock the keychain "login". Then turn the switch on again |
+| Keychain Access: delete Blood Moon | Another program's entry lies in the place of ours. Delete the entry "Blood Moon" in Keychain Access, then turn the switch on again |
+| Keychain error, or macOS error, with a number | Do what the line says. If it stays, the number helps whoever helps you |
+| Can't be saved, or Stopped. Is the disk full? | Make room on the disk, then turn the switch on or off again |
+| App is damaged: download it again | Replace the app in Applications |
+| First move it to Applications | Move the app, and open it from there |
+| New Tailscale user: turn off and on | The Mac is signed in to another Tailscale user than when you turned sharing on. Turn it off and on only if that is right |
+| ... uses port 24870 | Another program, or another person on this Mac who shares, has the port. End that one |
+| No video encoder found | This Mac can't make the picture. Restart it once |
+| A key may be down. Press it once. | See [below](#a-key-seems-stuck) |
+| Stopping | Wait a few seconds |
+
+## While it is on
+
+- It goes on when the window is closed. After a restart of the Mac it is back when you have signed in, and not before.
+- **While the Mac is locked,** the viewer reads **Locked**, and no key goes there. Somebody has to unlock the Mac at the Mac itself, then the picture comes back. A viewer of 0.3.0 to 0.4.1 reads **Starting** instead.
+- A Mac that nobody sits at usually turns its display off after a while and then wants the password. When that happens is in System Settings, Lock Screen. A longer time makes the Mac easier to reach, and easier to use for whoever walks by.
+- While somebody watches, the display stays on, and so the Mac doesn't lock itself. Disconnect when you are done.
+- A Mac that sleeps, or is closed, can't be reached, and Blood Moon can't wake it.
+- It shows one screen at a time, and only the desktop of the person who turned it on.
+- macOS asks again from time to time whether Blood Moon may go on recording the screen. Somebody has to answer at the Mac.
+- To stop the recording in the menu bar is the same as turning the switch off.
+- **After an update** open Blood Moon once on the Mac, so that the new version takes over the sharing.
+
+## Turn it off
+
+Turn off **Share this Mac**. Whoever watches is told, and all keys are let go of. It stays off after the next sign-in, until you turn it on again. If the switch still says **Stopping** after half a minute, turn Blood Moon off in
+System Settings, General, Login Items.
+
+**Before you remove Blood Moon,** or go back to an older version, turn sharing off. Then you can also take away both permissions in System Settings.
+
+**To keep a lost device out,** remove it in Tailscale's admin console. The Mac asks Tailscale again every 2 seconds.
+
+## A key seems stuck
+
+Blood Moon lets go of all keys when the connection ends, when the Mac is locked, and when the part that shares ends or hangs. A key can still stay down, most likely when the permission to press keys was taken away in that
+moment. Everything you type is then odd: capitals only, or shortcuts instead of letters.
+
+1. At the Mac, press and let go of Shift, Control, Option and Command, once each, left and right. Then the key or mouse button that was used last.
+2. If that doesn't help, turn **Share this Mac** off, and do it again.
+3. If that doesn't help either, restart the Mac.
+
+If your password isn't taken at the lock screen, do step 1 first and then empty the field.
+
+## The log and the other files
+
+They are in your Library, in `~/Library/Application Support/bloodmoon`, and only you may read them. In the Finder: Go, Go to Folder.
+
+| File | What it is |
+|---|---|
+| `host.log` | What the part that shares did, and why it stopped. It says no names, no addresses and no keys, and nothing about the screen, so you can send it to somebody who helps you |
+| `window.log` | What the switch said, each time that it changed. The same goes for it |
+| `host.log.old`, `window.log.old` | What was in the two before, when they grew long |
+| `status`, `wish`, `running`, `registered`, `ask`, `renewed`, `trouble` | How the window and the part that shares hear of each other. `status` can hold the name of the device that is connected, so don't send that one |
+| `blocked.txt` | Only if you made it: devices that are refused, one stable ID of Tailscale's on each line. There is no command for it on a Mac. A list that can't be read lets nobody in |

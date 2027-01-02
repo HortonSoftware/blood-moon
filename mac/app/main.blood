@@ -7,6 +7,11 @@
 ///                                 with NAME, opens that computer. It sends no key and no pointer, and prints the session's numbers.
 ///                                 CHOICES, such as `high+low+20/30/1440/h264`, are picked in the settings one after the other in equal
 ///                                 parts of the time: see `bloodmoon.choice.from_word`.
+///
+/// Three words are for this Mac's own screen, and open no window. A person has no use for them:
+///   Blood Moon host               the host, as launchd starts it
+///   Blood Moon helper ...         the helper, as the host starts it
+///   Blood Moon may                says by its exit code alone what macOS lets a new process do
 namespace bloodmoon.mac.app
 
 /// A session whose thread runs. After `End` it may take a moment until it is over.
@@ -21,6 +26,10 @@ priv struct App {
     wake: i32,
     catcher: u64,
     unseen: bool,
+    /// For the switch: see `clicked`. And where the host's files lie.
+    click: u64,
+    host_folder: str,
+    macos: bloodmoon.app.MacOs,
     /// For `Job.how`.
     how: u32,
     pictures: bloodmoon.desk.Pictures,
@@ -29,9 +38,14 @@ priv struct App {
 }
 
 pub fn main() -> u8 {
+    // Before anything of a window is touched.
+    let word = provide { std.sys.Host } { std.os.args() }.get_cloned(0) ?? ""
+    if word == bloodmoon.mac.host.WORD { return provide { bloodmoon.mac.share.Role } { bloodmoon.mac.share.be_host() } }
+    if word == bloodmoon.mac.inject.HELPER_WORD { return provide { bloodmoon.mac.share.Role } { bloodmoon.mac.share.be_helper() } }
+    if word == bloodmoon.mac.host.MAY_WORD { return provide { bloodmoon.mac.host.Cg } { bloodmoon.mac.host.be_may() } }
     provide {
         std.sys.Host, std.Unsafe, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest
-        bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes, bloodmoon.mac.input.Bars, Defaults
+        bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes, bloodmoon.mac.input.Bars, Defaults, bloodmoon.mac.threads.Threads, bloodmoon.mac.host.Apple, bloodmoon.mac.host.Sysctl
     } {
         let args = std.os.args()
         let check: Option<bloodmoon.desk.Check> = .None
@@ -51,6 +65,7 @@ pub fn main() -> u8 {
 priv fn run_app(check: Option<bloodmoon.desk.Check>, how: u32) -> u8 needs {
     std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.Unsafe, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit
     bloodmoon.mac.show.Guest, bloodmoon.mac.input.Events, bloodmoon.mac.input.Classes, bloodmoon.mac.input.Bars, Defaults, bloodmoon.desk.Bell, bloodmoon.desk.Keep
+    std.sys.Env, bloodmoon.mac.threads.Threads, bloodmoon.mac.host.Apple, bloodmoon.mac.host.Sysctl
 } {
     let ends: [i32; 2] = [0, 0]
     // Two sockets that only this program has: what goes into one comes out of the other.
@@ -59,6 +74,7 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, how: u32) -> u8 needs {
     let .Some(catcher) = bloodmoon.mac.input.Catcher.begin(ends[1], unseen) else { return 1 }
     let a = App {
         s: bloodmoon.app.State { looks: how == bloodmoon.desk.LOOK }, acts: [], running: [], mail: bloodmoon.desk.open_mail(ends[1].to_u64()), wake: ends[0], catcher, unseen, how,
+        click: new_click(), host_folder: host_folder(), macos: bloodmoon.mac.host.macos() ?? bloodmoon.app.MacOs {},
         pictures: bloodmoon.desk.Pictures.new(), between: .None,
     }
     // A check neither reads nor changes what the person chose.
@@ -70,6 +86,16 @@ priv fn run_app(check: Option<bloodmoon.desk.Check>, how: u32) -> u8 needs {
     // Without this thread everything else still works.
     let updater: u64 = 0
     let _ = Threads.start(mut updater, 0, Threads.updates(), job)
+    // A check has nothing to do with this Mac's own screen.
+    if !unseen && bloodmoon.app.MACS_SHARE {
+        let errand = std.ffi.MutPtr.from_raw<Errand>(bloodmoon.mac.show.Metal.new_memory(1, std.mem.size_of<Errand>()))
+        errand.write(Errand { mail: a.mail, click: a.click })
+        let sharer: u64 = 0
+        if bloodmoon.mac.threads.Threads.create(mut sharer, 0, Threads.share(), errand.raw()) != 0 {
+            // Without it nobody can say how it is, so the switch says at least that.
+            bloodmoon.desk.post(a.mail, .Sharing(.Some(bloodmoon.app.Sharing { on: false, line: "Can't look. Open the app again", can: false, warns: true })))
+        }
+    }
 
     let r = ui.app.Runner.open<ui.app.Main, bloodmoon.app.Msg>()
     let fonts = fonts_folder()
@@ -153,7 +179,7 @@ priv fn update(mut a: App, move msg: bloodmoon.app.Msg, mut cmds: ui.Cmds<bloodm
 /// What has to be done after each round of the window.
 priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) needs {
     std.Unsafe, std.sys.Process, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest, bloodmoon.mac.input.Events
-    Defaults, bloodmoon.desk.Bell, bloodmoon.desk.Keep
+    Defaults, bloodmoon.desk.Bell, bloodmoon.desk.Keep, std.sys.Fs, bloodmoon.mac.host.Apple
 } {
     let acts = std.mem.replace(mut a.acts, [])
     for act in acts {
@@ -168,8 +194,9 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
             .Removed => if !a.unseen { bloodmoon.desk.keep_removed(a.s.removed) }
             .CopySite => if !a.unseen { copy_site(Defaults.general(Defaults.board_class())) }
             .Check => bloodmoon.desk.in_mail<()>(a.mail, { mut m => m.check = true })
-            .Visit(to) => if !a.unseen { visit(to) }
-            .FullScreen | .Share { .. } => ()
+            .Visit(to) => if !a.unseen { visit(to, a.macos) }
+            .Share { on } => if !a.unseen { clicked(a.click, a.host_folder, on) }
+            .FullScreen => ()
         }
     }
     let over = bloodmoon.desk.in_mail<Vec<u64>>(a.mail, { mut m => std.mem.replace(mut m.over, []) })
@@ -198,17 +225,15 @@ priv fn round(mut a: App, mut r: ui.app.Runner<ui.app.Main, bloodmoon.app.Msg>) 
 }
 
 /// Opens Tailscale or a page in the browser.
-priv fn visit(to: bloodmoon.app.Where) needs { std.sys.Process } {
+priv fn visit(to: bloodmoon.app.Where, macos: bloodmoon.app.MacOs) needs { std.sys.Process, bloodmoon.mac.host.Apple } {
     let page = "https://tailscale.com/download"
     match to {
         .Download => { let _ = open(bloodmoon.product.DOWNLOAD, false) }
         .GetTailscale => { let _ = open(page, false) }
-        .Allow(what) => {
-            let _ = open("x-apple.systempreferences:${match what {
-                .Background => "com.apple.LoginItems-Settings.extension"
-                .Screen => "com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
-                .Keys => "com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
-            }}", false)
+        .Allow(what) => match settings_page(what, macos) {
+            .None => bloodmoon.mac.host.open_login_items()
+            // Apple promises none of these addresses. Without one System Settings opens all the same, and the switch names the page.
+            .Some(page) => if !open(page, false) { let _ = open("System Settings", true) }
         }
         // Without the app, only its command line is here, and the page says how to go on.
         .Tailscale => if !open("Tailscale", true) { let _ = open(page, false) }

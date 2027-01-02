@@ -31,3 +31,26 @@ test "moves are merged, a press beside the picture stays here, and its end alway
     p.scroll(0.0, NOTCH, .None)
     assert take_act(inbox) == .Some(.Motion(bloodmoon.wire.Motion { at: middle, scroll_x: 0, scroll_y: 120 }))
 }
+
+test "what the host takes the keys for is told with the break, and both are read at one moment" {
+    let news = new_news()
+    assert read_all_news(news) == News { count: 0, keys: .Pc }
+    tell_connection(news)
+    tell_keys(news, .Mac)
+    tell_connection(news)
+    assert read_all_news(news) == News { count: 3, keys: .Mac } && read_news(news) == 3
+    tell_keys(news, .Pc)
+    assert read_all_news(news) == News { count: 4, keys: .Pc }
+    end_news(news)
+}
+
+test "an inbox that overflows still says how its keys are meant" {
+    for styles in [0u64, 2] {
+        let inbox = new_inbox()
+        if styles > 0 { put(inbox, .Event(.Keys(.Pc))); put(inbox, .Event(.Keys(.Mac))) }
+        for i in 0..MAX_WAITING + 1 { put(inbox, .Event(.Key { usage: 4, down: i % 2 == 0 })) }
+        assert take_act(inbox) == .Some(.Event(.ReleaseAll))
+        if styles > 0 { assert take_act(inbox) == .Some(.Event(.Keys(.Mac))) }
+        assert take_act(inbox) is .Some(.Event(.Key { .. }))
+    }
+}

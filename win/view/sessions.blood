@@ -108,7 +108,7 @@ priv fn Sessions.bury(mut s: Sessions, i: u64) needs { std.Unsafe, Sys, bloodmoo
     let _ = std.hot.try_box_drop<Grip>(r.grip)
     let _ = std.hot.try_box_drop<bloodmoon.win.show.Board>(r.job.board)
     let _ = std.hot.try_box_drop<std.VecDeque<bloodmoon.seams.ViewerAct>>(r.job.inbox)
-    let _ = std.hot.try_box_drop<u64>(r.job.news)
+    bloodmoon.hands.end_news(r.job.news)
 }
 
 /// Does all that waits.

@@ -1,0 +1,62 @@
+/// The host's log, which the owner can send to whoever helps: `host.log` beside the other files. It says what happened, when, and the system's numbers for what went wrong.
+/// **Never a name, an address, a device or a key:** whoever writes a line here puts nothing into it that came from a viewer, from Tailscale or from the Keychain.
+namespace bloodmoon.mac.share
+
+pub service HostLog { fn note(line: str); }
+
+/// The file is put aside when it is longer than this, and the one before is dropped.
+priv const LOG_LEN: u64 = 262_144
+/// More lines than this in one minute say nothing new. A stranger who knocks for ever fills no disk.
+priv const A_MINUTE: u64 = 40
+priv const MINUTE_US: u64 = 60_000_000
+
+@derive(Copy)
+priv struct Minute { began_us: u64 = 0, lines: u64 = 0 }
+
+/// A log that can't be written changes nothing.
+pub layer LogFile(path: str): HostLog needs { std.sys.Fs, std.sys.Clock, bloodmoon.seams.PacketClock } {
+    let minute: std.sync.Shared<std.sync.Mutex<Minute>> = std.sync.Shared.new_mutex<Minute>(Minute {})
+    fn note(line: str) {
+        let now = bloodmoon.seams.PacketClock.now_us()
+        let lines = std.sync.Shared.with_mutex<Minute, u64>(minute, { mut m => m.count(now) })
+        if lines < A_MINUTE { write_line(path, line) }
+        if lines == A_MINUTE { write_line(path, "more in this minute is left out") }
+    }
+}
+
+/// How many lines this minute had before.
+priv fn Minute.count(mut m: Minute, now: u64) -> u64 {
+    if now >= m.began_us + MINUTE_US { m = Minute { began_us: now } }
+    m.lines += 1
+    m.lines - 1
+}
+
+priv fn write_line(path: str, line: str) needs { std.sys.Fs, std.sys.Clock } {
+    let stat: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+    if stat is .Ok(s) && s.len > LOG_LEN { let _: Result<(), std.sys.IoError> = try std.sys.Fs.rename(path, "$path.old") }
+    let at = std.time.format_datetime_utc(std.time.utc(std.sys.Clock.wall()))
+    let _: Result<(), std.sys.IoError> = try add(path, "$at $line\n")
+}
+priv fn add(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600)?
+    let wrote: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(file, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move file)
+    wrote?
+}
+
+/// For the log: how it is, without the name of a device or an account.
+priv fn word_of(said: bloodmoon.app.Said) -> str {
+    match said {
+        .Starting => "starting"
+        .NoTailscale => "waits for Tailscale"
+        .Ready => "ready, the port is open"
+        .Connected(_) => "a device is connected"
+        .NoEncoder => "no encoder"
+        .PortTaken(_) => "another program has the port"
+        .OtherAccount => "this Mac belongs to another Tailscale account"
+        .Missing(.Background) => "missing: background"
+        .Missing(.Screen) => "missing: screen recording"
+        .Missing(.Keys) => "missing: pressing keys"
+        .Failed => "failed, the port is shut"
+    }
+}

@@ -2,7 +2,7 @@
 namespace bloodmoon.app
 
 /// Whether this release can share a Mac. While it can't, the Mac has no switch, nobody reads about one, and the bundle describes no host.
-pub const MACS_SHARE: bool = false
+pub const MACS_SHARE: bool = true
 
 /// What macOS asks the person for before a Mac can be shared.
 @derive(Copy, Eq, Show)
@@ -62,6 +62,40 @@ pub enum Said {
     /// Tailscale has another person's account now than when the switch was turned on.
     OtherAccount,
     Missing(Permission),
+    /// Something that nobody foresaw. The port is shut, and the host's log says more.
+    Failed,
+}
+
+/// Why this Mac can't be shared, as far as this program can say. Numbers are Apple's.
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    /// Tailscale didn't say whose Mac this is.
+    NoOwner,
+    KeychainClosed,
+    /// Another program's item lies where ours should be.
+    KeychainTaken,
+    Keychain(i64),
+    /// The host's files can't be written.
+    NotWritten,
+    /// Somebody stopped it at the Mac, and that couldn't be written down.
+    StoppedUnwritten,
+    /// The app isn't whole, so macOS won't start anything of it by itself.
+    Broken,
+    Launchd(i64),
+}
+
+/// What to do about it, in one line that fits beside the switch: 35 letters.
+pub fn Trouble.line(t: Trouble) -> str {
+    match t {
+        .NoOwner => "Open Tailscale, then turn it on"
+        .KeychainClosed => "Unlock the login Keychain first"
+        .KeychainTaken => "Keychain Access: delete ${bloodmoon.product.NAME}"
+        .Keychain(n) => "Keychain error $n: restart Mac"
+        .NotWritten => "Can't be saved: is the disk full?"
+        .StoppedUnwritten => "Stopped. Is the disk full?"
+        .Broken => "App is damaged: download it again"
+        .Launchd(n) => if n < -1000 { "macOS refused: turn off and on" } else { "macOS error $n: turn off and on" }
+    }
 }
 
 /// How it is with this Mac's host, as the window finds it.
@@ -79,8 +113,8 @@ pub struct MacHost {
     pub barred: bool = false,
     /// A key that it pressed may still be down.
     pub key_down: bool = false,
-    /// Turning it on failed, because Tailscale didn't say whose Mac this is.
-    pub no_owner: bool = false,
+    /// Turning it on failed, or launchd doesn't start it.
+    pub trouble: Option<Trouble> = .None,
     /// This program lies where it will stay.
     pub in_place: bool = true,
     pub macos: MacOs = MacOs {},
@@ -91,17 +125,20 @@ pub fn MacHost.sharing(h: MacHost) -> Sharing {
     let out = Sharing { on: h.wish || h.alive, line: "" }
     if !h.wish && h.alive { out.can = false; out.line = "Stopping" }
     else if !h.wish {
-        if h.no_owner { out.warns = true; out.line = "Tailscale doesn't answer" }
+        if h.trouble is .Some(t) { out.warns = true; out.line = t.line() }
         else if !h.in_place { out.can = false; out.line = "First move it to Applications" }
     }
     else if !h.alive {
-        if h.barred { out.need = .Some(Need { what: .Background, macos: h.macos }) }
-        else if h.late { out.warns = true; out.line = "Doesn't start" }
+        // It was on, and then the app was moved away.
+        if !h.in_place { out.warns = true; out.line = "First move it to Applications" }
+        else if h.barred { out.need = .Some(Need { what: .Background, macos: h.macos }) }
+        else if h.trouble is .Some(t) { out.warns = true; out.line = t.line() }
+        else if h.late { out.warns = true; out.line = NO_START }
         else { out.line = "Starting" }
     }
     else if h.said is .Some(said) {
         match said {
-            .Starting => out.line = "Starting"
+            .Starting => if h.late { out.warns = true; out.line = NO_START } else { out.line = "Starting" }
             .NoTailscale => out.line = "Waiting for Tailscale"
             // A Mac that nobody sits at is usually locked, and then there is no picture.
             .Ready => out.line = "Ready while unlocked"
@@ -109,10 +146,12 @@ pub fn MacHost.sharing(h: MacHost) -> Sharing {
             .NoEncoder => { out.warns = true; out.line = "No video encoder found" }
             .PortTaken(who) => { out.warns = true; out.line = "${if who == "" { "Another program" } else { who.clone() }} uses port ${bloodmoon.product.PORT}" }
             .OtherAccount => { out.warns = true; out.line = "New Tailscale user: turn off and on" }
+            .Failed => { out.warns = true; out.line = "Can't share: turn off and on" }
             .Missing(what) => out.need = .Some(Need { what, macos: h.macos })
         }
     }
-    else { out.warns = true; out.line = "Doesn't answer" }
+    else { out.warns = true; out.line = "Doesn't answer: turn off and on" }
     if h.key_down { out.warns = true; out.line = "A key may be down. Press it once." }
     out
 }
+priv const NO_START: str = "Doesn't start: turn off and on"

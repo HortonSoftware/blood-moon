@@ -7,16 +7,19 @@ pub enum End {
     Unwished,
     /// The person stopped it in the menu bar.
     StoppedHere,
-    /// SIGTERM: signing out, or switched off under Login Items.
+    /// SIGTERM while the person wants it on: signing out, switched off under Login Items, or macOS's "Quit & Reopen" after a permission. launchd is ending it for
+    /// good in the first two, whatever the code is.
     Told,
     /// A permission is there now, and counts only for a new process.
     Allowed,
     /// Another host lives, perhaps one that is just ending.
     Second,
+    /// It can't say how it is, so nobody would see that this Mac is shared.
+    Mute,
 }
 
 /// launchd starts the host again after every end but one with 0.
-pub fn End.code(e: End) -> u8 { match e { .Unwished | .StoppedHere | .Told => 0, .Allowed | .Second => 75 } }
+pub fn End.code(e: End) -> u8 { match e { .Unwished | .StoppedHere | .Mute => 0, .Told | .Allowed | .Second => 75 } }
 
 /// What the host noticed in this round.
 @derive(Copy)
@@ -37,10 +40,14 @@ pub fn Life.begin(folder: str) -> Option<Life> needs { std.sys.Fs } {
 /// Asked in every round.
 pub fn Life.end(mut l: Life, folder: str, signs: Signs) -> Option<End> needs { std.sys.Fs } {
     // So it stays off after the next sign-in.
-    if signs.stopped_here { let _ = put_wish(folder, .Off); return .Some(.StoppedHere) }
-    if signs.told { return .Some(.Told) }
+    if signs.stopped_here { stay_off(folder, put_wish(folder, .Off)); return .Some(.StoppedHere) }
     let before = l.wish
     l.wish = wish(folder)
     if l.wish == .Off || (l.wish == .Renew && before != .Renew) { return .Some(.Unwished) }
-    if signs.allowed { .Some(.Allowed) } else { .None }
+    if signs.told { .Some(.Told) } else if signs.allowed { .Some(.Allowed) } else { .None }
+}
+
+/// A full disk takes no new file, but gives one up, and no wish counts as off.
+priv fn stay_off(folder: str, written: bool) needs { std.sys.Fs } {
+    if !written { let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove("$folder/wish") }
 }

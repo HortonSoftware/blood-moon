@@ -1,0 +1,37 @@
+/// The two permissions: to record the screen, and to press keys. Nothing is shared, and the port stays shut, until both are there. What to look at and when to ask is `Permits`.
+namespace bloodmoon.mac.share
+
+/// How often to look again after one was taken away. A host that lost one which every look calls given ends no sooner than `STAY_US`, so that launchd doesn't start one after the other.
+priv const LOOK_AGAIN_US: u64 = 3_000_000
+priv const STAY_US: u64 = 60_000_000
+
+/// Waits until both are there. True when this process has them and may begin. False when the host has to end, also because only a new process has them now.
+/// `lost` is the one that the system just took from us: what this process finds says nothing then.
+priv fn wait_for_rights(folder: str, bell: u64, lost: Option<bloodmoon.app.Permission>) -> bool
+    needs { bloodmoon.mac.host.Rights, Care, HostLog, std.sys.Fs, std.sys.Clock, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    if lost is .Some(what) { return wait_for_lost(bell, what) }
+    let permits = bloodmoon.mac.host.Permits.new(folder)
+    loop {
+        // Before the look, which may ask the person: whoever switched off isn't asked.
+        if Care.round() { return false }
+        match permits.round(std.sys.Clock.now()) {
+            .Yes => return true
+            .Missing(what) => Care.say(.Missing(what))
+            .Renew => end_for_new()
+        }
+        if rest(bell, 500_000) { return false }
+    }
+}
+
+priv fn wait_for_lost(bell: u64, what: bloodmoon.app.Permission) -> bool needs { bloodmoon.mac.host.Rights, Care, HostLog, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    let began = bloodmoon.seams.PacketClock.now_us()
+    let refused = false
+    Care.say(.Missing(what))
+    loop {
+        if Care.round() { return false }
+        if !bloodmoon.mac.host.Rights.has_anew(what) { refused = true }
+        else if refused || bloodmoon.seams.PacketClock.now_us() >= began + STAY_US { end_for_new() }
+        if rest(bell, LOOK_AGAIN_US) { return false }
+    }
+}
+priv fn end_for_new() needs { Care, HostLog } { HostLog.note("the permissions are there, and count for a new process"); Care.allowed() }

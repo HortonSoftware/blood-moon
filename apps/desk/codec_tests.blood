@@ -96,7 +96,7 @@ priv fn connect(lacks: Lacks) -> bloodmoon.app.State {
     let j = Job { mail, place: 0, board: 0, inbox: 0, news: bloodmoon.hands.new_news(), session: 1, address: 0, how: CONTROL }
     provide { NoBell, bloodmoon.sim.ManualClock, bloodmoon.sim.MemoryNet, NoHands } {
         provide { Card(lacks, mail, 1), FarEnd(20_000) } { provide { Passes(mail) } {
-            let _ = try bloodmoon.view.watch(settings(j, false), std.sys.SocketAddr.localhost(FAR), 5, 1000)
+            let _ = try bloodmoon.view.watch(settings(j, false, .Pc), std.sys.SocketAddr.localhost(FAR), 5, 1000)
         } }
     }
     for n in in_mail<Vec<bloodmoon.app.Note>>(mail, { mut m => std.mem.replace(mut m.notes, []) }) {

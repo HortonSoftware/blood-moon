@@ -1,0 +1,117 @@
+/// What the host is for the window: it looks at the wish and the signals, writes the status, and knows when it is over.
+namespace bloodmoon.mac.share
+
+/// SIGTERM, or Control+C in a terminal.
+pub service Signals { fn told() -> bool; }
+
+pub service Care {
+    /// Called all the time, however the host is. True once it has to end: then goodbye, let go, and `last`.
+    fn round() -> bool;
+    fn say(said: bloodmoon.app.Said);
+    fn key_down(yes: bool);
+    /// The person stopped it in the menu bar.
+    fn stopped_here();
+    /// A permission is there that only a new process has.
+    fn allowed();
+    /// The last status, when nobody is connected and the hands are done. Gives the program's exit code.
+    fn last() -> u8;
+}
+
+/// How often the wish is read, and how often the status is written when nothing changes.
+priv const WISH_US: u64 = 200_000
+priv const STATUS_US: u64 = 1_000_000
+
+priv struct Cared {
+    life: bloodmoon.mac.host.Life,
+    signs: bloodmoon.mac.host.Signs = bloodmoon.mac.host.Signs {},
+    end: Option<bloodmoon.mac.host.End> = .None,
+    said: bloodmoon.app.Said = .Starting,
+    key_down: bool = false,
+    due: bool = true,
+    wish_us: u64 = 0,
+    wrote_us: u64 = 0,
+    mute: bool = false,
+    fine_us: u64,
+}
+priv fn new_cared(life: bloodmoon.mac.host.Life) -> std.sync.Shared<std.sync.Mutex<Cared>> needs { bloodmoon.seams.PacketClock } {
+    std.sync.Shared.new_mutex<Cared>(Cared { life: life.clone(), fine_us: bloodmoon.seams.PacketClock.now_us() + FINE_US })
+}
+
+/// The real one. `life` began before everything else.
+pub layer HostCare(folder: str, life: bloodmoon.mac.host.Life): Care needs { std.sys.Fs, std.sys.Clock, bloodmoon.seams.PacketClock, Signals, HostLog } {
+    let cared: std.sync.Shared<std.sync.Mutex<Cared>> = new_cared(life)
+    fn round() -> bool { std.sync.Shared.with_mutex<Cared, bool>(cared, { mut c => c.round(folder) }) }
+    fn say(said: bloodmoon.app.Said) {
+        std.sync.Shared.with_mutex<Cared, ()>(cared, { mut c =>
+            if c.said != said {
+                if word_of(c.said) != word_of(said) { HostLog.note(word_of(said)) }
+                c.said = said.clone()
+                c.due = true
+            }
+        })
+    }
+    fn key_down(yes: bool) {
+        std.sync.Shared.with_mutex<Cared, ()>(cared, { mut c =>
+            if c.key_down != yes {
+                HostLog.note(if yes { "a key may still be down" } else { "no key is down any more" })
+                c.key_down = yes
+                c.due = true
+            }
+        })
+    }
+    fn stopped_here() { std.sync.Shared.with_mutex<Cared, ()>(cared, { mut c => c.signs.stopped_here = true }) }
+    fn allowed() { std.sync.Shared.with_mutex<Cared, ()>(cared, { mut c => c.signs.allowed = true }) }
+    fn last() -> u8 {
+        std.sync.Shared.with_mutex<Cared, u8>(cared, { mut c =>
+            let end = c.end ?? .Unwished
+            c.said = .Starting
+            c.write(folder, bloodmoon.seams.PacketClock.now_us())
+            forget_trouble(folder)
+            HostLog.note("ends: $end, code ${end.code()}")
+            end.code()
+        })
+    }
+}
+
+priv fn Cared.round(mut c: Cared, folder: str) -> bool needs { std.sys.Fs, std.sys.Clock, bloodmoon.seams.PacketClock, Signals, HostLog } {
+    if c.end is .Some(_) { return true }
+    let now = bloodmoon.seams.PacketClock.now_us()
+    if Signals.told() { c.signs.told = true }
+    if now >= c.wish_us || c.signs.told || c.signs.stopped_here || c.signs.allowed {
+        c.wish_us = now + WISH_US
+        c.end = c.life.end(folder, c.signs)
+        if c.end is .Some(_) { return true }
+    }
+    if c.due || now >= c.wrote_us + STATUS_US { c.write(folder, now) }
+    if c.fine_us != 0 && now >= c.fine_us { c.fine_us = 0; forget_trouble(folder) }
+    false
+}
+
+/// A status that can't be written grows old, and then the window says that the host doesn't answer.
+priv fn Cared.write(mut c: Cared, folder: str, now: u64) needs { std.sys.Fs, std.sys.Clock, HostLog } {
+    c.due = false
+    c.wrote_us = now
+    let wrote = bloodmoon.mac.host.put_status(folder, now_status(c.said, c.key_down))
+    if wrote == c.mute { HostLog.note(if wrote { "the status can be written again" } else { "the status can't be written" }) }
+    c.mute = !wrote
+}
+priv fn now_status(said: bloodmoon.app.Said, key_down: bool) -> bloodmoon.mac.host.Status needs { std.sys.Clock } {
+    bloodmoon.mac.host.Status { at: std.sys.Clock.now(), version: bloodmoon.product.VERSION.clone(), said: said.clone(), key_down }
+}
+
+/// Waits for `us`, and goes on looking after the wish and the status. True when the host has to end.
+priv fn rest(bell: u64, us: u64) -> bool needs { Care, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    let end = bloodmoon.seams.PacketClock.now_us() + us
+    loop {
+        if Care.round() { return true }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        if now >= end { return false }
+        bloodmoon.mac.threads.wait_for(bell, std.num.min(50_000, end - now))
+    }
+}
+
+/// Something went wrong that nobody foresaw, and trying again wouldn't help. It stays so, in words and with the port shut, until the person switches off.
+priv fn stay_failed(bell: u64) needs { Care, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    Care.say(.Failed)
+    while !rest(bell, 1_000_000) {}
+}

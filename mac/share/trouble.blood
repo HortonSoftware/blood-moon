@@ -1,0 +1,25 @@
+/// A host that crashes is started again by launchd, every ten seconds for ever. So each start is counted until the host has ended in order or lived for a while, and after three crashes
+/// in a row the next one only says that it failed. Switching off and on begins anew, also while no host lives: the count is for one writing of the wish.
+namespace bloodmoon.mac.share
+
+priv const MOST_CRASHES: u64 = 3
+/// Whoever lived this long has no trouble at its start.
+priv const FINE_US: u64 = 600_000_000
+
+priv fn trouble_file(folder: str) -> str { "$folder/trouble" }
+
+/// When the wish was written, in nanoseconds.
+priv fn wish_time(folder: str) -> str needs { std.sys.Fs } {
+    let stat: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat("$folder/wish")
+    if stat is .Ok(s) { "${s.modified.ns}" } else { "-" }
+}
+
+/// Counts this start, and says how many before it ended in no order.
+priv fn count_start(folder: str) -> u64 needs { std.sys.Fs } {
+    let wished = wish_time(folder)
+    let words = (std.sys.Fs.read_text(trouble_file(folder)) ?? "").trim().split(" ")
+    let before = if words.len() == 2 && words[1] == wished { std.num.min(std.num.parse_u64(words[0]) ?? 0, 1000) } else { 0 }
+    let _: Result<(), std.sys.IoError> = try std.sys.write_text(trouble_file(folder), "${before + 1} $wished\n")
+    before
+}
+priv fn forget_trouble(folder: str) needs { std.sys.Fs } { let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(trouble_file(folder)) }

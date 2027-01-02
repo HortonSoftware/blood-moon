@@ -6,13 +6,16 @@ priv layer OnBoard(board: u64): bloodmoon.desk.Showing needs { std.Unsafe, blood
     fn is_closed() -> bool { bloodmoon.mac.show.Board.look(board).closed != 0 }
 }
 
+/// A Mac decodes H.264 too, and its keyboard has Command.
+priv fn asks_for(j: bloodmoon.desk.Job) -> bloodmoon.session.ViewerSettings { bloodmoon.desk.settings(j, true, .Mac) }
+
 priv fn run(j: bloodmoon.desk.Job) needs {
     std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
     bloodmoon.view.Watcher, bloodmoon.desk.Bell, bloodmoon.mac.threads.Threads, bloodmoon.mac.show.SinkMeter, std.sys.Stdio
 } {
     // Without it a busy Mac lets packets wait here. When macOS says no, the session goes on at the highest ordinary class.
     let promised = bloodmoon.mac.threads.promise_time(4000, 1500)
-    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(bloodmoon.desk.settings(j, true), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
+    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(asks_for(j), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
     match watched {
         .Ok(r) => if j.how >= bloodmoon.desk.MEASURE { std.sys.Stdio.eprintln("time promised by macOS: $promised\n${r.text()}${bloodmoon.mac.show.SinkMeter.sink_times().text()}") }
         .Err(_) => bloodmoon.desk.post(j.mail, .NoNetwork { session: j.session })

@@ -232,6 +232,90 @@ test "whatever is pressed on a PC, nothing stays down on the Mac at the end" {
     }
     assert most >= 8
 }
+
+/// What the viewer's Mac sends for these acts, on the host's Mac.
+priv fn cross(mut t: MacTyping, mut mac: FarMac, acts: Vec<KeyAct>, terminal: bool) {
+    let sends: Vec<bloodmoon.wire.InputEvent> = []
+    for a in acts { if a is .Send(e) { sends.push(e.clone()) } }
+    tell(mut t, mut mac, sends, terminal)
+}
+
+/// The modifiers of a Mac, by code, each with the flag of its side and of its kind.
+priv const SIDES: [(u16, u64); 8] = [(0x37, 0x100008), (0x36, 0x100010), (0x3B, 0x40001), (0x3E, 0x42000), (0x38, 0x20002), (0x3C, 0x20004), (0x3A, 0x80020), (0x3D, 0x80040)]
+
+test "from a Mac to a Mac every key with every modifier is the same key, in a terminal too" {
+    let tried: u64 = 0
+    for terminal in [false, true] {
+        for held in 0..256u64 {
+            for code in 0..128u32 {
+                let here = code.to_u16()
+                if is_modifier_code(here) || mac_place(here) is .CapsLock | .Nothing { continue }
+                // All keys alone, with one modifier and with Command and Shift, and for the other ways one key in turn.
+                if held & (held - std.num.min(held, 1)) != 0 && held != 0x11 && (code.to_u64() + held) % 16 != 0 { continue }
+                let k = MacKeyboard.new()
+                let t = MacTyping.new()
+                let mac = FarMac { down: [] }
+                cross(mut t, mut mac, k.use_style(.Mac), terminal)
+                let want: Vec<u16> = []
+                let flags: u64 = 0
+                for i in 0..8u64 {
+                    if (held >> i) & 1 == 0 { continue }
+                    flags = flags | SIDES[i].1
+                    want.push(SIDES[i].0)
+                    cross(mut t, mut mac, k.modifier(SIDES[i].0, flags), terminal)
+                }
+                let acts = k.key(here, true)
+                let command = held & 3 != 0
+                // Cmd+Q, and Cmd+F with Control, belong to this program.
+                if acts.contains(.Leave) || acts.contains(.FullScreen) { assert command && (here == 0x0C || here == 0x03 && held & 12 != 0); continue }
+                want.push(here)
+                cross(mut t, mut mac, acts, terminal)
+                assert mac.down == want
+                cross(mut t, mut mac, k.key(here, false), terminal)
+                for i in 0..8u64 {
+                    if (held >> i) & 1 == 0 { continue }
+                    flags = 0
+                    for j in i + 1..8u64 { if (held >> j) & 1 != 0 { flags = flags | SIDES[j].1 } }
+                    cross(mut t, mut mac, k.modifier(SIDES[i].0, flags), terminal)
+                }
+                assert mac.down.is_empty() && t.release().is_empty()
+                tried += 1
+            }
+        }
+    }
+    assert tried > 2000
+}
+
+test "whatever is pressed on a Mac, nothing stays down on the other Mac at the end" {
+    let codes: [u16; 8] = [0x08, 0x0E, 0x59, 0x25, 0x03, 0x7B, 0x30, 0x0C]
+    let seed: u64 = 11
+    let (most, changes) = (0u64, 0u64)
+    for round in 0..600u64 {
+        let k = MacKeyboard.new()
+        let t = MacTyping.new()
+        let mac = FarMac { down: [] }
+        let on = Vec.filled<bool>(16, false)
+        for step in 0..120u64 {
+            seed = (seed * 48_271) % 2_147_483_647
+            let i = if step < 104 { seed / 11 % 16 } else { step - 104 }
+            on[i] = if step < 104 { !on[i] } else { false }
+            let flags: u64 = 0
+            for m in 0..8u64 { if on[8 + m] { flags = flags | SIDES[m].1 } }
+            let what = seed / 977 % 48
+            if what < 3 { changes += 1; cross(mut t, mut mac, k.use_style(if what == 0 { .Pc } else { .Mac }), false) }
+            if what == 3 { mac.hear(t.release()); k.host_released() }
+            if what == 4 { cross(mut t, mut mac, k.leave(), false) }
+            // As the window does: the flags of each event first. And the Mac keeps some ends of keys to itself.
+            cross(mut t, mut mac, k.check(flags), false)
+            if i >= 8 { cross(mut t, mut mac, k.modifier(SIDES[i - 8].0, flags), false) }
+            else if on[i] || step >= 104 || what % 4 != 1 { cross(mut t, mut mac, k.key(codes[i], on[i]), what % 2 == 0) }
+            most = std.num.max(most, mac.down.len())
+        }
+        assert mac.down.is_empty() && t.release().is_empty()
+    }
+    assert most >= 8 && changes > 1000
+}
+
 priv fn tell(mut t: MacTyping, mut mac: FarMac, sends: Vec<bloodmoon.wire.InputEvent>, terminal: bool) {
     for e in sends {
         match e {

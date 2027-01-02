@@ -61,7 +61,7 @@ layer Printer(end_us: u64, part_us: u64, move wishes: Vec<bloodmoon.wire.Picture
 /// Milliseconds until the end, to see how long something took.
 priv fn left(end_us: u64) -> str needs { bloodmoon.seams.PacketClock } { "-${std.u64.saturating_sub(end_us, bloodmoon.seams.PacketClock.now_us()) / 1000} ms" }
 
-/// Tells the window's thread too when the connection comes or goes.
+/// Tells the window's thread too when the connection comes or goes, and how the host takes the keys.
 layer WindowPrinter(news_box: u64): bloodmoon.view.Watcher needs { std.sys.Stdio } {
     /// The window's thread says when, through the board.
     fn should_stop() -> bool { false }
@@ -69,6 +69,7 @@ layer WindowPrinter(news_box: u64): bloodmoon.view.Watcher needs { std.sys.Stdio
         if news is .Connected { .. } | .Lost { bloodmoon.hands.tell_connection(news_box) }
         std.sys.Stdio.eprintln("  ${news}")
     }
+    fn keys_are(style: bloodmoon.wire.KeyStyle) { bloodmoon.hands.tell_keys(news_box, style) }
 }
 
 /// Keys and movements that this program makes up. The host counts them and presses nothing.
@@ -128,6 +129,8 @@ priv fn run(o: Order, only_look: bool, nap_us: u64) needs {
     let settings = bloodmoon.session.ViewerSettings {
         codecs: if o.wishes.is_empty() { bloodmoon.wire.CodecSet.new().with(o.codec) } else { bloodmoon.wire.CodecSet.new().with(.H264).with(.Hevc420).with(.Hevc444) }
         largest: bloodmoon.picture.Size { width: 7680, height: 4320 }, view_only: only_look,
+        // Only the window has a real Mac's keys. What the other ways press is made up, and nobody there hears of a style.
+        keys: if controls(o.how) { .Mac } else { .Pc },
     }
     // Without it a busy Mac lets packets wait here for up to half a second. A round is short, because the sink has its own thread.
     if !bloodmoon.mac.threads.promise_time(4000, 1500) { std.sys.Stdio.eprintln("  macOS promised no time to the network's thread") }

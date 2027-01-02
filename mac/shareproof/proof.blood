@@ -1,0 +1,9 @@
+/// See `bloodmoon.mac.share.tool` for its words, and `try.sh`.
+namespace bloodmoon.mac.shareproof
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.Unsafe, bloodmoon.mac.share.Own, bloodmoon.mac.share.ToolEntry, bloodmoon.mac.share.Role, bloodmoon.mac.threads.Threads, bloodmoon.mac.inject.Lines,
+        bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System, bloodmoon.mac.net.Sock, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.mac.host.Cg
+    } { bloodmoon.mac.share.tool() }
+}

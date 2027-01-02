@@ -1,6 +1,6 @@
 # Blood Moon
 
-A remote desktop app: see your Windows PC on your Mac or on another Windows PC, and use it from there. Written in [Blood](https://blood-lang.org/).
+A remote desktop app: see your Windows PC or your Mac on another computer of yours, and use it from there. Written in [Blood](https://blood-lang.org/).
 
 **[Download](https://github.com/HortonSoftware/blood-moon/releases/latest)** · [Website](https://hortonsoftware.github.io/blood-moon/)
 
@@ -12,6 +12,7 @@ know whose computer is calling. Read [SECURITY.md](SECURITY.md) before you use i
 | | |
 |---|---|
 | The PC you want to use | Windows 11, an NVIDIA graphics card with its driver, an administrator to install it. Tried on one PC |
+| The Mac you want to use | Apple silicon, macOS 15 or newer. **New in 0.5.0, and not yet tried by hand:** see below |
 | The Mac you sit at | Apple silicon, macOS 15 or newer. Tried on macOS 27 only |
 | Or the PC you sit at | Windows 11, and a graphics card that decodes HEVC. New in 0.4.0. Tried on one PC with an NVIDIA card; AMD and Intel were never tried |
 | Both | Tailscale, signed in to the same account |
@@ -29,11 +30,22 @@ the front. If that PC has no NVIDIA card, or an old driver, setup offers **Insta
 One more PC: the same two installs on it, and it appears in the list by itself. **Add a computer** in the list says so too. To take one out
 of the list: the three dots beside its name, or a right click. That changes nothing on that PC or in Tailscale.
 
+**To share a Mac,** open Blood Moon on it from Applications and turn on **Share this Mac**, at the top of the window. It is off until you do. macOS then wants your yes for two things: recording the screen, and pressing
+keys and moving the mouse. Blood Moon says where. Then the Mac is in the list of your other computers. Step by step: [docs/RUNNING.md](docs/RUNNING.md#share-a-mac).
+
+- You see and use the desktop of whoever turned it on, **only while the Mac is unlocked**. While it is locked you read "Locked", and somebody has to unlock it there. A Mac that nobody sits at usually locks itself after a while, and after
+  a restart somebody has to sign in first.
+- Sharing goes on when the window is closed, and after the next sign-in.
+- macOS may ask again from time to time whether Blood Moon may record the screen. Somebody at the Mac has to answer.
+
+**How far sharing a Mac was tried:** its parts passed their tests with made-up screens, keys and locks, and Apple's encoder made pictures that the viewers on both systems could read, on one Mac. **The capture of a real screen, real key
+presses and the lock were not yet tried by hand.** Keep another way to that Mac.
+
 **Share this PC,** at the top of the window on Windows, decides whether your other devices can open that PC. It is on after the first installation, closing the window
 changes nothing about it, and off stays off after a restart. The icon next to the clock has the same switch.
 
-A computer is shared only if someone installs Blood Moon for Windows on it, and it is open only to devices of its own Tailscale user: other
-people in the same tailnet don't see it in their list and can't get in.
+A PC is shared only if someone installs Blood Moon for Windows on it, and a Mac only if someone turns that on there. Both are open only to devices of their own Tailscale user: other
+people in the same tailnet don't see them in their list and can't get in.
 
 While it is shared, a PC can be reached also at the lock screen, before anybody has signed in, and when Windows asks for an administrator.
 You see that screen and type your password there as if you sat at the PC. For the time after a restart, Tailscale on the PC needs **Run
@@ -50,7 +62,7 @@ button with a list. A PC with one screen, or with an older Blood Moon, has none 
 
 **Give your Windows account a password** before you install it: see [SECURITY.md](SECURITY.md).
 
-To block a device of yours, such as a lost laptop, run this in PowerShell on the PC. Windows asks for an administrator, and no restart is needed:
+To keep a device of yours out everywhere, such as a lost laptop, remove it in Tailscale's admin console. To block it on one PC, run this in PowerShell on the PC. Windows asks for an administrator, and no restart is needed:
 
     & "C:\Program Files\Blood Moon\bloodmoon-setup.exe" block ITS-TAILSCALE-ADDRESS
 
@@ -71,9 +83,21 @@ as well. Num Lock decides on your own keyboard what the number pad does. These s
 | Ctrl+Alt+Del, Windows+L | Windows keeps these for your own PC, and gives them to no other. To lock the other one, use its Start menu |
 | Volume and media keys, Num Lock | Your own PC's |
 
+**When the other computer is a Mac,** and you sit at a PC, the usual keys become a Mac's:
+
+| On the PC's keyboard | On the Mac |
+|---|---|
+| Ctrl with A C F N O P S T V X Z, and Ctrl and a click | Command with it. In a terminal the keys stay Control, so that Ctrl+C stops a program: copy there with Windows+C |
+| Ctrl with any other key | Control |
+| Alt+Tab | Command+Tab |
+| Alt | Option |
+| Windows key | Command. So Windows+Space is Spotlight |
+
+From a Mac to a Mac, Command is Command and Control is Control, if both have 0.5.0.
+
 ## What it can't do yet
 
-Sound, copy and paste, several screens at once, sharing a Mac, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
+Sound, copy and paste, several screens at once, a Mac's lock screen, waking a Mac that sleeps, and phones. Nor can you sign in to a PC that asks for Ctrl+Alt+Del first, as some
 companies set it, or answer BitLocker's question before Windows starts.
 
 It doesn't update itself: when there is a new version, the list shows a button that opens the download page. What was tried and what

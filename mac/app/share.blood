@@ -1,0 +1,90 @@
+/// The switch for this Mac's own screen: the thread that asks launchd and the host, and the pages of System Settings that go with it. What is decided is in
+/// `bloodmoon.mac.host.Switch`.
+namespace bloodmoon.mac.app
+
+/// What that thread gets: the mailbox, and a shared box with the person's newest click.
+@derive(Copy) @repr(C)
+priv struct Errand { mail: u64, click: u64 }
+priv const TURN_MS: i64 = 200
+
+priv fn new_click() -> u64 { std.hot.box_new_shared<Option<bool>>(Option<bool>.None) }
+priv fn in_click<R>(at: u64, f: (mut Option<bool>) -> R) -> R { loop { if std.hot.try_with_box_mut<Option<bool>, R>(at, f) is .Some(r) { return r } } }
+
+/// The click itself, on the window's thread. Off is written down before anything else, so that closing the window right after can't lose it.
+priv fn clicked(click: u64, folder: str, on: bool) needs { std.sys.Fs } {
+    if !on && (std.sys.Fs.exists(folder) ?? false) { let _ = bloodmoon.mac.host.put_off(folder) }
+    in_click<()>(click, { mut c => c = .Some(on) })
+}
+
+/// Until the window closes. It goes on while another computer is to be seen, because something may be half done. What closing breaks off, the next window finishes.
+priv fn tend(e: Errand, folder: str, place: Option<str>, macos: bloodmoon.app.MacOs)
+    needs { bloodmoon.desk.Bell, std.sys.Fs, std.sys.Clock, bloodmoon.mac.host.Agent, bloodmoon.mac.host.OwnerKeep } {
+    let w = bloodmoon.mac.host.Switch.new(folder, bloodmoon.product.VERSION, place, macos, std.sys.Clock.now())
+    let told: Option<bloodmoon.app.Sharing> = .None
+    let noted = ""
+    loop {
+        if bloodmoon.desk.in_mail<bool>(e.mail, { mut m => m.closing }) { return }
+        if in_click<Option<bool>>(e.click, { mut c => std.mem.replace(mut c, .None) }) is .Some(on) {
+            if on {
+                // Tailscale and the Keychain may take a moment, and a switch that doesn't move looks broken.
+                told = .Some(bloodmoon.app.Sharing { on: true, line: "Starting", can: false })
+                bloodmoon.desk.post(e.mail, .Sharing(told.clone()))
+            }
+            w.turn(on, std.sys.Clock.now())
+            bloodmoon.mac.host.note(folder, "window: the person turned it ${if on { "on" } else { "off" }}")
+        }
+        let how = w.round(std.sys.Clock.now())
+        let now = bloodmoon.mac.host.trace(how)
+        if now != noted { bloodmoon.mac.host.note(folder, now); noted = now }
+        let sharing = how.sharing()
+        if told != .Some(sharing.clone()) {
+            bloodmoon.desk.post(e.mail, .Sharing(.Some(sharing.clone())))
+            told = .Some(sharing)
+        }
+        std.sys.Clock.sleep(std.time.millis(TURN_MS))
+    }
+}
+
+/// Where the host's files lie, or nothing when this person has no home.
+priv fn host_folder() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.starts_with("/") { bloodmoon.mac.host.folder(home) } else { "" }
+}
+
+@c_fn("bloodmoon_mac_app_share")
+pub fn share_entry(errand: u64) -> u64 {
+    provide {
+        std.Unsafe, Threads, bloodmoon.mac.threads.Threads, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live
+        bloodmoon.mac.host.Apple, bloodmoon.mac.host.Keys, bloodmoon.mac.host.Sysctl, bloodmoon.who.MacSys, bloodmoon.who.MacSec
+    } {
+        let e = std.ffi.Ptr.from_raw<Errand>(errand).read()
+        provide { SocketBell, bloodmoon.who.SystemFiles, bloodmoon.who.SystemEnds, bloodmoon.who.SystemSignature } {
+            let folder = host_folder()
+            if folder == "" {
+                bloodmoon.desk.post(e.mail, .Sharing(.Some(bloodmoon.app.Sharing { on: false, line: "No home folder found", can: false })))
+                return 0
+            }
+            let me = std.sys.Process.self_path() ?? ""
+            let place: Option<str> = if bloodmoon.mac.host.is_in_place(me, std.sys.Env.var("HOME") ?? "") { .Some(me) } else { .None }
+            provide { bloodmoon.who.SystemSigned, bloodmoon.mac.host.SystemLaunchd(bloodmoon.mac.host.agent_file()), bloodmoon.mac.host.LoginKeychain(bloodmoon.mac.host.chest_name()) } {
+                // A `MacApi` of this thread's own: see docs/MACHOST.md, section 3.
+                provide { bloodmoon.who.MacApi } {
+                    provide { bloodmoon.mac.host.LaunchdAgent, bloodmoon.mac.host.ChestKeep } { tend(e, folder, place, bloodmoon.mac.host.macos() ?? bloodmoon.app.MacOs {}) }
+                }
+            }
+        }
+    }
+    0
+}
+
+/// The page of System Settings where the person allows this, or nothing for Login Items, which has a call of its own. Apple documents no such address. The two with
+/// a name are in macOS 27.2.1's own list. From 27.3 on the page for the keys has a new name, and the old address may lead to another page, "Accessibility", where it
+/// can't be allowed any more. So there the way ends one step earlier, and the switch says the rest.
+pub fn settings_page(what: bloodmoon.app.Permission, macos: bloodmoon.app.MacOs) -> Option<str> {
+    let privacy = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+    match what {
+        .Background => .None
+        .Screen => .Some("$privacy?Privacy_ScreenCapture")
+        .Keys => .Some(if macos.major > 27 || (macos.major == 27 && macos.minor >= 3) { privacy } else { "$privacy?Privacy_Accessibility" })
+    }
+}

@@ -12,7 +12,7 @@ priv fn run(j: bloodmoon.desk.Job) needs {
     std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.seams.PacketNet, bloodmoon.seams.ViewerSink, bloodmoon.seams.ViewerInput,
     bloodmoon.view.Watcher, bloodmoon.desk.Bell, std.sys.Stdio
 } {
-    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(bloodmoon.desk.settings(j, false), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
+    let watched: Result<bloodmoon.view.Record, bloodmoon.seams.NetError> = try bloodmoon.view.watch(bloodmoon.desk.settings(j, false, .Pc), bloodmoon.desk.host_of(j), bloodmoon.desk.random(), 1000)
     match watched {
         .Ok(r) => if j.how >= bloodmoon.desk.MEASURE { std.sys.Stdio.eprintln(r.text()) }
         .Err(_) => bloodmoon.desk.post(j.mail, .NoNetwork { session: j.session })

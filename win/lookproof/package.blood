@@ -1,0 +1,10 @@
+/// Windows: a viewer that shows nothing and counts, for `mac/shareproof` with its made-up picture. For proofs, and not shipped.
+Package {
+    name: "bloodmoon.win.lookproof"
+    entry: "bloodmoon.win.lookproof.main"
+    deps: [
+        Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" }, Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.sim" },
+        Dep { name: "bloodmoon.view" }, Dep { name: "bloodmoon.win.capture", allow_ffi: true }, Dep { name: "bloodmoon.win.net", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: [] }
+}

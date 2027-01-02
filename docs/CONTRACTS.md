@@ -52,7 +52,7 @@ packet, item and frame numbers go on. The address may have changed.
 
 **Versions:** `Hello`, `Refused` and `Welcome` keep their bytes for ever, and their header always says version 1. `Welcome.version` holds
 for every later packet, in both directions; a packet of the session with another version is refused. Releases 0.1.0 and 0.2.0
-speak 1 and 2. Version 3 (0.3.0) adds `HostStatus.LockScreen`, version 4 the screens, and version 5 `Control.Computer`, `HostStatus.LockedHere` and `InputEvent.Keys`. Any further change is a new version. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
+speak 1 and 2. Version 3 (0.3.0) adds `HostStatus.LockScreen`, version 4 the screens, and version 5 `Control.Computer`, `HostStatus.LockedHere` and `InputEvent.Keys`. Any further change is a new version. What version 5 is for: see "A Mac as the host" below. Never send an unknown `Control` item to an older program: it refuses the whole packet, which is
 then repeated for ever, and nothing after it gets through.
 
 ### Picture settings, from version 2 on
@@ -92,6 +92,7 @@ pictures a second was never measured, so it isn't offered. `Choice` is what the 
 - **Old pictures:** from anything but `Showing` and `LockScreen`, and from a lost connection, until a newer picture is drawn, the one that is there is
   old, and the app keeps it dark. `ViewerSink.status` starts that, `Board.old` tells it. It ends after 3 seconds in any case, for a host that sends nothing new.
 - A new session begins with `Showing`. A viewer forgets what an earlier host said, for example before a restart of the PC.
+- `LockedHere`, from version 5 on: there is no picture, because the computer is locked and its lock screen can't be shown. Only a Mac says it. See below.
 - **Caps Lock** is said by the viewer when it gets the keys and on each change. `Host.status` hands the last word to `HostInput` once more
   whenever it becomes `Showing` or `LockScreen` from something else, because another desktop may have its own. `HostInput` presses the key only if Windows differs. So a source that
   loses its hands has to say `Starting` in between.
@@ -133,6 +134,9 @@ Name a screen "Screen ${label}", offer the choice only when the list has two or 
 is back. `chosen` differs from `shown` for a moment after a wish, and while Windows asks something elsewhere. The viewer keeps the choice through a lost connection only when the
 host resumes the session; a new one begins on the main screen.
 
+**The style of the keys, from version 5 on:** `apps/view` tells a change of `Viewer.keys()` with `Watcher.keys_are(style)`. Whoever reads the keys lets go of everything and answers with the act `.Event(.Keys(style))` in
+front of the first key in that style. Only the Mac app wishes for another style than a PC's: see [MACHOST.md](MACHOST.md), section 4.
+
 **In the app:** `apps/view` looks at `screen_changes` in every round and gives `News.Screens(ScreensNow)`. `Watcher.screen()` is the way back, like `wish()`: a number, once for each
 pick. `desk.tell_screen` puts it into the mailbox for one session, and `Act.Screen { number }` tells the program to call that.
 - `State.offer(wide)` says what the strip has: nothing (fewer than two screens, an older host, or no connection just now), a button for each, or one button with a list when they
@@ -162,6 +166,25 @@ switches meanwhile gets that screen until the question is over or the source is 
 - `HostSource.start` gets `Wanted.screen` (0 is the main one) and `asks`, which rises with each wish. `SourceEvent.Screens` comes at each start before the first `Stream`, and on
   each change. `Wanted.among(list)` forgets a screen that is gone.
 - `Injector.screen(on)` finds the place in real pixels. Without that screen nothing is pressed and nothing moves, but what is down is still let go of.
+
+### A Mac as the host, from version 5 on
+The design, and what is not proven: [MACHOST.md](MACHOST.md). A viewer of 0.4.1 or older needs nothing new to see and use a Mac. Version 5 adds three things, and none of them is ever sent below it.
+
+| Message | From | What |
+|---|---|---|
+| `Control.Computer(System)`, item 9 | host | `Windows` or `Mac`. At the start of a new session, before the first `Stream`. Not said again when a session is resumed. A host that doesn't say it is a Windows PC |
+| `HostStatus.LockedHere`, 6 | host | No picture, because the computer is locked. Version 3 and 4 hear `Starting` instead, 1 and 2 hear `Locked` (`HostStatus.said_to`) |
+| `InputEvent.Keys(KeyStyle)`, tag 7 | viewer | `Pc` or `Mac`: how the keys that follow are meant. It is in the input stream, so it can't be overtaken by a key |
+
+- **The styles:** in `Pc` the Mac turns the usual Ctrl keys into Command, and the Windows key too (`MacTyping`, `pkg/keys`). In `Mac` nothing is exchanged. `Pc` holds until something else is said, and again at each new session.
+- **Only a Mac hears `Keys`.** `Viewer` sends it after `Computer(.Mac)` and after each resumed `Welcome`, before any key. It presses nothing, so it also counts while the viewer only looks. `WinHands` ignores it.
+- A program that serves a Mac must set `HostSettings.computer` to `.Mac`. Without a word it is `.Windows`.
+
+| `Viewer` | Gives |
+|---|---|
+| `computer() -> System` | What the host said it is |
+| `keys() -> KeyStyle` | How the host takes the keys that are handed in from now on. Ask after each `receive` and before the next key. When it changes, let go of everything first |
+| `set_keys(style)`, `ViewerSettings.keys` | The wish. It stays through a break and into the next session, and only counts for a Mac |
 
 ### The kinds of traffic
 
@@ -208,13 +231,13 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
 | Service | Made by | Used by | In a test |
 |---|---|---|---|
 | `PacketClock` | each platform | everything with time | `bloodmoon.sim.ManualClock` |
-| `PacketNet` | each platform | `host`, `view` | `bloodmoon.sim.MemoryNet` |
-| `HostSource` | `win.encode` with `win.capture` | `host` | `bloodmoon.sim.SimSource` |
-| `HostInput` | `win.input` | `host` | write one that notes the calls |
+| `PacketNet` | each platform; `mac.net.MacHostNet` for a shared Mac | `host`, `view` | `bloodmoon.sim.MemoryNet` |
+| `HostSource` | `win.encode` with `win.capture`, `mac.encode` with `mac.capture` | `host` | `bloodmoon.sim.SimSource`, or `ClipSource` for a recorded clip |
+| `HostInput` | `win.input`, `mac.hands` | `host` | write one that notes the calls |
 | `ViewerSink` | `mac.show`, `win.show` | `view` | `bloodmoon.sim.SimSink` |
 | `ViewerInput` | `mac.input`, later Windows | `view` | write one that plays a list |
 | `Door` | `who` | whoever answers a `Doorman` | write one that says yes or no |
-| `Doorman` | `win.door` on a thread of its own | `host` | `bloodmoon.host.DoorHere`, which asks `Door` at once |
+| `Doorman` | `win.door` and `mac.door`, each on a thread of its own | `host` | `bloodmoon.host.DoorHere`, which asks `Door` at once |
 
 - `PacketClock` and `PacketNet` are `shareable`, so threads may use them. The others belong to one thread.
 - `session` is plain state: hand it the time and the packets. It needs none of these services, and `bloodmoon.sim.Link` is the bad
@@ -245,6 +268,19 @@ Blood services. The session code says `needs { ... }`, and each platform writes 
   as the session remembers. A host that was started again begins at 1, so a new image takes the place of an old one with its number.
 - A frame is handed over whole. Sending slices before the frame is finished would need another form of `Frame`; nobody needs it yet.
 - No clock is shared. `shown_us` and `encoded_us` in a frame are the host's. `Ping` and `Pong` give the difference.
+- No frame may say that it was shown after it was encoded: the session drops one whose `encoded_us` is before its `shown_us`.
+
+**What a shared Mac does with them**
+
+- **`HostSource`** is `MacSource`. No screen, a lock, and capture that ends are no failures of `start` or `next`: the source says `LockedHere` or `Starting`, and tries again by itself. `start` fails only without a codec that both can. After the lock comes a new `Stream`
+  with a complete picture. Without `Wanted.codec` it takes HEVC 4:2:0 first, and 4:4:4 only when this Mac's encoder has proved it. It makes no H.264. It doesn't end a wait for what is due at a time of its own, so `serve_with` needs a `nap_us` of a few milliseconds.
+- **Nothing is seen or pressed unless `mac.sight.Sight` says yes.** Locked, another person's session and "nobody can say" are all a no. `MacSource` asks before each picture that it gives away, `MacHands` before each event. A release is never held back.
+- **`HostInput`** is `MacHands`. Apple's call to press a key gives no answer, so a release is owed until the Mac says that the key is up. The program has to call `HandsCare.settle` in every round, as on Windows. That is also the sign of life for the helper, a
+  process that lets go of the keys when the host ends, or says nothing for 3 seconds while something is down. Without a helper nothing is pressed.
+- The only layer that presses is `SystemPress` in `mac/inject`, inside `RealMacInjector`. No test provides it.
+- **`Doorman`** is `DoorThread`, with `OwnedDoor` behind it: the same rule, and a no for everybody while the Mac belongs to another Tailscale user than when sharing was turned on. One round of questions has 2 seconds.
+- **`PacketNet`** is `MacHostNet`, at the Mac's Tailscale address only. `AddressWatch` says when the addresses may have changed.
+- All but the door's own thread is called from one thread, and the first thread of the program must run the main run loop, or the lock isn't heard of.
 
 ## 4. The app's window on Windows, from 0.4.0 on
 
@@ -279,12 +315,14 @@ that to their system. A rule about the list, a setting or a word on the screen b
   mustn't stop the update: Windows lets the file of a running program be renamed, so setup moves it to `Windows\Temp`, which is emptied of it at the next start.
 
 ### Sharing this computer
-- `State.sharing` is `.None` where nobody can say or change it: always on the Mac, and on Windows where it was installed for viewing only or belongs to another person. Then no switch is drawn.
+- `State.sharing` is `.None` where nobody can say or change it: on a Mac in a release that can't share one (`MACS_SHARE`), and on Windows where it was installed for viewing only or belongs to another person. Then no switch is drawn.
   Where setup made a host (`kept\person`) that doesn't run, `can` is false: the switch is grey, and the line says so.
 - `Msg.Share { on }` → `Act.Share { on }` → the program asks the host → `Note.Sharing(facts)`. **The switch moves when the host has done it, not before.**
 - `win/app` uses `win.door.ask_host`, the pipe of the icon, with `.State`, `.On`, `.Off` and `.Open`, and nothing else (`tell_host` is the same with the reason when there is no answer). The pipe's rules stay as they are: the service answers only
   the person whose computer it is. **No new pipe, no new question, no way to the list of blocked devices.** It asks on a thread, because an answer can take a second.
 - The line is `win.tray.status`, so that the icon and the window say the same.
+- **On a Mac** there is no service and no icon. The switch writes the person's wish into a file, and `launchd` starts the app's own program a second time as the host. Window and host hear of each other through four small files (`mac/host/files.blood`), and the host takes no
+  command that starts a picture or presses a key. The words come from `MacHost.sharing` in `apps/app/share.blood`. **The switch says off only when the wish is off and the host is gone.** `Sharing.need` names a permission that is missing.
 - **After "Quit" at the icon, opening the window doesn't share again.** The switch is off then: the answer to `.State` says `quit`. Turning it on forgets the quit, says `.Open`, says `.On`, and
   runs the icon's task. Up to 0.3.0 opening from the Start menu shared again. Now that it opens a window for other computers, that would be a surprise.
 

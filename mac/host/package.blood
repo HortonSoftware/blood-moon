@@ -1,7 +1,23 @@
 /// Mac: the host as launchd starts it: what the person wishes, how the host is, how it ends, and how the window turns it on and off.
 Package {
     name: "bloodmoon.mac.host"
-    caps: []
     test_caps: [.Fs, .Env]
-    deps: [Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }]
+    deps: [Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            // launchd. `registerAndReturnError:` is the one that macOS tells the person of.
+            "bloodmoon_mac_host_done", "calloc", "strdup", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "_NSConcreteGlobalBlock", "SMAppService", "NSString",
+            "stringWithUTF8String:", "agentServiceWithPlistName:", "status", "registerAndReturnError:", "unregisterWithCompletionHandler:", "openSystemSettingsLoginItems",
+            "code", "domain", "isEqualToString:",
+            // The login Keychain.
+            "SecKeychainSetUserInteractionAllowed", "SecItemAdd", "SecItemCopyMatching", "SecItemDelete", "kSecClass", "kSecClassGenericPassword", "kSecAttrService", "kSecAttrAccount",
+            "kSecAttrLabel", "kSecValueData", "kSecReturnData", "kCFBooleanTrue", "kCFTypeDictionaryKeyCallBacks", "kCFTypeDictionaryValueCallBacks", "CFDictionaryCreateMutable",
+            "CFDictionarySetValue", "CFStringCreateWithCString", "CFDataCreate", "CFDataGetLength", "CFDataGetBytePtr", "CFDataGetTypeID", "CFGetTypeID", "CFRelease",
+            // The permissions. The two with Request ask the person.
+            "CGPreflightScreenCaptureAccess", "CGPreflightPostEventAccess", "CGRequestScreenCaptureAccess", "CGRequestPostEventAccess", "sysctlbyname",
+            // Only the tests.
+            "SMAppServiceErrorDomain", "NSError", "errorWithDomain:code:userInfo:",
+        ]
+        macos: Link { frameworks: ["Foundation", "CoreFoundation", "CoreGraphics", "Security", "ServiceManagement"] }
+    }
 }

@@ -1,0 +1,15 @@
+/// Whose Mac this is, as the host reads it. `OwnerKeep` is the window's side of the same item.
+namespace bloodmoon.mac.host
+
+/// What is kept of the owner.
+@derive(Eq, Show)
+pub enum Kept {
+    Owner(bloodmoon.who.Owner),
+    /// Nothing is kept, or something that isn't an owner.
+    None,
+    /// The system doesn't let us read it now, for example while the Keychain is locked. Later it may.
+    Closed,
+}
+
+/// It reads, and never lets macOS ask the person. The layer stands beside the one of `OwnerKeep`, because both have to name the same item.
+pub service OwnerKept { fn kept() -> Kept; }

@@ -22,6 +22,10 @@ pub service HomeDesk {
     fn look();
     /// How many answers there were, and the last one.
     fn seen() -> (u64, Here);
+    /// Asks what the person calls this device. Only the newest question counts.
+    fn ask_name(device: str);
+    /// The name of this device, once it is known. `.None` too when Tailscale has none for it.
+    fn name_of(device: str) -> Option<str>;
 }
 
 @derive(Copy, Eq, Show)
@@ -35,6 +39,9 @@ priv struct Desk {
     questions: Vec<std.sys.IpAddr>,
     answers: Vec<Said>,
     look: bool = false,
+    /// The device whose name is asked for, and the last one that was found.
+    unnamed: Option<str> = .None,
+    named: Option<(str, str)> = .None,
     count: u64 = 0,
     here: Here,
     stop: bool = false,
@@ -98,6 +105,8 @@ pub layer DoorThread(bell: u64, move owner: bloodmoon.who.Owner, move blocks: st
     fn poll() -> Option<(std.sys.IpAddr, bloodmoon.seams.Admission)> { poll_at(desk) }
     fn look() { look_at(desk) }
     fn seen() -> (u64, Here) { with_desk<(u64, Here)>(desk) { mut d => (d.count, d.here) } }
+    fn ask_name(device: str) { ask_name_at(desk, device) }
+    fn name_of(device: str) -> Option<str> { name_at(desk, device) }
 }
 
 priv fn ask_at(q: u64, caller: std.sys.IpAddr) needs { bloodmoon.mac.threads.Threads, Entry } {
@@ -113,16 +122,24 @@ priv fn poll_at(q: u64) -> Option<(std.sys.IpAddr, bloodmoon.seams.Admission)> n
     .Some((caller, move admission))
 }
 
-@derive(Copy)
-priv enum Work { Caller(std.sys.IpAddr), Look, Nothing, Stop }
+priv fn ask_name_at(q: u64, device: str) needs { bloodmoon.mac.threads.Threads, Entry } {
+    let asked = with_desk<u64>(q) { mut d => d.unnamed = .Some(device.clone()); d.asked }
+    let _ = bloodmoon.mac.threads.Threads.ring(asked)
+}
+priv fn name_at(q: u64, device: str) -> Option<str> needs { Entry } {
+    let (of, name) = with_desk<Option<(str, str)>>(q) { mut d => d.named.clone() }?
+    if of == device { .Some(move name) } else { .None }
+}
 
-/// Callers first: a viewer waits for its answer, and nobody waits for the look.
+priv enum Work { Caller(std.sys.IpAddr), Look, Name(str), Nothing, Stop }
+
+/// Callers first: a viewer waits for its answer, and nobody waits for the look. A name is only for the eye.
 priv fn next_work(mut d: Desk) -> Work {
     if d.stop { return .Stop }
     if !d.questions.is_empty() && d.questions.try_remove(0) is .Some(caller) { return .Caller(caller) }
-    if !d.look { return .Nothing }
-    d.look = false
-    .Look
+    if d.look { d.look = false; return .Look }
+    if std.mem.replace(mut d.unnamed, .None) is .Some(device) { return .Name(move device) }
+    .Nothing
 }
 
 /// What the thread does until it is told to stop.
@@ -135,6 +152,10 @@ priv fn door_thread(q: u64) needs { bloodmoon.mac.threads.Threads, Entry, bloodm
             .Caller(caller) => {
                 let admission = bloodmoon.seams.Door.admit(caller)
                 with_desk<()>(q) { mut d => d.answers.push(Said { caller, admission: admission.clone() }) }
+            }
+            .Name(device) => {
+                let found = bloodmoon.who.device_name(device)
+                with_desk<()>(q) { mut d => d.named = if found is .Some(name) { .Some((device.clone(), name.clone())) } else { .None } }
             }
             .Look => {
                 let here = Here { address: bloodmoon.who.Home.address(), belongs: bloodmoon.who.still_belongs(owner) }

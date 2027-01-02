@@ -3,6 +3,8 @@
 ///
 /// Command is Ctrl together with C, V, X, A, Z, F or S, and the Windows key otherwise. The host doesn't hear of it before
 /// the next key makes clear which, so Command-Tab to another Mac app never opens the Start menu there.
+///
+/// A host that is a Mac takes the keys as they are, and then Command is Command: see `MacKeyboard.use_style`.
 namespace bloodmoon.keys
 
 /// What to do about a key.
@@ -31,6 +33,8 @@ priv struct Press { code: u16, place: Place, with_command: bool }
 
 /// A Mac keyboard while the picture has the focus.
 pub struct MacKeyboard {
+    /// `Pc` until something else is said. With `Mac`, Command is a modifier like any other, and `command` and `commands` stay empty.
+    priv style: bloodmoon.wire.KeyStyle,
     priv held: Vec<Press>,
     priv command: Command,
     /// Command keys that are down, so that the second one doesn't end the first.
@@ -40,10 +44,14 @@ pub struct MacKeyboard {
     priv again: Vec<u8>,
 }
 
-pub fn MacKeyboard.new() -> MacKeyboard { MacKeyboard { held: [], command: .Up, commands: [], caps: .None, again: [] } }
+pub fn MacKeyboard.new() -> MacKeyboard { MacKeyboard { style: .Pc, held: [], command: .Up, commands: [], caps: .None, again: [] } }
 
 priv const CONTROL: u8 = 0xE0
 priv const RIGHT_CONTROL: u8 = 0xE4
+priv const COMMAND: u8 = 0xE3
+priv const RIGHT_COMMAND_KEY: u8 = 0xE7
+/// The flag of both Command keys.
+priv const COMMAND_FLAG: u64 = 0x100000
 
 priv fn send_key(mut out: Vec<KeyAct>, usage: u8, down: bool) { out.push(.Send(.Key { usage, down })) }
 priv fn send_place(mut out: Vec<KeyAct>, place: Place, down: bool) {
@@ -57,6 +65,31 @@ priv fn send_place(mut out: Vec<KeyAct>, place: Place, down: bool) {
 /// Whether Command and this key are a shortcut that has Ctrl on Windows: A C F S V X Z.
 priv fn is_control_shortcut(usage: u8) -> bool {
     match usage { 0x04 | 0x06 | 0x09 | 0x16 | 0x19 | 0x1B | 0x1D => true, _ => false }
+}
+
+/// How the host takes the keys from here on. A change lets go of everything first and then says the new style, so that no key ends in another style than
+/// it began in. Fingers that are still on a modifier press it again with the next key, as it is meant then.
+///
+/// `.Keys` is for whoever empties the inbox: everything behind it is in that style. It isn't sent to the host, which hears of the style from the session.
+pub fn MacKeyboard.use_style(mut k: MacKeyboard, style: bloodmoon.wire.KeyStyle) -> Vec<KeyAct> {
+    if style == k.style { return [] }
+    k.host_released()
+    k.style = style
+    for usage in [COMMAND, RIGHT_COMMAND_KEY] {
+        if style == .Mac {
+            if k.commands.contains(usage) && to_mac(usage) is .Some(code) {
+                k.held.push(Press { code, place: .Key(usage), with_command: false })
+                k.again.push(usage)
+            }
+        } else if k.is_down(usage) {
+            k.held.retain({ h => h.place != .Key(usage) })
+            let _ = k.forget(usage)
+            k.commands.push(usage)
+        }
+    }
+    if style == .Mac { k.commands.clear() }
+    k.command = if k.commands.is_empty() { .Up } else { .Waiting { usage: k.commands[0], alone: false } }
+    [.Send(.ReleaseAll), .Send(.Keys(style))]
 }
 
 /// A key that isn't a modifier went down or up. A held key repeats as more `down`.
@@ -78,14 +111,14 @@ pub fn MacKeyboard.key(mut k: MacKeyboard, code: u16, down: bool) -> Vec<KeyAct>
     if place is .CapsLock | .Nothing { return out }
     for usage in k.again { send_key(mut out, usage, true) }
     k.again.clear()
-    let with_command = k.command != .Up
+    let with_command = k.has_command()
     if with_command {
         if place == .Key(0x14) { return [.Leave] }
         if place == .Key(0x09) && (k.is_down(CONTROL) || k.is_down(RIGHT_CONTROL)) {
             k.used()
             return [.FullScreen]
         }
-        if place == .Key(0x0F) {
+        if place == .Key(0x0F) && k.style == .Pc {
             // Windows takes Windows+L from no program. It would only open Start and search for an L.
             k.used()
             return out
@@ -112,8 +145,9 @@ pub fn MacKeyboard.modifier(mut k: MacKeyboard, code: u16, flags: u64) -> Vec<Ke
             // Another program's keys may come without the flags for the sides. Then the key simply changes.
             let down = if flags & MAC_SIDES != 0 { flags & side != 0 } else { flags & kind != 0 && !was }
             if down != was {
-                if kind == 0x100000 { k.command_key(mut out, usage, down) } else {
+                if kind == COMMAND_FLAG && k.style == .Pc { k.command_key(mut out, usage, down) } else {
                     k.used()
+                    if kind == COMMAND_FLAG && !down && !(k.is_down(COMMAND) && k.is_down(RIGHT_COMMAND_KEY)) { k.lift_with_command(mut out) }
                     if down { k.held.push(Press { code, place: .Key(usage), with_command: false }) } else { k.held.retain({ h => h.code != code }) }
                     // Command may stand for this very key, and then it is down already and stays so.
                     if !k.stands_for(usage) && !k.forget(usage) { send_key(mut out, usage, down) }
@@ -140,7 +174,8 @@ priv fn MacKeyboard.agree(mut k: MacKeyboard, mut out: Vec<KeyAct>, flags: u64) 
         k.caps = .Some(on)
         out.push(.Send(.CapsLock(on)))
     }
-    if flags & 0x100000 == 0 && k.commands.len() > 0 {
+    if flags & COMMAND_FLAG == 0 && k.style == .Mac && k.has_command() { k.lift_with_command(mut out) }
+    if flags & COMMAND_FLAG == 0 && k.commands.len() > 0 {
         // It isn't a tap of the key: something else happened in between.
         k.used()
         for usage in k.commands.clone() { k.command_key(mut out, usage, false) }
@@ -202,6 +237,15 @@ priv fn MacKeyboard.is_down(k: MacKeyboard, usage: u8) -> bool {
     false
 }
 
+/// A finger is on Command.
+priv fn MacKeyboard.has_command(k: MacKeyboard) -> bool { k.command != .Up || k.is_down(COMMAND) || k.is_down(RIGHT_COMMAND_KEY) }
+
+/// Command is about to come up. A Mac doesn't always say that a key came up while Command was down.
+priv fn MacKeyboard.lift_with_command(mut k: MacKeyboard, mut out: Vec<KeyAct>) {
+    for h in k.held { if h.with_command { send_place(mut out, h.place, false) } }
+    k.held.retain({ h => !h.with_command })
+}
+
 /// Whether Command is `usage` on the host now.
 priv fn MacKeyboard.stands_for(k: MacKeyboard, usage: u8) -> bool {
     match k.command { .Sent { key, .. } => key == usage, _ => false }
@@ -216,9 +260,7 @@ priv fn MacKeyboard.command_key(mut k: MacKeyboard, mut out: Vec<KeyAct>, usage:
     }
     k.commands.retain({ u => u != usage })
     if k.commands.len() > 0 { return () }
-    // A Mac doesn't always say that a key came up while Command was down.
-    for h in k.held { if h.with_command { send_place(mut out, h.place, false) } }
-    k.held.retain({ h => !h.with_command })
+    k.lift_with_command(mut out)
     match k.command {
         .Waiting { usage: first, alone } => if alone {
             send_key(mut out, first, true)

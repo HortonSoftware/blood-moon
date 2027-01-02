@@ -1,7 +1,7 @@
 # Sharing a Mac
 
-**State: the first round is built** (section 10): the shared code, keys and hands, frames, the rule for callers, the switch with its files. All of it was tested with made-up parts only, on one Mac. **No Mac has been shared yet:**
-nothing of ours has captured a real screen, pressed a real key or been started by launchd as the host, and a release shows no switch (`bloodmoon.app.MACS_SHARE` is false until step R works).
+**State: every part is built and joined** (section 10), and the switch is in the app (`bloodmoon.app.MACS_SHARE` is true). It was tested with made-up parts and, as real processes, with a made-up picture on one Mac and over Tailscale to a Windows PC. **No real screen has been shared yet:**
+nothing of ours has captured a real screen, pressed a real key or been started by launchd as the host. What section 12 leaves open falls on the safe side: nothing is shown and nothing pressed.
 **(Mac)** marks what only a Mac can prove. *(memory)* marks what nobody looked up. *(study)* marks a page that was read for this design but not opened a second time.
 
 The goal: a Mac with Apple silicon and macOS 15 or later can be shared as a Windows PC can, and the Windows app and the Mac app both see and use it. The same rule says who may
@@ -51,20 +51,30 @@ The app's own executable. `launchd` starts it a second time as the **host**, whi
 - **Two hosts can't run:** the second one finds `running` held and ends with 75, so launchd tries again when the first one was only just ending. It couldn't take the address and port either. No `SO_REUSEADDR`, no `SO_REUSEPORT`. When the port is taken, the switch says so as a warning, with the other program's account if it can be found out, and never
   "Starting". See "another account" in section 11.
 
-**Four small files** in `~/Library/Application Support/bloodmoon`, which only the person may read, each replaced in one step:
+**Small files** in `~/Library/Application Support/bloodmoon`, which only the person may read, each replaced in one step:
 
 | File | Written by | Says |
 |---|---|---|
 | `wish` | the switch, and the host for `off` | `on`, `off`, or `renew`. Missing or unreadable counts as `off` |
 | `status` | the host, at each change and every second | When, by the clock that all processes share since the Mac was started; its version; how it is, which permission is missing; whether a key may still be down. Half a file counts as none, and a time from the future as old |
 | `running` | the host | Nothing. The host holds a lock on it as long as it lives, and the system takes the lock away with the process. Looking takes no lock. What can't be found out counts as alive |
-| `registered` | the window | The version that launchd was given last, for the update |
+| `registered` | the window | The version that launchd was given last, and where the app lay. Another one of either is registered again |
+| `ask` | the window at each click for on, then the host | Which permissions macOS may still be asked for: `screen` (both), `keys`, `nothing` |
+| `renewed` | the host | When it last ended so that a new process has the permissions |
+| `window.log` | the window | How the switch was, each time that changed, with Apple's numbers for what failed. No names, addresses or keys |
+| `trouble` | the host | How many starts in a row had no orderly end, and for which writing of `wish` |
+| `host.log` | the host | What happened, for the person to send. No name, no address, no device, no key. At 256 KB it becomes `host.log.old` |
 
 `blocked.txt` is next to them, in the form of `pkg/who/blocks.blood`.
 
 - **The wish is the truth, and not whether launchd knows the host.** The host reads it before it opens the socket, and in every round. So a switch-off that breaks in the middle stays off: an agent that is still registered starts at the next sign-in, reads `off`
   and ends.
 - **How the host begins:** read the wish, take `running`, write a `status` at once, and only then open the socket. One that can't write its `status` shares nothing and ends with 0.
+- **After three crashes in a row** the host keeps its port shut and says `Failed`, until the person switches off and on. launchd would start it every 10 seconds for ever. An orderly end, 10 minutes of life or a new `wish` begins the count anew.
+- **A permission is taken away, or this Mac changes to another Tailscale account, while it is shared:** goodbye, let go, the port is shut, and the host lives on and says which. The account is asked every 15 seconds, and its owner's coming back opens the port again. A permission that is back counts for a new
+  process: 75, at the soonest 60 seconds later where macOS never said no to a new one.
+- **A `status` that can't be written while the host lives** grows old, and the window says "Doesn't answer". Sharing goes on, because the wish and launchd still reach the host.
+- **Idle sleep** is held off while the port is open and the Mac has power from outside.
 - **How the host ends.** Always: goodbye, let go, a last `status`, then the exit code. Without that last one the window still believes the key that was down a second before.
 
 | Why | Code | launchd |
@@ -75,19 +85,24 @@ The app's own executable. `launchd` starts it a second time as the **host**, whi
 | SIGTERM while it isn't: signing out, switched off under Login Items, or macOS's "Quit & Reopen" after a permission | 75 | is ending it for good in the first two, and starts it again after the third |
 | A permission has just been given, so a new process is needed | 75 | starts it again, after up to 10 seconds |
 | Another host holds `running` | 75 | the same |
+| `running` can't be opened, or the first `status` can't be written | 0 | leaves it |
 
 - **When `off` can't be written** after the stop in the menu bar, for example on a full disk, the host removes `wish` instead, which needs no room, and ends with 0. A missing wish counts as `off`, so nothing is shared at the next sign-in. A missing `wish` beside a `status` happens in no other way, so the next
   window says that sharing was stopped and that this couldn't be saved, and writes `off`. If it can't be removed either, the next host can't write its `status` and ends. What is left: a folder that refuses both and takes writes again before the next sign-in.
-- **Turning it on:** the person's click writes the owner (section 7), then `on`, then `register()` and `registered`. Until the host holds `running`, the switch says "Starting", which can take launchd's 10 seconds, and after 15 "Doesn't start".
+- **Turning it on:** the person's click writes the owner (section 7), then `on`, then `register()` and `registered`. Until the host holds `running`, the switch says "Starting", which can take launchd's 10 seconds, and after 15 "Doesn't start: turn off and on".
 - **Turning it off:** the window writes `off` and waits until `running` is free, at most 5 seconds, as in CONTRACTS.md ("Never kill a program that presses keys"). Then `unregister()`, which kills a host that hangs
   ([SMAppService.h](https://raw.githubusercontent.com/alexey-lysiuk/macos-sdk/main/MacOSX26.5.sdk/System/Library/Frameworks/ServiceManagement.framework/Versions/A/Headers/SMAppService.h)); its keys are the helper's then. If it fails, it is tried again every 5 seconds while the host lives, and at each start of the window while the wish is `off`.
-- **What the switch says:** "Off" only when the wish is `off` and `running` is free. A wish of `off` with a living host is "Stopping". A status older than 5 seconds with a living host is "Doesn't answer", not "Off". "A key may be down. Press it once." also stays after the host's end, because then there is no next host to look.
+- **What the switch says:** "Off" only when the wish is `off` and `running` is free. A wish of `off` with a living host is "Stopping". A status older than 5 seconds with a living host is "Doesn't answer: turn off and on", not "Off". "A key may be down. Press it once." also stays after the host's end, because then there is no next host to look.
 - **After an update** the running host is the old one, and launchd may not start a program that was exchanged: Apple's header wants it registered again, and unregistered before. So when the version in `status`, or the version that was registered last, isn't the window's own:
   `renew`, wait for `running`, `unregister(completionHandler:)`, wait for its answer (only then is it safe, says the header), `on`, `register()`, and only the new version's own `status` counts. Broken off in the middle, the next start of the window does it again.
+- **What launchd answers** (`mac/host/agent.blood`): already registered, then it lets go first and is asked once more. Refused because of the person, by number or by `status`: Login Items. The signature or the
+  description is wrong: download the app again. Anything else is shown with its number and tried again after a minute. `unregister` counts when it says so, or when launchd doesn't have the host: the header's number for that is 6, and 27.2.1 said 22 for a description that
+  isn't there.
+- **Hosts that die while they start** are "Doesn't start" and not "Starting" after the second one and 15 seconds.
 - **Only an app in `/Applications` or the person's own `Applications` can be shared from.** Else the switch says "First move it to Applications": launchd would remember a path that goes away, as from a disk image or the downloads.
 
-`mac/share` comes first: one program in a terminal that ends by itself, as `win/share` is for Windows (`win/share/share.blood:208`). It shares a made-up picture or the screen, and only notes the input unless it was
-started with `--inject`. Everything but sections 2 and 8 can be proven with it.
+`mac/share` holds what the host and the helper do. The app's program calls `be_host` and `be_helper`, both with `provide { Role }`. `mac/shareproof` is the same for a terminal: it ends by itself, asks nobody for a permission, and shares a made-up picture, a clip or the screen. It only notes the input unless it was
+started with `inject`. Its `trial` is a whole host with its permissions, its owner and its Tailscale in files of a folder, for `mac/shareproof/try.sh`.
 A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC (`pkg/sim/ends.blood:12,70`), so only `SimSink` takes it, and with it `mac/view count` (`mac/view/view.blood:174`). For a real viewer there is `ClipSource`, below.
 
 ## 3. The parts
@@ -107,9 +122,10 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | `mac/sight` | Whether the screen may be seen and keys pressed now. Reading the signs is pure | pure, and asking is system | built. A real lock was never tried |
 | `mac/inject` | The real injector and the helper, alone, so that no test can press a key by mistake | system | built. The helper was tried with real processes (`mac/injectproof`), and no real key was ever pressed |
 | `pkg/sim` | `ClipSource`: a recorded clip as a screen | pure | built |
-| `mac/share` | The first program | joins | N1 |
-| `mac/host` | The host as launchd starts it. Built: the files, why it ends (`Life`, `End`), and the window's side (`Switch`). Missing: the program, `Agent` with SMAppService, `OwnerKeep` with the Keychain | joins | R |
-| `mac/bundle`, `apps/app`, `mac/app` | plist, switch, words | joins | built, and held back. `mac/app` doesn't run `Switch` yet |
+| `mac/share` | The host and the helper as the app's program starts them | joins | built. Proven with made-up pictures, and never with the real screen, the real keys or launchd |
+| `mac/shareproof` | The same in a terminal. Not shipped | joins | built |
+| `mac/host` | The host as launchd starts it. Built: the files, why it ends (`Life`, `End`), and the window's side (`Switch`). Also `Agent` with SMAppService, the owner in the Keychain, and the permissions. The program is `mac/share` | joins | built, R tries it |
+| `mac/bundle`, `apps/app`, `mac/app` | plist, switch, words | joins | built, never run with a person at the Mac |
 
 **The layers that touch the system**, and what they stand on. No test ever provides `RealMacInjector`, which would press keys, and none that runs by itself provides `ScreenCapture`, because macOS could ask the person.
 
@@ -393,7 +409,10 @@ pub enum KeyStyle { Pc, Mac }
   session remembers it beyond the viewer, and at a new session it lets go and says `.Pc` to the hands if the last one said something else. Windows hosts never get it, and `WinHands` ignores it.
 - **The style must not get lost.** When the connection breaks, the viewer blanks what wasn't confirmed (`pkg/session/viewer.blood:381`), and a resumed session isn't told `Computer` again (`pkg/session/host.blood:445-450`). So `Viewer` keeps the wished style and what `Computer` said, and puts `Keys` into the
   input stream at `Computer(.Mac)` and after each resumed `Connected`, before any key, also when it is `.Pc`. So the hands often hear the style that they have.
-- **For the app** there is no new event. It wishes with `ViewerSettings.keys` or `Viewer.set_keys`, and asks `Viewer.computer()` and `Viewer.keys()` after each `receive` and before the next key. When `keys()` changes, `MacKeyboard` lets go of everything and then changes its own style. No app does this yet: step S.
+- **For the app** there is no new event. It wishes with `ViewerSettings.keys` or `Viewer.set_keys`, and asks `Viewer.computer()` and `Viewer.keys()` after each `receive` and before the next key. When `keys()` changes, `MacKeyboard` lets go of everything and then changes its own style.
+- **In the Mac app** the session and the keys have a thread each. The loop in `apps/view` asks after each `receive` and tells a change with `Watcher.keys_are`. The window's thread looks before each event (`Hands.catch_up`), lets go, changes, and puts `.Keys(style)` into the
+  inbox in front of the first key of the new style. The loop keeps that mark for itself. While it differs from `Viewer.keys()`, a press goes nowhere, and an end still goes: so a key that was typed in the very moment of a change is lost, but is never another key. An app whose wish is `.Pc`, as on Windows, never
+  hears of a style, and its keys never wait for one.
 - **`Keys` also counts while the viewer only looks.** Both sides drop input then (`pkg/session/viewer.blood:276`, `pkg/session/host.blood:654`), and the two streams don't wait for each other, so a `Keys` sent when looking ends could still be dropped. It presses nothing, so both let it through.
 - The Windows host says `Computer(.Windows)`, because that is what `HostSettings.computer` is without a word. **`mac/share` and `mac/host` must set `.Mac`.** No `Computer` means Windows.
 
@@ -403,6 +422,16 @@ pub enum KeyStyle { Pc, Mac }
 | new, on Windows | Mac | The same, and "Locked" |
 | new, on a Mac | Mac | The same, and Command is Command |
 | new | Windows, any version | As before. No `Computer` from an old one means Windows |
+
+**What proves it**, all with a network in memory. Nothing of it was tried with a real second Mac:
+
+| Row | Tests |
+|---|---|
+| 0.1.0 to 0.4.0 with a Mac | `pkg/session` "a viewer of 0.4.0 and a Mac understand each other", which plays wire versions 1 to 4; `pkg/keys` "Ctrl with a listed key is Command, and every other one stays Control" |
+| new, on Windows, with a Mac | `apps/view` "a viewer with a PC's keys hears of no style, and a Mac hears only that they are a PC's"; `apps/app` "a computer whose lock screen can't be shown is called locked" |
+| new, on a Mac, with a Mac | `mac/app` "the Mac app and a Mac: Command is Command, in a terminal too"; `pkg/keys` "from a Mac to a Mac every key with every modifier is the same key, in a terminal too" |
+| new with Windows, versions 1 to 5 | `mac/app` "the Mac app and a Windows PC of any version: everything is as before"; `pkg/session` "a Windows host never hears of a style" |
+| From one to another at the same address | `mac/app` "another computer answers at the address: no key reaches it in the style of the one before"; `apps/view` "a key that was pressed in the old style goes nowhere, however late the window hears of the new one" |
 
 **No change in the rest of the protocol, and two rules for the source** that the session already has:
 - A frame with `encoded_us < shown_us` counts as broken: the session drops it, cuts, and asks for a repair (`pkg/session/picture_out.blood:95-104`). Apple gives the time at which a picture *will be* shown, so that could go on for
@@ -564,14 +593,15 @@ Tailscale comes in [three kinds](https://tailscale.com/docs/concepts/macos-varia
   In Tailscale's source ([prefs.go](https://raw.githubusercontent.com/tailscale/tailscale/main/ipn/prefs.go), [local.go](https://raw.githubusercontent.com/tailscale/tailscale/main/ipn/ipnlocal/local.go), the same in 1.104.6) an empty one means the usual server, `https://controlplane.tailscale.com`, unless a policy of whoever manages the Mac names another. It is empty only until the first word from the server: then Tailscale writes the true one down. All three kinds share that code, so a Mac that runs has one, and an empty one is no answer, never "the usual server".
 - **Where the owner is kept: in the login Keychain**, and not in a file that each program of the person's can write. Missing or unreadable means: nothing is shared. Only the click in the window writes it, and the host reads it without letting macOS ask anything.
   The data protection Keychain would be the better place, for programs with our signature only ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). It refuses a program without a provisioning profile: -34018 with an ad hoc signature (measured), and by TN3137 with a Developer ID too. If a profile turns up, the owner moves there.
-  **Open (0.3, step R):** whether the agent reads the window's item without a question, and whether another program of the person's can remove the item and put one of its own there, which ours would then read. If it can, this protects no more than a file, and SECURITY.md says so.
+  **Measured on 27.2.1**, in a Keychain made for it and with ad hoc signatures: the same program reads its item again without a question. Another program is refused reading (-25293) and removing through `SecItemDelete` (-25244), so it
+  couldn't put its own there. A locked Keychain says -25293 too. **Open (0.3, step R):** the same between window and agent with our real signature and after an update, and whether another way to remove the item is open, for example the Keychain's file itself. If one is, this protects no more than a file, and SECURITY.md says so.
 - **The port can be imitated.** It is a port on 127.0.0.1, and after Tailscale has ended any account on this Mac can take it and answer yes to everything. Tailscale's own source says that the files may be out of date. So: link, password and their owner are read again for each question, and the other end must be root's if the system can say whose it is.
   If the port changed between `status` and `whois`, the answer is no. After `AddressGone` nothing that was remembered counts any more. What is left: Tailscale's program crashes, its address stays, and the port is taken before the link is new. **The system doesn't say whose the
   port is, on macOS 27:** the tables `net.inet.tcp.pcblist`, `pcblist64` and `pcblist_n` come back empty for a program of ours (measured on 27.2.1, from a session over SSH). `netstat` sees all, and carries an entitlement of Apple's, which is probably why. Apple's published sources for 15 and 26 have no such rule, and nobody tried it there. So whoever answers at the port that root's link names is believed, and SECURITY.md has to name the gap. Two ways to close it, both unbuilt: `/usr/sbin/netstat -anv` names the process (11 ms a look, but text that Apple may change), or Tailscale's program is asked even where the port would answer (200 ms a round).
 - **A list of rights beyond the nine letters** (an ACL) that allows anybody anything counts as "others may write".
 - **Whose program:** Apple's own rule for it, as `codesign -d -r-` shows it: a Developer ID of team W5364U7YZB with the name `io.tailscale.ipn.macsys`, or the App Store's signature with the name `io.tailscale.ipn.macos`. In the store Apple signs for everybody, so there the name decides and not the team. That store apps are signed so was seen on seven others, not on Tailscale's.
 - **Weaker than on Windows:** `blocked.txt` belongs to the person, so each program that runs as the person can change it. SECURITY.md has to say so.
-- `Blood Moon block ADDRESS` in a terminal blocks a device, as on Windows.
+- `Blood Moon block ADDRESS` in a terminal, as on Windows, **isn't built.** Whoever wants it writes the device's stable ID into `blocked.txt`, or removes the device in Tailscale.
 
 ## 8. Permissions
 
@@ -586,13 +616,16 @@ Tailscale comes in [three kinds](https://tailscale.com/docs/concepts/macos-varia
 | From time to time | Whether it may go on recording. macOS 15: [about every month](https://www.macrumors.com/2024/08/15/macos-sequoia-screen-recording-app-permissions/) *(study)* | | Later versions **(Mac)** |
 | First packet, if the firewall is on | Whether to accept connections *(memory)* | | Network, Firewall |
 
+**Once for each click** (`Permits` in `mac/host/permits.blood`): the click writes `ask`, and the host crosses out each question before it is asked. So neither a sign-in nor a crash asks anybody. Apple's header says that who refused the screen isn't asked again and has to go to System Settings; the switch
+leads there. The host looks every 2 seconds, and because its own answer may stay the old one, it starts the app's program with the word `may`, which only says by its exit code what a new process could do. When both are there it ends with 75, at most once a minute.
+
 The second one has had three names:
 
 | macOS | Name | What the person chooses |
 |---|---|---|
 | 15, 26 | Accessibility | On |
 | 27.0 to 27.2 | Device Control and Data Access | On |
-| 27.3 and later | [System & App Protection Override](https://support.apple.com/en-gb/149699) | "Bypass System Protections", not "Choose Apps": with a list of apps the mouse works in some windows only |
+| 27.3 and later. The button opens Privacy & Security only: no address of this page is known, and the old one may lead to another page, now called "Accessibility", which is for assistive programs | [System & App Protection Override](https://support.apple.com/en-gb/149699) | "Bypass System Protections", not "Choose Apps": with a list of apps the mouse works in some windows only |
 
 - **27.3 makes this a hard question.** Apple's text says such an app can control everything and see every key. We say in one line why we need it. Permissions given before 27.3 stay. macOS shows a sign while an app controls others this way.
   [Release notes](https://developer.apple.com/documentation/macos-release-notes/macos-27_3-release-notes). The entitlements that Apple announces there are for backup and assistive programs, not for us.
@@ -678,15 +711,17 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 | D2. Frames | `pkg/annexb` | "lengths become start codes, and a length that is too long is refused", "a frame's base is what it really uses", "after a loss only what the viewer has is built on", "a frame older than fifteen isn't built on", "another size than the announced one isn't sent", "a picture is never shown after it was encoded", "a refresh that the encoder couldn't do ends in a complete picture", "the encoder hears once of each frame that arrived" |
 | E. Tailscale's answers | `pkg/who` | "the port and the password count only when root owns them", "the password that can only read is taken first", "another port between the two questions is a no", "the tool's answer counts only when it ended well", "a Mac's Tailscale that doesn't answer lets nobody in", "another Tailscale person on this Mac ends the sharing", "the same number from another server is another person", "only the four questions reach Tailscale", "the socket counts only when root is at its other end", "a blocked device stays out on a Mac too" |
 | F. App | `apps/app`, `mac/input`, `mac/bundle`, `mac/host` (files and ends) | app: "on a Mac the switch is beside the window's buttons, and a press on it doesn't move the window", "the switch names the permission that is missing", "the switch says off only when the host is gone", "a release that can't share a Mac shows no switch there"; input: "a press on the switch at the left is the app's, and beside it the window moves"; bundle: "the host's own description names the program in the bundle"; host: "without a wish nothing is shared", "a wish of off outlives a switch-off that broke in the middle", "each end has its code", "an old status of a living host isn't off", "half a status file counts as none", "a host that hangs is ended by force after five seconds, and only its end is off", "stopped in the menu bar it stays off, and launchd forgets it", "a new version takes the old host's place, and only after launchd let go of it", "only the new version's own word counts after an update", "a host that can't be renewed isn't starting for ever", "a key that may be down is named after an orderly end too, and when nobody is connected any more", "switched off under Login Items the window asks for that", "only a program that stays where it is can be shared from", "the host's hold is seen from outside, looking doesn't take it, and nobody else may read the files" |
+| R, the window's side | `mac/host`, `mac/app` | host: "each answer of launchd's is understood, and one that it kept makes room first", "the owner is kept whole or not at all, and a closed Keychain isn't an empty one", "the person is asked once for each click, and never at a sign-in", "a permission that came asks for a new process, but never for one after the other", "the app in another place is registered again, as after an update", "what went wrong at the click is said, and the next click tries all of it again", "hosts that die one after the other while they start aren't starting for ever", "a host that could only take its wish away was stopped, and the next window says so and writes it down", "allowed again under Login Items, the host gets its time to start", "the window's log names nobody", "Apple's errors are read, and a description that isn't there is nowhere registered", "an item that nobody made isn't in the Keychain, and this Mac says its version"; app: "each permission leads to its page, and from macOS 27.3 on not to the one that took the old name", "a click reaches the switch, and off is written before the window can close" |
+| R, the host's side | `mac/share` | "told to end with the wish on it gives 75, and with the wish off 0", "stopped in the menu bar it ends for good, and the wish is off", "a permission that is taken away ends the serving and not the host, and the switch says which", "another Tailscale account shuts the port, and a moved address opens a new one", "after three crashes in a row the host only says that it failed, and an end in order begins anew", "the log has no name, no address and no device", "a log of a stranger who knocks for ever stays short", "the host says that it is a Mac, and offers full colour only when the encoder has it", "the program for the terminal does only what it was told exactly"; **(Mac)** "when this Mac's addresses change, the port is opened again and the same session goes on". The app's own program was started as `host` with an empty home: without a wish 0, and with one but without an owner `Failed`, no port, and 75 after SIGTERM |
 | X. A clip as a screen | `pkg/sim` | "the clip's frames name what they are made from, and a loss begins it again", "the clip keeps its pace, and waits while it is held", "a clip that no viewer could follow isn't played" |
 
 **Decided since, and not in the code yet:**
 
 | What | Today | Who builds it |
 |---|---|---|
-| 75 after a SIGTERM while the wish isn't `off` | `End.Told` is 0, and the test "each end has its code" says so | R |
-| `off` can't be written after the stop in the menu bar | `Life.end` doesn't look whether it worked | R |
-| A host that can't write its `status` doesn't share; the last `status` after the goodbye | There is no program yet | R |
+| 75 after a SIGTERM while the wish isn't `off` | Built | R |
+| `off` can't be written after the stop in the menu bar | Built | R |
+| A host that can't write its `status` doesn't share; the last `status` after the goodbye | Built | R |
 | 2 seconds over a whole round of questions | Built | I |
 
 ### 2. On a Mac, at the same time
@@ -705,15 +740,28 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 
 ### 3. Joined, one after the other
 
+**N1, N2 and O over Tailscale.** An M5 Max with macOS 27.2.1 shared on a port of its own, for a Windows PC with an NVIDIA card, over Tailscale, directly and not through a relay. Nothing was shown on either.
+
+| What | What happened |
+|---|---|
+| The real door and a real second device of the same person | Yes, 8 ms after the viewer's start. Put into `blocked.txt` during the session, the device heard `Blocked` and was out within about 2 seconds |
+| `SimSource`, 20 s | 1200 pictures, 60 a second, none of 8595 packets lost. On the way 3.1 ms in the middle, 25.7 ms for the slowest of a hundred, 91 ms at most |
+| The list on the PC | The Mac can be opened |
+| `ClipSource`, 19 s, today's Windows app and 0.4.1's | 1161 and 1173 pictures, 60 a second, no decode error, nothing lost |
+| The host stands still for 4 s | The viewer says lost after 2 s. Once the host goes on the same session does too, with a new stream, at once. The same with 0.4.1 |
+| The host is killed, and is back 10 s later | Lost after 2 s, and then a new session by itself, without a click. The same with 0.4.1. launchd was not part of it |
+
+On that PC and this Mac nothing got lost, so **how a Mac's host mends a loss over a real network is still open** (step P).
+
 | Step | Proven by | Needs |
 |---|---|---|
-| N1. `mac/share` with `SimSource` | `mac/share`, which says `computer: .Mac`: "a viewer on this Mac sees the pattern", with `SimSink` and a made-up `Door`, because the real one refuses this computer (`pkg/who/who.blood:52-54`). Then `mac/view count` from another Mac, if there is one | G, H, I |
-| N2. `mac/share` with `ClipSource` | The Mac app 0.4.0 and the Windows app 0.4.0 over Tailscale: **the list shows the Mac as open**, and the clip moves | N1, X |
-| O. Stop `mac/share` for 4 seconds | The same session goes on | N2 |
-| P. The real screen, input noted | Windows viewer 0.4.0: picture, pointer, screens, loss, and a display that was asleep | N2, J, K, M, 0.6 |
-| Q. `--inject` | By hand in a test account: the table of section 6 from a PC and from a Mac. Command+C of the Mac app 0.4.0 in a terminal. Ctrl+C right after changing between a terminal and another program | P, B, C, L, 0.5 |
+| N1. `mac/share` with `SimSource` | `mac/share`, which says `computer: .Mac`: "a viewer on this Mac sees the pattern", with `SimSink` and a made-up `Door`, because the real one refuses this computer (`pkg/who/who.blood:52-54`). Then `mac/view count` from another Mac, if there is one. **Done** on one Mac, over 127.0.0.1 and at its Tailscale address with a door that lets in this Mac alone (`own`), and from a Windows PC with the real door (`win/lookproof`): below. Another Mac wasn't tried | G, H, I |
+| N2. `mac/share` with `ClipSource` | The Mac app 0.4.0 and the Windows app 0.4.0 over Tailscale: **the list shows the Mac as open**, and the clip moves. **Done** for the Windows app of 0.4.1 and of today, each built with another port and run with `check`, and for `mac/view offscreen` of both on the same Mac. Also "a viewer on this Mac can read the clip" | N1, X |
+| O. Stop `mac/share` for 4 seconds | The same session goes on. **Done** on 127.0.0.1 by `mac/shareproof/try.sh`, and over Tailscale from Windows | N2 |
+| P. The real screen, input noted | Windows viewer 0.4.0: picture, pointer, screens, loss, and a display that was asleep. Built, never run | N2, J, K, M, 0.6 |
+| Q. `--inject` | By hand in a test account: the table of section 6 from a PC and from a Mac. Command+C of the Mac app 0.4.0 in a terminal. Ctrl+C right after changing between a terminal and another program. Built, never run | P, B, C, L, 0.5 |
 | R. Agent, switch, permissions, lock, crash | Signed build: each row of sections 8 and 9 by hand, on 15, 26 and 27.3. `MACS_SHARE` becomes true only when all of it works. Also: an update while sharing; switched on again after launchd kept an agent whose host was gone; the window closed in the middle of switching off; stopped in the menu bar, then a new sign-in; Shift held, the host frozen, switched off; the port taken by another account | Q, F, 0.2, 0.3 |
-| S. Version 5 in the apps | New and old viewers with new and old hosts: the table of section 4 | R, A2 |
+| S. Version 5 in the apps: **built**, tested in memory only | New and old viewers with new and old hosts: the table of section 4, with its tests. By hand, from a Mac and with a real one: Command+C and Command+V in a terminal, Cmd+L, Cmd+Q | R, A2 |
 | T. 4:4:4 | `mac/encode`: "full colour is offered only when the encoder proved it". Loss with and without long-term frames, measured | P |
 | U. Texts | CONTRACTS.md (version 5), SECURITY.md (section 11), README.md, RUNNING.md | S |
 
@@ -735,7 +783,7 @@ Then the lead: everything once, on both computers, and the release.
 
 ## 12. Not proven
 
-**With a real screen, real keys, a real lock, launchd or a real network: everything.** What round 1 built was tested with made-up parts. The largest risks first:
+**With a real screen, real keys, a real lock or launchd: everything.** Over a real network only made-up pictures went: section 10, 3. The largest risks first:
 
 1. Apple's HEVC in our reader and in Windows' decoders: **answered, yes, for an M5 Max with macOS 27.2.1 and two NVIDIA cards**, colours included (`docs/proofs/macencode.md`). Open for other chips and for macOS 15 and 26.
 2. Permissions of an agent that is the bundle's own program (0.3). What macOS 26 and 27 do at the repeated question: whether the picture stops, and how often it comes. Whether the Remote Desktop pane helps.
@@ -748,11 +796,12 @@ Then the lead: everything once, on both computers, and the release.
 9. What keyboard type the Mac assumes for our events on European keyboards, and our marked repeats.
 10. `NSCursor.currentSystem` from an agent, and on 27.
 11. Two of the three kinds of Tailscale were never seen. **The App Store's:** that its program answers when it is started with nothing but `TAILSCALE_BE_CLI` and `PATH` around it, that macOS asks the person nothing then, its signature, and its times. **The open source one:** that `getpeereid` says root at its socket, and its times. By Tailscale's source (`ipn/ipnserver/server.go`) every person of the Mac may read there. Also open: Tailscale's own download for a person who isn't an administrator (1.104.6 has no password file for them, so its program is asked; here that was only played through by hiding the files), and what `tailscale switch` does to a round.
-12. `IP_BOUND_IF` on Tailscale's interface, and the firewall's question.
-13. That the shared packages link into one Mac program together. Each one's tests run on a Mac.
+12. The firewall's question: the Mac of the trials had its firewall off. `IP_BOUND_IF` on Tailscale's interface: **works** on 27.2.1.
+13. That the shared packages link into one Mac program together: **they do**, and its roles `host`, `helper` and `may` start and end as section 2 says, without a permission or an owner.
 14. The login Keychain's item between window and agent, who else can replace it, and the helper's permission (0.3).
-15. The pages of System Settings behind the switch's button: their addresses are from memory and were never opened.
-16. What launchd does with `register()` for an agent that it still has, after `unregister()` failed.
+15. The pages of System Settings behind the switch's button. `Privacy_ScreenCapture` and `Privacy_Accessibility` are in the list of 27.2.1's own settings program, and were never opened. Apple documents none of them, except the call for Login Items.
+16. What launchd does with `register()` for an agent that it still has, after `unregister()` failed. The switch lets go of it first.
+17. Whether opening the app while the host runs opens a window: both are the same program of the same bundle, and macOS could take the host for the app that is already open.
 
 **Found on the way, in code from before this work, and not mended:** on a bad network a steady stream of 800 input events a second made the connection break and come back again and again. By reading, in `Outbox` each new event puts the resend off, and with more than 16 unconfirmed ones the oldest no longer go along. No person types that fast.
 

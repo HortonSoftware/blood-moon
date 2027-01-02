@@ -1,0 +1,181 @@
+/// The host's loop seen from the program: what it is told, and when it has to stop.
+namespace bloodmoon.mac.share
+
+/// What only the real screen and the real encoder can say.
+pub service Eye {
+    /// Why there will be no more pictures.
+    fn over() -> Option<bloodmoon.mac.capture.NoCapture>;
+    fn has_full_color() -> bool;
+}
+pub layer RealEye: Eye needs { bloodmoon.mac.capture.Capture, bloodmoon.mac.encode.Encoder } {
+    fn over() -> Option<bloodmoon.mac.capture.NoCapture> { bloodmoon.mac.capture.Capture.is_over() }
+    fn has_full_color() -> bool { bloodmoon.mac.encode.Encoder.has_full_color() }
+}
+/// For a source that is made up.
+pub layer NoEye: Eye {
+    fn over() -> Option<bloodmoon.mac.capture.NoCapture> { .None }
+    fn has_full_color() -> bool { false }
+}
+
+/// Why this host stops serving, but doesn't end.
+@derive(Copy, Eq, Show)
+pub enum Lost {
+    Right(bloodmoon.app.Permission),
+    /// This Mac belongs to another Tailscale account.
+    Home,
+}
+
+/// Where the host listens.
+pub service Place {
+    /// The port is shut from here on. Asks Tailscale for the address. What changed before now is old.
+    fn look();
+    /// What Tailscale said since `look`. `.None` while it says nothing.
+    fn found() -> Option<bloodmoon.mac.door.Here>;
+    /// The port is open at this address.
+    fn open(at: std.sys.Ipv4Addr);
+    fn lost() -> Option<Lost>;
+}
+
+/// How often Tailscale is asked whose this Mac is. Each caller is asked about more often than that, by `Door`.
+priv const HOME_US: u64 = 15_000_000
+priv const SECOND_US: u64 = 1_000_000
+/// An idle host looks around this often. Packets, answers and signals wake it at once.
+priv const IDLE_US: u64 = 100_000
+
+priv struct Watched {
+    lost: Option<Lost> = .None,
+    address: Option<std.sys.Ipv4Addr> = .None,
+    changes: u64 = 0,
+    moved: bool = false,
+    answers: u64 = 0,
+    home_us: u64 = 0,
+    second_us: u64 = 0,
+    /// Since when a release is owed.
+    owed_us: u64 = 0,
+    seen: Option<bool> = .None,
+    device: Option<str> = .None,
+    no_encoder: bool = false,
+    joined_us: u64 = 0,
+    frames: u64 = 0,
+    bytes: u64 = 0,
+    slowest_us: u64 = 0,
+    not_sent: u64 = 0,
+}
+
+pub layer Watch: bloodmoon.host.Keeper, Place
+    needs {
+        Care, bloodmoon.mac.host.Rights, Eye, Awake, HostLog, bloodmoon.mac.hands.HandsCare, bloodmoon.mac.door.HomeDesk, bloodmoon.mac.net.Addresses, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock
+    } {
+    let watched: std.sync.Shared<std.sync.Mutex<Watched>> = std.sync.Shared.new_mutex<Watched>(Watched {})
+    fn should_stop() -> bool { std.sync.Shared.with_mutex<Watched, bool>(watched, { mut w => w.round() }) }
+    fn hear(news: bloodmoon.host.News) { std.sync.Shared.with_mutex<Watched, ()>(watched, { mut w => w.hear(news) }) }
+    fn has_address() -> bool { std.sync.Shared.with_mutex<Watched, bool>(watched, { mut w => !w.moved && bloodmoon.mac.net.Addresses.changes() == w.changes }) }
+    fn longest_wait(usual: u64) -> u64 { std.sync.Shared.with_mutex<Watched, u64>(watched, { mut w => if w.device is .Some(_) { usual } else { IDLE_US } }) }
+    fn look() {
+        std.sync.Shared.with_mutex<Watched, ()>(watched, { mut w =>
+            w.changes = bloodmoon.mac.net.Addresses.changes()
+            w.address = .None
+            w.moved = false
+            if w.lost == .Some(.Home) { w.lost = .None }
+            w.answers = bloodmoon.mac.door.HomeDesk.seen().0
+            bloodmoon.mac.door.HomeDesk.look()
+        })
+    }
+    fn found() -> Option<bloodmoon.mac.door.Here> {
+        let (count, here) = bloodmoon.mac.door.HomeDesk.seen()
+        std.sync.Shared.with_mutex<Watched, Option<bloodmoon.mac.door.Here>>(watched, { mut w => if count == w.answers { Option<bloodmoon.mac.door.Here>.None } else { .Some(here) } })
+    }
+    fn open(at: std.sys.Ipv4Addr) {
+        std.sync.Shared.with_mutex<Watched, ()>(watched, { mut w =>
+            w.address = .Some(at)
+            w.answers = bloodmoon.mac.door.HomeDesk.seen().0
+            w.home_us = bloodmoon.seams.PacketClock.now_us() + HOME_US
+            w.say()
+        })
+    }
+    fn lost() -> Option<Lost> { std.sync.Shared.with_mutex<Watched, Option<Lost>>(watched, { mut w => w.lost }) }
+}
+
+/// How it is while the port is open.
+priv fn Watched.say(w: Watched) needs { Care, bloodmoon.mac.door.HomeDesk } {
+    Care.say(if w.no_encoder { .NoEncoder } else if w.device is .Some(d) { .Connected(bloodmoon.mac.door.HomeDesk.name_of(d) ?? "") } else { .Ready })
+}
+
+priv fn Watched.round(mut w: Watched) -> bool
+    needs {
+        Care, bloodmoon.mac.host.Rights, Eye, Awake, HostLog, bloodmoon.mac.hands.HandsCare, bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight, bloodmoon.seams.PacketClock
+    } {
+    bloodmoon.mac.hands.HandsCare.settle()
+    if Eye.over() is .Some(why) {
+        match why.why {
+            .StoppedHere => { HostLog.note("stopped in the menu bar"); Care.stopped_here() }
+            .Forbidden => if w.lost is .None { HostLog.note("capture isn't allowed, code ${why.code}"); w.lost = .Some(.Right(.Screen)) }
+            // The source goes on trying.
+            .NoScreen | .Failed => ()
+        }
+    }
+    if Care.round() { return true }
+    let now = bloodmoon.seams.PacketClock.now_us()
+    if now >= w.second_us { w.second_us = now + SECOND_US; w.second(now) }
+    w.lost is .Some(_)
+}
+
+/// Once a second.
+priv fn Watched.second(mut w: Watched, now: u64)
+    needs {
+        Care, bloodmoon.mac.host.Rights, Awake, HostLog, bloodmoon.mac.hands.HandsCare, bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight
+    } {
+    Awake.keep(w.address is .Some(_))
+    if w.lost is .None && !bloodmoon.mac.host.Rights.has(.Keys) { HostLog.note("pressing keys isn't allowed any more"); w.lost = .Some(.Right(.Keys)) }
+    let seen = bloodmoon.mac.sight.Sight.may_be_seen()
+    if w.seen != .Some(seen) { HostLog.note(if seen { "the screen may be seen" } else { "locked, or nobody can say: nothing is shown or pressed" }); w.seen = .Some(seen) }
+    // Each release is owed until it was looked at, so a moment says nothing.
+    if bloodmoon.mac.hands.HandsCare.counts().owed == 0 { w.owed_us = 0; Care.key_down(false) }
+    else if w.owed_us == 0 { w.owed_us = now }
+    else { Care.key_down(true) }
+    let .Some(at) = w.address else { return }
+    w.say()
+    let (count, here) = bloodmoon.mac.door.HomeDesk.seen()
+    if count != w.answers {
+        w.answers = count
+        if here.belongs == .Some(false) { w.lost = .Some(.Home) }
+        if here.address is .Some(now_at) && now_at != at { w.moved = true }
+    }
+    if now >= w.home_us { w.home_us = now + HOME_US; bloodmoon.mac.door.HomeDesk.look() }
+}
+
+priv fn Watched.hear(mut w: Watched, news: bloodmoon.host.News) needs { Care, HostLog, bloodmoon.mac.door.HomeDesk, bloodmoon.seams.PacketClock } {
+    match news {
+        .Joined { device, resumed } => {
+            HostLog.note(if resumed { "the device is back" } else { "a device joins" })
+            if !resumed { w.joined_us = bloodmoon.seams.PacketClock.now_us(); w.frames = 0; w.bytes = 0; w.slowest_us = 0; w.not_sent = 0 }
+            w.device = .Some(device.clone())
+            w.no_encoder = false
+            bloodmoon.mac.door.HomeDesk.ask_name(device)
+            w.say()
+        }
+        .Gone => {
+            if w.device is .None { return }
+            let seconds = (bloodmoon.seams.PacketClock.now_us() - w.joined_us) / 1_000_000
+            HostLog.note("the device is gone after $seconds s: ${w.frames} pictures, ${w.bytes / 1_000_000} MB, the slowest took ${w.slowest_us / 1000} ms to encode, ${w.not_sent} packets not sent")
+            w.device = .None
+            w.no_encoder = false
+            w.say()
+        }
+        .SentAway => HostLog.note("the device may not stay")
+        .Unsure => HostLog.note("no clear answer about the device for too long")
+        .TurnedAway(why) => HostLog.note("somebody was turned away: $why")
+        .Frame { len, shown_us, encoded_us, .. } => {
+            w.frames += 1
+            w.bytes += len
+            w.slowest_us = std.num.max(w.slowest_us, std.u64.saturating_sub(encoded_us, shown_us))
+            if w.no_encoder { w.no_encoder = false; w.say() }
+        }
+        .SourceFailed(e) => {
+            HostLog.note("no picture: $e")
+            if (e == .NoEncoder || e == .NoCodec) && !w.no_encoder { w.no_encoder = true; w.say() }
+        }
+        .NotSent(_) => w.not_sent += 1
+        .Out { .. } => ()
+    }
+}
