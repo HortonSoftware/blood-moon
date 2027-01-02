@@ -31,6 +31,8 @@ priv struct Job {
     words: Vec<str> = [],
     program: str,
     life: Option<bloodmoon.mac.host.Life> = .None,
+    /// How many starts before this one ended in no order.
+    crashes: u64 = 0,
     bell: u64 = 0,
     lock: u64 = 0,
     front: u64 = 0,

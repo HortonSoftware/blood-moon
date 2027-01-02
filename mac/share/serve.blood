@@ -51,6 +51,8 @@ priv fn share_while(port: u16, bell: u64) -> Option<bloodmoon.app.Permission>
             if !serve_one(mut h, port, bell) { break }
         }
         last_hands()
+        // The host may live on for days without a permission, and nobody else lets the Mac sleep then.
+        Awake.keep(false)
         if Place.lost() is .Some(.Right(what)) { .Some(what) } else { Option<bloodmoon.app.Permission>.None }
     }
 }

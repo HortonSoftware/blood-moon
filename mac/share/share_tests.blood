@@ -21,6 +21,8 @@ priv struct Says {
     joins: u64 = 0,
     returns: u64 = 0,
     gone: u64 = 0,
+    /// What the Mac was told last about staying awake.
+    awake: bool = false,
     /// After so many calls of `told` the host is told to end.
     rounds: u64 = std.u64.MAX,
 }
@@ -46,7 +48,7 @@ priv layer Played: Play, Signals, Eye, bloodmoon.mac.host.Rights, bloodmoon.mac.
     fn ask_name(_device: str) { () }
     fn name_of(_device: str) -> Option<str> { .Some("Kitchen PC") }
     fn changes() -> u64 { std.sync.Shared.with_mutex<Says, u64>(s, { mut s => s.changes }) }
-    fn keep(_on: bool) { () }
+    fn keep(on: bool) { std.sync.Shared.with_mutex<Says, ()>(s, { mut s => s.awake = on }) }
 }
 
 /// The time of a test: each look at it is a millisecond later.
@@ -116,6 +118,33 @@ test "a permission that is taken away ends the serving and not the host, and the
     }
 }
 
+test "without a helper the switch says that nothing can be pressed, and a locked Mac is no fault" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
+        let life = begun()?
+        provide { HostCare(AT, life), bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, bloodmoon.mac.hands.MacHands, Watch } {
+            Place.look()
+            Place.open(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))
+            bloodmoon.mac.hands.Noted.set_may_type(false)
+            bloodmoon.mac.sight.SightControl.set_seen(false)
+            for _ in 0..8000u64 { assert !bloodmoon.host.Keeper.should_stop() }
+            assert said() == .Some(.Ready)
+            bloodmoon.mac.sight.SightControl.set_seen(true)
+            for _ in 0..1000u64 { assert !bloodmoon.host.Keeper.should_stop() }
+            assert said() == .Some(.Ready)
+            for _ in 0..8000u64 { assert !bloodmoon.host.Keeper.should_stop() }
+            assert said() == .Some(.NoHands) && log_text().contains("the helper isn't ready")
+            // Whoever looks on is named all the same.
+            bloodmoon.host.Keeper.hear(.Joined { device: "nKitchenCNTRL", resumed: false })
+            assert !bloodmoon.host.Keeper.should_stop() && said() is .Some(.Connected(_))
+            bloodmoon.host.Keeper.hear(.Gone)
+            assert !bloodmoon.host.Keeper.should_stop() && said() == .Some(.NoHands)
+            bloodmoon.mac.hands.Noted.set_may_type(true)
+            for _ in 0..3000u64 { assert !bloodmoon.host.Keeper.should_stop() }
+            assert said() == .Some(.Ready)
+        }
+    }
+}
+
 test "another Tailscale account shuts the port, and a moved address opens a new one" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
         let life = begun()?
@@ -146,13 +175,13 @@ test "after three crashes in a row the host only says that it failed, and an end
         let bell = bloodmoon.mac.threads.Threads.new_bell(0)
         defer bloodmoon.mac.threads.Threads.drop_bell(bell)
         // Each of these dies before its end.
-        for _ in 0..3u64 { provide { HostCare(AT, life) } { assert may_work(AT, bell) } }
+        for _ in 0..3u64 { provide { HostCare(AT, life) } { assert may_work(count_start(AT), bell) } }
         provide { HostCare(AT, life) } {
             Play.change({ mut s => s.rounds = 5 })
-            assert !may_work(AT, bell) && said() == .Some(.Failed)
+            assert !may_work(count_start(AT), bell) && said() == .Some(.Failed)
             assert Care.last() == 75
         }
-        provide { HostCare(AT, life) } { assert may_work(AT, bell) }
+        provide { HostCare(AT, life) } { assert may_work(count_start(AT), bell) }
     }
 }
 
@@ -350,6 +379,45 @@ test "when this Mac's addresses change, the port is opened again and the same se
     provide { std.sys.Host, Own, ViewerEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.sim.SimSource } {
         // They take over two seconds, and the host looks after its address once in each.
         assert with_viewer(false, true)? >= 150
+    }
+}
+
+@target(os: "macos")
+test "a host that lost a permission lets the Mac sleep again" {
+    provide { std.sys.Host, Own, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.sim.SimSource } {
+        provide {
+            Played, Anybody, bloodmoon.host.DoorHere, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, bloodmoon.mac.hands.MacHands, Counted,
+            OneGuest(bloodmoon.seams.PacketClock.now_us() + 5_000_000, std.u64.MAX)
+        } {
+            let bell = bloodmoon.mac.threads.Threads.new_bell(0)
+            defer bloodmoon.mac.threads.Threads.drop_bell(bell)
+            Awake.keep(true)
+            Play.change({ mut s => s.keys = false })
+            assert share(free_port()?, bell) == .Some(.Keys) && !Play.now().awake
+        }
+    }
+}
+
+@target(os: "macos")
+priv shareable extern service DeadEntry { @c_symbol("bloodmoon_mac_share_dead") fn dead() -> std.ffi.CFn<fn(u64) -> u64> }
+/// A serving thread that never gets as far as its first step.
+@target(os: "macos")
+@c_fn("bloodmoon_mac_share_dead")
+priv fn dead_entry(q: u64) -> u64 { provide { Own } { with_job<()>(q) { mut j => j.over = .Some(7) } }; 0 }
+
+@target(os: "macos")
+test "a start is counted before anything of the system is touched" {
+    provide {
+        std.sys.Host, std.Unsafe, Own, DeadEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System, bloodmoon.mac.decode.HostTime,
+        bloodmoon.mac.decode.MacClock
+    } {
+        let temp = std.r#test.TempDir.new()?
+        let at = temp.path().clone()
+        let wished = bloodmoon.mac.host.put_wish(at, .On)
+        let code = host_in(at, 1, DeadEntry.dead())
+        let crashes = count_start(at)
+        temp.close()?
+        assert wished && code == 7 && crashes == 1
     }
 }
 

@@ -72,8 +72,10 @@ priv fn serve_in(folder: str, port: u16, serving: std.ffi.CFn<fn(u64) -> u64>, l
         HostLog.note("the status can't be written, so nothing is shared")
         return bloodmoon.mac.host.End.Mute.code()
     }
+    // Counted before anything of the system is touched, or a start that dies of that would be tried for ever.
+    let crashes = count_start(folder)
     let program: Option<str> = try std.sys.Process.self_path()
-    let job = Job { folder: folder.clone(), port, program: program ?? "", life: .Some(life.clone()) }
+    let job = Job { folder: folder.clone(), port, crashes, program: program ?? "", life: .Some(life.clone()) }
     on_two_threads(serving, move job) ?? {
         HostLog.note("no thread")
         let _ = bloodmoon.mac.host.put_status(folder, now_status(.Failed, false))
@@ -81,9 +83,8 @@ priv fn serve_in(folder: str, port: u16, serving: std.ffi.CFn<fn(u64) -> u64>, l
     }
 }
 
-/// Counts this start. False after too many crashes: then it has waited here until the person switched off.
-priv fn may_work(folder: str, bell: u64) -> bool needs { Care, HostLog, std.sys.Fs, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
-    let crashes = count_start(folder)
+/// `crashes` is what `count_start` gave. False after too many: then it has waited here until the person switched off.
+priv fn may_work(crashes: u64, bell: u64) -> bool needs { Care, HostLog, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
     if crashes != 0 { HostLog.note("the last one ended in no order, $crashes in a row") }
     if crashes < MOST_CRASHES { return true }
     stay_failed(bell)
@@ -125,12 +126,13 @@ priv fn host_entry(q: u64) -> u64 {
     } {
         let (folder, program, life) = with_job<(str, str, Option<bloodmoon.mac.host.Life>)>(q) { mut j => (j.folder.clone(), j.program.clone(), j.life.clone()) }
         let (port, bell, lock, front) = with_job<(u16, u64, u64, u64)>(q) { mut j => (j.port, j.bell, j.lock, j.front) }
+        let crashes = with_job<u64>(q) { mut j => j.crashes }
         let .Some(life) = life else { with_job<()>(q) { mut j => j.over = .Some(0) }; return 0 }
         provide {
             LogFile(log_file(folder)), HostCare(folder, life), bloodmoon.mac.host.SystemRights(program.clone()), SystemAwake,
             bloodmoon.mac.host.LoginKeychain(bloodmoon.mac.host.chest_name()), bloodmoon.mac.host.ChestKept
         } {
-            if may_work(folder, bell) && wait_for_owner(bell) is .Some(owner) {
+            if may_work(crashes, bell) && wait_for_owner(bell) is .Some(owner) {
                 try {
                     provide { bloodmoon.mac.door.DoorThread(bell, owner, "$folder/blocked.txt") } {
                         let lost: Option<bloodmoon.app.Permission> = .None

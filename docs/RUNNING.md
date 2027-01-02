@@ -166,6 +166,7 @@ Then click the Mac in the list on your other computer. If it isn't there, look a
 | First move it to Applications | Move the app, and open it from there |
 | New Tailscale user: turn off and on | The Mac is signed in to another Tailscale user than when you turned sharing on. Turn it off and on only if that is right |
 | ... uses port 24870 | Another program, or another person on this Mac who shares, has the port. End that one |
+| Keys don't work: turn off and on | The screen can be seen, but nothing can be pressed: the second program that looks after the keys doesn't start. Turn it off and on. If it stays, look at `host.log` |
 | No video encoder found | This Mac can't make the picture. Restart it once |
 | A key may be down. Press it once. | See [below](#a-key-seems-stuck) |
 | Stopping | Wait a few seconds |
@@ -176,6 +177,7 @@ Then click the Mac in the list on your other computer. If it isn't there, look a
 - **While the Mac is locked,** the viewer reads **Locked**, and no key goes there. Somebody has to unlock the Mac at the Mac itself, then the picture comes back. A viewer of 0.3.0 to 0.4.1 reads **Starting** instead.
 - A Mac that nobody sits at usually turns its display off after a while and then wants the password. When that happens is in System Settings, Lock Screen. A longer time makes the Mac easier to reach, and easier to use for whoever walks by.
 - While somebody watches, the display stays on, and so the Mac doesn't lock itself. Disconnect when you are done.
+- While it is on and the Mac has power, the Mac doesn't go to sleep by itself. The display may, and so the Mac still locks itself.
 - A Mac that sleeps, or is closed, can't be reached, and Blood Moon can't wake it.
 - It shows one screen at a time, and only the desktop of the person who turned it on.
 - macOS asks again from time to time whether Blood Moon may go on recording the screen. Somebody has to answer at the Mac.

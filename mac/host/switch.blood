@@ -198,8 +198,15 @@ priv fn Switch.first(mut w: Switch, now: u64) needs { std.sys.Fs, Agent } {
 }
 
 priv fn Switch.stop(mut w: Switch, since: u64, now: u64) needs { std.sys.Fs, Agent } {
-    if wish(w.folder) != .Off && !put_off(w.folder) { return }
+    let written = wish(w.folder) == .Off || put_off(w.folder)
     let alive = is_running(w.folder)
+    // The host can't read that it is over, so launchd ends it. It stays "Stopping" until the wish is off too, or the next sign-in would share again.
+    if !written {
+        if now - since < GOODBYE_NS || now < w.not_before || (!alive && Agent.known() == .No) { return }
+        w.not_before = now + GOODBYE_NS
+        if Agent.unregister() && alive { w.forced = true }
+        return
+    }
     if alive && (now - since < GOODBYE_NS || now < w.not_before) { return }
     // Without anybody at it, it holds nothing but what it couldn't let go of. That outlives an orderly end too, and there is no next host to look.
     let may_hold = match status(w.folder) { .Some(s) => if alive { s.said is .Connected(_) || s.key_down } else { s.key_down && s.is_new(now) }, .None => alive }

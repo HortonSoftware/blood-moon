@@ -57,6 +57,8 @@ pub enum Said {
     /// The device's name, or nothing when Tailscale has none for it.
     Connected(str),
     NoEncoder,
+    /// The screen can be seen, but nothing can be pressed.
+    NoHands,
     /// The account of the other program, or nothing when nobody can say.
     PortTaken(str),
     /// Tailscale has another person's account now than when the switch was turned on.
@@ -144,6 +146,7 @@ pub fn MacHost.sharing(h: MacHost) -> Sharing {
             .Ready => out.line = "Ready while unlocked"
             .Connected(name) => out.line = if name == "" { "A device is connected" } else { "$name is connected" }
             .NoEncoder => { out.warns = true; out.line = "No video encoder found" }
+            .NoHands => { out.warns = true; out.line = "Keys don't work: turn off and on" }
             .PortTaken(who) => { out.warns = true; out.line = "${if who == "" { "Another program" } else { who.clone() }} uses port ${bloodmoon.product.PORT}" }
             .OtherAccount => { out.warns = true; out.line = "New Tailscale user: turn off and on" }
             .Failed => { out.warns = true; out.line = "Can't share: turn off and on" }

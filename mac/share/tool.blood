@@ -227,7 +227,7 @@ priv fn trial_entry(q: u64) -> u64 {
         let (port, bell) = with_job<(u16, u64)>(q) { mut j => (j.port, j.bell) }
         let .Some(life) = life else { with_job<()>(q) { mut j => j.over = .Some(0) }; return 0 }
         provide { LogFile(log_file(folder)), HostCare(folder, life), RightsInFile(folder), SystemAwake, MadeUpHome(folder), Anybody, bloodmoon.host.DoorHere } {
-            if may_work(folder, bell) {
+            if may_work(with_job<u64>(q) { mut j => j.crashes }, bell) {
                 let lost: Option<bloodmoon.app.Permission> = .None
                 while wait_for_rights(folder, bell, lost) {
                     provide { bloodmoon.sim.SimSource, NoEye, bloodmoon.mac.sight.MadeUpSight, bloodmoon.mac.hands.NotedMacInjector, bloodmoon.mac.hands.MacHands } { lost = share(port, bell) }
