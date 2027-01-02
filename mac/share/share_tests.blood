@@ -65,6 +65,7 @@ priv fn begun() -> bloodmoon.mac.host.Life needs { std.sys.Fs } fails { std.sys.
 priv fn said() -> Option<bloodmoon.app.Said> needs { std.sys.Fs } { if bloodmoon.mac.host.status(AT) is .Some(s) { .Some(s.said) } else { .None } }
 priv fn log_text() -> str needs { std.sys.Fs } { std.sys.Fs.read_text(log_file(AT)) ?? "" }
 
+@target(os: "macos")
 test "told to end with the wish on it gives 75, and with the wish off 0" {
     for (wish, code) in [(bloodmoon.mac.host.Wish.On, 75u8), (.Off, 0), (.Renew, 0)] {
         provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
@@ -83,6 +84,7 @@ test "told to end with the wish on it gives 75, and with the wish off 0" {
     }
 }
 
+@target(os: "macos")
 test "stopped in the menu bar it ends for good, and the wish is off" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
         let life = begun()?
@@ -95,6 +97,7 @@ test "stopped in the menu bar it ends for good, and the wish is off" {
     }
 }
 
+@target(os: "macos")
 test "a permission that is taken away ends the serving and not the host, and the switch says which" {
     for (screen, what) in [(true, bloodmoon.app.Permission.Screen), (false, .Keys)] {
         provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)), bloodmoon.mac.threads.Threads } {
@@ -118,6 +121,7 @@ test "a permission that is taken away ends the serving and not the host, and the
     }
 }
 
+@target(os: "macos")
 test "without a helper the switch says that nothing can be pressed, and a locked Mac is no fault" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
         let life = begun()?
@@ -145,6 +149,7 @@ test "without a helper the switch says that nothing can be pressed, and a locked
     }
 }
 
+@target(os: "macos")
 test "another Tailscale account shuts the port, and a moved address opens a new one" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
         let life = begun()?
@@ -169,6 +174,7 @@ test "another Tailscale account shuts the port, and a moved address opens a new 
     }
 }
 
+@target(os: "macos")
 test "after the socket broke the switch doesn't say ready until the port is open again" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
         let life = begun()?
@@ -187,6 +193,7 @@ test "after the socket broke the switch doesn't say ready until the port is open
     }
 }
 
+@target(os: "macos")
 test "after three crashes in a row the host only says that it failed, and an end in order begins anew" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)), bloodmoon.mac.threads.Threads } {
         let life = begun()?
@@ -203,6 +210,7 @@ test "after three crashes in a row the host only says that it failed, and an end
     }
 }
 
+@target(os: "macos")
 test "the log has no name, no address and no device" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, Played, LogFile(log_file(AT)) } {
         let life = begun()?
@@ -224,6 +232,7 @@ test "the log has no name, no address and no device" {
     }
 }
 
+@target(os: "macos")
 test "the host says that it is a Mac, and offers full colour only when the encoder has it" {
     for full in [false, true] {
         let s = settings_for(full)
@@ -231,6 +240,7 @@ test "the host says that it is a Mac, and offers full colour only when the encod
     }
 }
 
+@target(os: "macos")
 test "a log of a stranger who knocks for ever stays short" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, Steps, LogFile("/host.log") } {
         for _ in 0..5000u64 { HostLog.note("somebody was turned away: OtherUser") }
@@ -240,6 +250,7 @@ test "a log of a stranger who knocks for ever stays short" {
 }
 
 priv fn words_of(s: str) -> Vec<str> { s.split(" ") }
+@target(os: "macos")
 test "the program for the terminal does only what it was told exactly" {
     assert order_from(words_of("sim 5")) == .Some(Order { content: .Sim, seconds: 5, port: bloodmoon.product.PORT })
     assert order_from(words_of("clip=a.clip 5 4000 here")) == .Some(Order { content: .Clip, clip: "a.clip", seconds: 5, port: 4000, here: true })

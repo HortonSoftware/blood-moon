@@ -22,6 +22,7 @@ priv fn window(now: u64, version: str = "2.0.0", in_place: bool = true, place: s
 /// A host that lives and says this.
 priv fn says(at: u64, said: bloodmoon.app.Said, version: str = "2.0.0") needs { std.sys.Fs } { assert put_status(AT, Status { at, version: version.clone(), said: said.clone() }) }
 
+@target(os: "macos")
 test "without a wish nothing is shared" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -59,6 +60,7 @@ test "without a wish nothing is shared" {
     }
 }
 
+@target(os: "macos")
 test "a wish of off outlives a switch-off that broke in the middle" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -84,6 +86,7 @@ test "a wish of off outlives a switch-off that broke in the middle" {
     }
 }
 
+@target(os: "macos")
 test "a host that hangs is ended by force after five seconds, and only its end is off" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -144,6 +147,7 @@ test "off ends the host also when it can't be written down" {
     }
 }
 
+@target(os: "macos")
 test "stopped in the menu bar it stays off, and launchd forgets it" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -158,6 +162,7 @@ test "stopped in the menu bar it stays off, and launchd forgets it" {
     }
 }
 
+@target(os: "macos")
 test "each end has its code" {
     for e in [End.Unwished, .StoppedHere, .Mute] { assert e.code() == 0 }
     // Those that launchd has to start again.
@@ -180,6 +185,7 @@ test "each end has its code" {
     }
 }
 
+@target(os: "macos")
 test "when off can't be written after the stop in the menu bar, no wish is left" {
     provide { std.sim.SimDisk, std.sys.SimFs } {
         std.sys.Fs.make_dir_all(AT)?
@@ -194,6 +200,7 @@ test "when off can't be written after the stop in the menu bar, no wish is left"
     }
 }
 
+@target(os: "macos")
 test "an old status of a living host isn't off" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -217,6 +224,7 @@ test "an old status of a living host isn't off" {
     }
 }
 
+@target(os: "macos")
 test "half a status file counts as none" {
     for said in [bloodmoon.app.Said.Starting, .NoTailscale, .Ready, .Connected("Kitchen PC"), .Connected(""), .NoEncoder, .NoHands, .PortTaken("guest"), .OtherAccount, .Failed, .Missing(.Screen), .Missing(.Keys)] {
         for key_down in [true, false] {
@@ -232,6 +240,7 @@ test "half a status file counts as none" {
     assert status_from(odd.text()) is .Some(s) && s.said == .Connected("")
 }
 
+@target(os: "macos")
 test "a new version takes the old host's place, and only after launchd let go of it" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -260,6 +269,7 @@ test "a new version takes the old host's place, and only after launchd let go of
     }
 }
 
+@target(os: "macos")
 test "a key that may be down is named after an orderly end too, and when nobody is connected any more" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -286,6 +296,7 @@ test "a key that may be down is named after an orderly end too, and when nobody 
     }
 }
 
+@target(os: "macos")
 test "a host that can't be renewed isn't starting for ever" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -308,6 +319,7 @@ test "a host that can't be renewed isn't starting for ever" {
     }
 }
 
+@target(os: "macos")
 test "only the new version's own word counts after an update" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -327,6 +339,7 @@ test "only the new version's own word counts after an update" {
     }
 }
 
+@target(os: "macos")
 test "switched off under Login Items the window asks for that" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -338,6 +351,7 @@ test "switched off under Login Items the window asks for that" {
     }
 }
 
+@target(os: "macos")
 test "only a program that stays where it is can be shared from" {
     assert is_in_place("/Applications/Blood Moon.app/Contents/MacOS/Blood Moon", "/Users/a") && is_in_place("/Users/a/Applications/Blood Moon.app/Contents/MacOS/Blood Moon", "/Users/a")
     for p in ["/Volumes/Blood Moon/Blood Moon.app/Contents/MacOS/Blood Moon", "/private/var/folders/x/AppTranslocation/y/d/Blood Moon.app/Contents/MacOS/Blood Moon", "/Users/a/Downloads/Blood Moon.app/Contents/MacOS/Blood Moon", ""] { assert !is_in_place(p, "/Users/a") }

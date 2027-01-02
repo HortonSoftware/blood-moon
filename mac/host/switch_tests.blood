@@ -20,6 +20,7 @@ priv layer MadeUp: Launchd, Calls {
     fn answer(numbers: Vec<i64>, status: i64, gone: i64) { std.sync.Shared.with_mutex<Plan, ()>(p, { mut p => { p.answers = numbers.clone(); p.status = status; p.gone = gone } }) }
 }
 
+@target(os: "macos")
 test "each answer of launchd's is understood, and one that it kept makes room first" {
     provide { MadeUp, LaunchdAgent } {
         for (said, status, taken) in [
@@ -60,6 +61,7 @@ priv layer Tailscale: bloodmoon.who.LocalApi {
 }
 priv layer Silent: bloodmoon.who.LocalApi { fn get(_path: str) -> Vec<u8> fails { bloodmoon.who.NoAnswer } { fail .TooSlow } }
 
+@target(os: "macos")
 test "the owner is kept whole or not at all, and a closed Keychain isn't an empty one" {
     provide { Drawer, ChestKept } {
         assert OwnerKept.kept() == .None
@@ -98,6 +100,7 @@ priv layer MadeUpRights: Rights, Person {
     fn asked() -> Vec<bloodmoon.app.Permission> { std.sync.Shared.with_mutex<Answers, Vec<bloodmoon.app.Permission>>(a, { mut a => std.mem.replace(mut a.asked, [])}) }
 }
 
+@target(os: "macos")
 test "the person is asked once for each click, and never at a sign-in" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpRights } {
         std.sys.Fs.make_dir_all("/home")?
@@ -127,6 +130,7 @@ test "the person is asked once for each click, and never at a sign-in" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpRights } { let p = Permits.new(AT); assert p.round(0) == .Missing(.Screen) && Person.asked().is_empty() }
 }
 
+@target(os: "macos")
 test "a permission that came asks for a new process, but never for one after the other" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpRights } {
         std.sys.Fs.make_dir_all("/home")?
@@ -156,6 +160,7 @@ test "a permission that came asks for a new process, but never for one after the
     }
 }
 
+@target(os: "macos")
 test "the app in another place is registered again, as after an update" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -178,6 +183,7 @@ test "the app in another place is registered again, as after an update" {
     }
 }
 
+@target(os: "macos")
 test "what went wrong at the click is said, and the next click tries all of it again" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Nobody } {
         std.sys.Fs.make_dir_all("/home")?
@@ -215,6 +221,7 @@ test "what went wrong at the click is said, and the next click tries all of it a
     }
 }
 
+@target(os: "macos")
 test "hosts that die one after the other while they start aren't starting for ever" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -238,6 +245,7 @@ test "hosts that die one after the other while they start aren't starting for ev
     }
 }
 
+@target(os: "macos")
 test "a host that could only take its wish away was stopped, and the next window says so and writes it down" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -257,6 +265,7 @@ test "a host that could only take its wish away was stopped, and the next window
     }
 }
 
+@target(os: "macos")
 test "allowed again under Login Items, the host gets its time to start" {
     provide { std.sim.SimDisk, std.sys.SimFs, MadeUpAgent, Owner } {
         std.sys.Fs.make_dir_all("/home")?
@@ -270,6 +279,7 @@ test "allowed again under Login Items, the host gets its time to start" {
     }
 }
 
+@target(os: "macos")
 test "the window's log names nobody" {
     for said in [bloodmoon.app.Said.Connected("Kitchen PC"), .PortTaken("guest")] {
         let line = trace(bloodmoon.app.MacHost { wish: true, alive: true, said: .Some(said.clone()) })

@@ -2,6 +2,7 @@ namespace bloodmoon.mac.app
 
 priv fn on(major: u32, minor: u32) -> bloodmoon.app.MacOs { bloodmoon.app.MacOs { major, minor } }
 
+@target(os: "macos")
 test "each permission leads to its page, and from macOS 27.3 on not to the one that took the old name" {
     for v in [on(15, 0), on(26, 4), on(27, 2), on(27, 3), on(28, 0)] {
         assert settings_page(.Background, v) is .None
@@ -32,6 +33,7 @@ priv fn lines(mail: u64) -> Vec<str> {
     } })
 }
 
+@target(os: "macos")
 test "a click reaches the switch, and off is written before the window can close" {
     let mail = bloodmoon.desk.open_mail(0)
     let click = new_click()
