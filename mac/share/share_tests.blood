@@ -196,8 +196,9 @@ priv fn words_of(s: str) -> Vec<str> { s.split(" ") }
 test "the program for the terminal does only what it was told exactly" {
     assert order_from(words_of("sim 5")) == .Some(Order { content: .Sim, seconds: 5, port: bloodmoon.product.PORT })
     assert order_from(words_of("clip=a.clip 5 4000 here")) == .Some(Order { content: .Clip, clip: "a.clip", seconds: 5, port: 4000, here: true })
+    assert order_from(words_of("sim 5 4000 own")) == .Some(Order { content: .Sim, seconds: 5, port: 4000, own: true })
     assert order_from(words_of("screen 5 4000 inject")) == .Some(Order { content: .Screen, seconds: 5, port: 4000, inject: true })
-    for bad in ["sim", "sim 0", "sim x", "sim 5 0", "sim 5 70000", "sim 5 inject", "screen 5 here", "screen 5 4000 5000", "film 5", "sim 99999999"] { assert order_from(words_of(bad)) is .None }
+    for bad in ["sim", "sim 0", "sim x", "sim 5 0", "sim 5 70000", "sim 5 inject", "screen 5 here", "screen 5 own", "sim 5 own here", "screen 5 4000 5000", "film 5", "sim 99999999"] { assert order_from(words_of(bad)) is .None }
 }
 
 // ---- With a viewer, over this Mac's own network

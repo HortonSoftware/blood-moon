@@ -1,0 +1,37 @@
+/// lookproof SECONDS PORT ADDRESS
+///
+/// Looks at the made-up picture that `mac/shareproof` shares with `sim`. No window, no key, and no port that is open to others. It prints the session's news and numbers, and ends with 0 when pictures came.
+namespace bloodmoon.win.lookproof
+
+priv layer NoActs: bloodmoon.seams.ViewerInput { fn poll() -> Option<bloodmoon.seams.ViewerAct> { .None } }
+/// It says how long it has been running with each piece of news.
+priv layer Until(began_us: u64, end_us: u64): bloodmoon.view.Watcher needs { bloodmoon.seams.PacketClock, std.sys.Stdio } {
+    fn should_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us }
+    fn hear(news: bloodmoon.view.News) { std.sys.Stdio.eprintln("look: ${(bloodmoon.seams.PacketClock.now_us() - began_us) / 1000} ms $news") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, bloodmoon.win.capture.Win, bloodmoon.win.net.Sock, bloodmoon.win.capture.WinClock } {
+        let words = std.os.args()
+        if words.len() != 3 { std.sys.Stdio.eprintln("lookproof SECONDS PORT ADDRESS"); return 2 }
+        let seconds: Option<u64> = try std.num.parse_u64(words[0])
+        let port: Option<u64> = try std.num.parse_u64(words[1])
+        let address: Option<std.sys.Ipv4Addr> = try std.sys.Ipv4Addr.parse(words[2])
+        let (.Some(seconds), .Some(port), .Some(ip)) = (seconds, port, address) else { return 2 }
+        if seconds == 0 || seconds > 86_400 || port == 0 || port > 65_535 { return 2 }
+        let .Ok(bytes) = try std.sys.Random.bytes(8) else { return 1 }
+        let seed: u64 = 0
+        for b in bytes { seed = (seed << 8) | b.to_u64() }
+        let at = std.sys.SocketAddr.v4(ip, port.to_u16())
+        let settings = bloodmoon.session.ViewerSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), largest: bloodmoon.picture.Size { width: 1920, height: 1080 } }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        try {
+            provide { bloodmoon.win.net.HostNet(at), bloodmoon.sim.SimSink, NoActs, Until(now, now + seconds * 1_000_000) } {
+                let r = bloodmoon.view.watch(settings, at, seed, 1000)?
+                let n = bloodmoon.sim.SinkControl.decoded().len()
+                std.sys.Stdio.eprintln("${r.text()}look: $n pictures")
+                if n == 0 { 1 } else { 0 }
+            }
+        } catch { _ => { std.sys.Stdio.eprintln("look: no connection"); 1 } }
+    }
+}

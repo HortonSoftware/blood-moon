@@ -1,12 +1,13 @@
 /// The same host as a program for the terminal, for trying it out: `mac/shareproof`. No other program calls `tool`. It ends by itself, asks the person for nothing, and shares nothing that wasn't named:
 ///
-///     share sim SECONDS [PORT] [here]             a made-up picture that only `look` and `mac/view count` understand
-///     share clip=FILE SECONDS [PORT] [here]       a recorded HEVC clip, for any viewer
+///     share sim SECONDS [PORT] [here | own]            a made-up picture that only `look` and `mac/view count` understand
+///     share clip=FILE SECONDS [PORT] [here | own]      a recorded HEVC clip, for any viewer
 ///     share screen SECONDS [PORT] [inject]        THIS MAC'S SCREEN. With `inject` THE VIEWER PRESSES REAL KEYS HERE. Without the permissions it ends with 3
-///     share look SECONDS PORT                     a viewer on this Mac, for `here` and `trial`. It shows nothing and counts
+///     share look SECONDS PORT [ADDRESS]           a viewer for `sim` at ADDRESS (IPv4), or at 127.0.0.1. It shows nothing and counts. On Windows it is `win/lookproof`
 ///     share trial FOLDER PORT                     a whole host with its files in FOLDER, as launchd would start it, with a made-up picture. See `try.sh`
 ///
 /// It listens at this Mac's Tailscale address and lets in only the devices of the same person. `here` and `trial` listen at 127.0.0.1, where only this Mac is, and let in whoever comes.
+/// `own` listens at the Tailscale address and lets in this Mac alone, which the real rule refuses.
 /// What a viewer presses is thrown away, unless there is `inject`.
 namespace bloodmoon.mac.share
 
@@ -19,7 +20,7 @@ pub shareable extern service ToolEntry {
 @derive(Copy, Eq, Show)
 priv enum Content { Sim, Clip, Screen }
 @derive(Eq, Show)
-priv struct Order { content: Content, clip: str = "", seconds: u64, port: u16, here: bool = false, inject: bool = false }
+priv struct Order { content: Content, clip: str = "", seconds: u64, port: u16, here: bool = false, own: bool = false, inject: bool = false }
 
 /// The most seconds: this isn't for every day.
 priv const MOST_SECONDS: u64 = 86_400
@@ -35,13 +36,15 @@ priv fn order_from(words: Vec<str>) -> Option<Order> {
     for i in 2..words.len() {
         match words[i] {
             "here" => o.here = true
+            "own" => o.own = true
             "inject" => o.inject = true
             word => { if i != 2 { return .None }; o.port = number(word, 65_535)?.to_u16() }
         }
     }
     // Nobody may press keys on a screen that they can't see, and whoever else uses this Mac gets neither the one nor the other.
     if o.inject && o.content != .Screen { return .None }
-    if o.here && o.content == .Screen { return .None }
+    if (o.here || o.own) && o.content == .Screen { return .None }
+    if o.here && o.own { return .None }
     .Some(o)
 }
 priv fn number(word: str, most: u64) -> Option<u64> {
@@ -61,9 +64,12 @@ pub fn tool() -> u8
     if words.len() == 3 && first == "trial" {
         return host_in(words[1], (number(words[2], 65_535) ?? 0).to_u16(), ToolEntry.trial())
     }
-    if words.len() == 3 && first == "look" { return look_here(number(words[1], MOST_SECONDS) ?? 0, (number(words[2], 65_535) ?? 0).to_u16()) }
+    if (words.len() == 3 || words.len() == 4) && first == "look" {
+        let .Ok(ip) = try std.sys.Ipv4Addr.parse(words.get_cloned(3) ?? "127.0.0.1") else { return 2 }
+        return look_at(number(words[1], MOST_SECONDS) ?? 0, std.sys.SocketAddr.v4(ip, (number(words[2], 65_535) ?? 0).to_u16()))
+    }
     let .Some(o) = order_from(words) else {
-        std.sys.Stdio.eprintln("share sim|clip=FILE|screen SECONDS [PORT] [here] [inject] | look SECONDS PORT | trial FOLDER PORT")
+        std.sys.Stdio.eprintln("share sim|clip=FILE|screen SECONDS [PORT] [here | own] [inject] | look SECONDS PORT [ADDRESS] | trial FOLDER PORT")
         return 2
     }
     // Only looked at. Whoever wants it gives the permission to the terminal by hand.
@@ -100,6 +106,13 @@ priv layer RightsGiven: bloodmoon.mac.host.Rights {
 
 /// Everybody. Only for 127.0.0.1, where nobody but this Mac calls.
 priv layer Anybody: bloodmoon.seams.Door { fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission { if caller is .V4(ip) && ip.octets()[0] == 127 { .Allowed { device: "nAnybodyCNTRL" } } else { .Refused(.OtherUser) } } }
+
+/// This Mac alone, by the address that the real Tailscale gives it.
+priv layer OnlyThisMac: bloodmoon.seams.Door needs { bloodmoon.mac.door.HomeDesk } {
+    fn admit(caller: std.sys.IpAddr) -> bloodmoon.seams.Admission {
+        if caller is .V4(ip) && bloodmoon.mac.door.HomeDesk.seen().1.address == .Some(ip) { .Allowed { device: "nThisMacCNTRL" } } else { .Refused(.OtherUser) }
+    }
+}
 
 /// Tailscale as a file tells it: `home` in `folder` says `other` or `gone`, and else this Mac has 127.0.0.1 and is the owner's. Without a folder it always is.
 priv layer MadeUpHome(folder: str): bloodmoon.mac.door.HomeDesk needs { std.sys.Fs } {
@@ -153,7 +166,11 @@ priv fn dev_entry(q: u64) -> u64 {
                         .Some(owner) => {
                             // A device that is blocked for the real host is blocked here too.
                             let blocks = provide { std.sys.SystemEnv } { "${bloodmoon.mac.host.folder(std.sys.Env.var("HOME") ?? "")}/blocked.txt" }
-                            try { provide { bloodmoon.mac.door.DoorThread(bell, owner, blocks) } { dev_share(o, bell, lock, front, program) } }
+                            try {
+                                provide { bloodmoon.mac.door.DoorThread(bell, owner, blocks) } {
+                                    if o.own { provide { OnlyThisMac, bloodmoon.host.DoorHere } { dev_share(o, bell, lock, front, program) } } else { dev_share(o, bell, lock, front, program) }
+                                }
+                            }
                             catch { bloodmoon.mac.door.NoThread { .. } => 1 }
                         }
                     }
@@ -230,14 +247,14 @@ priv layer LookFor(end_us: u64): bloodmoon.view.Watcher needs { bloodmoon.seams.
     fn should_stop() -> bool { bloodmoon.seams.PacketClock.now_us() >= end_us }
     fn hear(news: bloodmoon.view.News) { std.sys.Stdio.eprintln("look: $news") }
 }
-priv fn look_here(seconds: u64, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.mac.net.Sock } {
+priv fn look_at(seconds: u64, at: std.sys.SocketAddr) -> u8 needs { std.sys.Stdio, std.sys.Random, bloodmoon.seams.PacketClock, bloodmoon.mac.net.Sock } {
     let .Some(seed) = random_number() else { return 1 }
-    let at = std.sys.SocketAddr.localhost(port)
     let settings = bloodmoon.session.ViewerSettings { codecs: bloodmoon.wire.CodecSet.new().with(.Hevc420), largest: bloodmoon.picture.Size { width: 1920, height: 1080 } }
     try {
         provide { bloodmoon.mac.net.MacNet(at), bloodmoon.sim.SimSink, NoActs, LookFor(bloodmoon.seams.PacketClock.now_us() + seconds * 1_000_000) } {
-            let _ = bloodmoon.view.watch(settings, at, seed, 1000)?
+            let r = bloodmoon.view.watch(settings, at, seed, 1000)?
             let n = bloodmoon.sim.SinkControl.decoded().len()
+            std.sys.Stdio.eprintln(r.text())
             std.sys.Stdio.eprintln("look: $n pictures")
             if n == 0 { 1 } else { 0 }
         }
