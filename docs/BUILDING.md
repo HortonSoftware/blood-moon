@@ -108,8 +108,10 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/hands`, `mac/sight` | `bloodmoon.mac.hands`, `bloodmoon.mac.sight` | Sharing a Mac, see [MACHOST.md](MACHOST.md): what the viewer's keys and mouse are there, and when nothing may be pressed or seen | done. A real lock was never tried |
 | `mac/inject` | `bloodmoon.mac.inject` | Sharing a Mac: presses the keys, and the helper that lets go of them when the host is gone | done, and never pressed a real key |
 | `mac/injectproof` | `bloodmoon.mac.injectproof` | Not shipped: host and helper as real processes that press nothing. `mac/injectproof/try.sh` | done |
+| `mac/share` | `bloodmoon.mac.share` | Sharing a Mac: what the host and the helper do, for `mac/app` | not proven with a real screen or real keys |
+| `mac/shareproof` | `bloodmoon.mac.shareproof` | Not shipped: `mac/share` in a terminal, with a made-up picture, a clip or the screen. `mac/shareproof/try.sh` | done |
 | `mac/door` | `bloodmoon.mac.door` | Sharing a Mac: the thread that asks Tailscale who is calling | done, no yes for a second device was seen yet |
-| `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | the program is missing |
+| `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | built, launchd was never asked |
 | `mac/capture` | `bloodmoon.mac.capture` | Sharing a Mac: screens, pictures and pointer | built, not run with a real picture |
 | `mac/capproof` | `bloodmoon.mac.capproof` | Not shipped: counts the real screen's pictures and their times | needs the permission |
 | `mac/encode` | `bloodmoon.mac.encode` | Sharing a Mac: VideoToolbox, and everything together as a `HostSource` | built, not tried with a real screen |

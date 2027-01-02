@@ -1,7 +1,7 @@
 # Sharing a Mac
 
-**State: the first round is built** (section 10): the shared code, keys and hands, frames, the rule for callers, the switch with its files. All of it was tested with made-up parts only, on one Mac. **No Mac has been shared yet:**
-nothing of ours has captured a real screen, pressed a real key or been started by launchd as the host, and a release shows no switch (`bloodmoon.app.MACS_SHARE` is false until step R works).
+**State: every part is built and joined** (section 10), and the switch is in the app (`bloodmoon.app.MACS_SHARE` is true). It was tested with made-up parts and, as real processes, with a made-up picture on one Mac. **No Mac has been shared yet:**
+nothing of ours has captured a real screen, pressed a real key or been started by launchd as the host. What section 12 leaves open falls on the safe side: nothing is shown and nothing pressed.
 **(Mac)** marks what only a Mac can prove. *(memory)* marks what nobody looked up. *(study)* marks a page that was read for this design but not opened a second time.
 
 The goal: a Mac with Apple silicon and macOS 15 or later can be shared as a Windows PC can, and the Windows app and the Mac app both see and use it. The same rule says who may
@@ -51,7 +51,7 @@ The app's own executable. `launchd` starts it a second time as the **host**, whi
 - **Two hosts can't run:** the second one finds `running` held and ends with 75, so launchd tries again when the first one was only just ending. It couldn't take the address and port either. No `SO_REUSEADDR`, no `SO_REUSEPORT`. When the port is taken, the switch says so as a warning, with the other program's account if it can be found out, and never
   "Starting". See "another account" in section 11.
 
-**Four small files** in `~/Library/Application Support/bloodmoon`, which only the person may read, each replaced in one step:
+**Small files** in `~/Library/Application Support/bloodmoon`, which only the person may read, each replaced in one step:
 
 | File | Written by | Says |
 |---|---|---|
@@ -59,12 +59,19 @@ The app's own executable. `launchd` starts it a second time as the **host**, whi
 | `status` | the host, at each change and every second | When, by the clock that all processes share since the Mac was started; its version; how it is, which permission is missing; whether a key may still be down. Half a file counts as none, and a time from the future as old |
 | `running` | the host | Nothing. The host holds a lock on it as long as it lives, and the system takes the lock away with the process. Looking takes no lock. What can't be found out counts as alive |
 | `registered` | the window | The version that launchd was given last, for the update |
+| `trouble` | the host | How many starts in a row had no orderly end, and for which writing of `wish` |
+| `host.log` | the host | What happened, for the person to send. No name, no address, no device, no key. At 256 KB it becomes `host.log.old` |
 
 `blocked.txt` is next to them, in the form of `pkg/who/blocks.blood`.
 
 - **The wish is the truth, and not whether launchd knows the host.** The host reads it before it opens the socket, and in every round. So a switch-off that breaks in the middle stays off: an agent that is still registered starts at the next sign-in, reads `off`
   and ends.
 - **How the host begins:** read the wish, take `running`, write a `status` at once, and only then open the socket. One that can't write its `status` shares nothing and ends with 0.
+- **After three crashes in a row** the host keeps its port shut and says `Failed`, until the person switches off and on. launchd would start it every 10 seconds for ever. An orderly end, 10 minutes of life or a new `wish` begins the count anew.
+- **A permission is taken away, or this Mac changes to another Tailscale account, while it is shared:** goodbye, let go, the port is shut, and the host lives on and says which. The account is asked every 15 seconds, and its owner's coming back opens the port again. A permission that is back counts for a new
+  process: 75, at the soonest 60 seconds later where macOS never said no to a new one.
+- **A `status` that can't be written while the host lives** grows old, and the window says "Doesn't answer". Sharing goes on, because the wish and launchd still reach the host.
+- **Idle sleep** is held off while the port is open and the Mac has power from outside.
 - **How the host ends.** Always: goodbye, let go, a last `status`, then the exit code. Without that last one the window still believes the key that was down a second before.
 
 | Why | Code | launchd |
@@ -75,6 +82,7 @@ The app's own executable. `launchd` starts it a second time as the **host**, whi
 | SIGTERM while it isn't: signing out, switched off under Login Items, or macOS's "Quit & Reopen" after a permission | 75 | is ending it for good in the first two, and starts it again after the third |
 | A permission has just been given, so a new process is needed | 75 | starts it again, after up to 10 seconds |
 | Another host holds `running` | 75 | the same |
+| `running` can't be opened, or the first `status` can't be written | 0 | leaves it |
 
 - **When `off` can't be written** after the stop in the menu bar, for example on a full disk, the host removes `wish` instead, which needs no room, and ends with 0. A missing wish counts as `off`, so nothing is shared at the next sign-in. A missing `wish` beside a `status` happens in no other way, so the next
   window says that sharing was stopped and that this couldn't be saved, and writes `off`. If it can't be removed either, the next host can't write its `status` and ends. What is left: a folder that refuses both and takes writes again before the next sign-in.
@@ -86,8 +94,8 @@ The app's own executable. `launchd` starts it a second time as the **host**, whi
   `renew`, wait for `running`, `unregister(completionHandler:)`, wait for its answer (only then is it safe, says the header), `on`, `register()`, and only the new version's own `status` counts. Broken off in the middle, the next start of the window does it again.
 - **Only an app in `/Applications` or the person's own `Applications` can be shared from.** Else the switch says "First move it to Applications": launchd would remember a path that goes away, as from a disk image or the downloads.
 
-`mac/share` comes first: one program in a terminal that ends by itself, as `win/share` is for Windows (`win/share/share.blood:208`). It shares a made-up picture or the screen, and only notes the input unless it was
-started with `--inject`. Everything but sections 2 and 8 can be proven with it.
+`mac/share` holds what the host and the helper do. The app's program calls `be_host` and `be_helper`, both with `provide { Role }`. `mac/shareproof` is the same for a terminal: it ends by itself, asks nobody for a permission, and shares a made-up picture, a clip or the screen. It only notes the input unless it was
+started with `inject`. Its `trial` is a whole host with its permissions, its owner and its Tailscale in files of a folder, for `mac/shareproof/try.sh`.
 A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC (`pkg/sim/ends.blood:12,70`), so only `SimSink` takes it, and with it `mac/view count` (`mac/view/view.blood:174`). For a real viewer there is `ClipSource`, below.
 
 ## 3. The parts
@@ -107,7 +115,8 @@ A made-up picture is one of two. `SimSource` sends counting numbers and not HEVC
 | `mac/sight` | Whether the screen may be seen and keys pressed now. Reading the signs is pure | pure, and asking is system | built. A real lock was never tried |
 | `mac/inject` | The real injector and the helper, alone, so that no test can press a key by mistake | system | built. The helper was tried with real processes (`mac/injectproof`), and no real key was ever pressed |
 | `pkg/sim` | `ClipSource`: a recorded clip as a screen | pure | built |
-| `mac/share` | The first program | joins | N1 |
+| `mac/share` | The host and the helper as the app's program starts them | joins | built. Proven with made-up pictures, and never with the real screen, the real keys or launchd |
+| `mac/shareproof` | The same in a terminal. Not shipped | joins | built |
 | `mac/host` | The host as launchd starts it. Built: the files, why it ends (`Life`, `End`), and the window's side (`Switch`). Missing: the program, `Agent` with SMAppService, `OwnerKeep` with the Keychain | joins | R |
 | `mac/bundle`, `apps/app`, `mac/app` | plist, switch, words | joins | built, and held back. `mac/app` doesn't run `Switch` yet |
 
@@ -684,9 +693,9 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 
 | What | Today | Who builds it |
 |---|---|---|
-| 75 after a SIGTERM while the wish isn't `off` | `End.Told` is 0, and the test "each end has its code" says so | R |
-| `off` can't be written after the stop in the menu bar | `Life.end` doesn't look whether it worked | R |
-| A host that can't write its `status` doesn't share; the last `status` after the goodbye | There is no program yet | R |
+| 75 after a SIGTERM while the wish isn't `off` | Built | R |
+| `off` can't be written after the stop in the menu bar | Built | R |
+| A host that can't write its `status` doesn't share; the last `status` after the goodbye | Built | R |
 | 2 seconds over a whole round of questions | Built | I |
 
 ### 2. On a Mac, at the same time
@@ -707,11 +716,11 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 
 | Step | Proven by | Needs |
 |---|---|---|
-| N1. `mac/share` with `SimSource` | `mac/share`, which says `computer: .Mac`: "a viewer on this Mac sees the pattern", with `SimSink` and a made-up `Door`, because the real one refuses this computer (`pkg/who/who.blood:52-54`). Then `mac/view count` from another Mac, if there is one | G, H, I |
-| N2. `mac/share` with `ClipSource` | The Mac app 0.4.0 and the Windows app 0.4.0 over Tailscale: **the list shows the Mac as open**, and the clip moves | N1, X |
-| O. Stop `mac/share` for 4 seconds | The same session goes on | N2 |
-| P. The real screen, input noted | Windows viewer 0.4.0: picture, pointer, screens, loss, and a display that was asleep | N2, J, K, M, 0.6 |
-| Q. `--inject` | By hand in a test account: the table of section 6 from a PC and from a Mac. Command+C of the Mac app 0.4.0 in a terminal. Ctrl+C right after changing between a terminal and another program | P, B, C, L, 0.5 |
+| N1. `mac/share` with `SimSource` | `mac/share`, which says `computer: .Mac`: "a viewer on this Mac sees the pattern", with `SimSink` and a made-up `Door`, because the real one refuses this computer (`pkg/who/who.blood:52-54`). Then `mac/view count` from another Mac, if there is one. **Built**, and both on one Mac over 127.0.0.1. Another Mac wasn't tried | G, H, I |
+| N2. `mac/share` with `ClipSource` | The Mac app 0.4.0 and the Windows app 0.4.0 over Tailscale: **the list shows the Mac as open**, and the clip moves. **Built:** "a viewer on this Mac can read the clip". Not tried over Tailscale | N1, X |
+| O. Stop `mac/share` for 4 seconds | The same session goes on. **Done** on 127.0.0.1 by `mac/shareproof/try.sh` | N2 |
+| P. The real screen, input noted | Windows viewer 0.4.0: picture, pointer, screens, loss, and a display that was asleep. Built, never run | N2, J, K, M, 0.6 |
+| Q. `--inject` | By hand in a test account: the table of section 6 from a PC and from a Mac. Command+C of the Mac app 0.4.0 in a terminal. Ctrl+C right after changing between a terminal and another program. Built, never run | P, B, C, L, 0.5 |
 | R. Agent, switch, permissions, lock, crash | Signed build: each row of sections 8 and 9 by hand, on 15, 26 and 27.3. `MACS_SHARE` becomes true only when all of it works. Also: an update while sharing; switched on again after launchd kept an agent whose host was gone; the window closed in the middle of switching off; stopped in the menu bar, then a new sign-in; Shift held, the host frozen, switched off; the port taken by another account | Q, F, 0.2, 0.3 |
 | S. Version 5 in the apps | New and old viewers with new and old hosts: the table of section 4 | R, A2 |
 | T. 4:4:4 | `mac/encode`: "full colour is offered only when the encoder proved it". Loss with and without long-term frames, measured | P |

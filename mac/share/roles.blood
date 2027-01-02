@@ -1,13 +1,168 @@
 /// The two roles of the app's program that open no window. `mac/app` calls one of them, before anything of `ui` is touched, and returns what it gives:
 ///
-///     if args[0] == bloodmoon.mac.host.WORD { return bloodmoon.mac.share.be_host() }
-///     if args[0] == bloodmoon.mac.inject.HELPER_WORD { return bloodmoon.mac.share.be_helper() }
+///     if args[0] == bloodmoon.mac.host.WORD { return provide { bloodmoon.mac.share.Role } { bloodmoon.mac.share.be_host() } }
+///     if args[0] == bloodmoon.mac.inject.HELPER_WORD { return provide { bloodmoon.mac.share.Role } { bloodmoon.mac.share.be_helper() } }
 ///
-/// Both need nothing provided and read the program's own words themselves.
+/// Both read the program's own words themselves and make all that they need. That is why each goes through a `@c_fn`, called as C calls it: only that and `main` may open `std.Unsafe`.
 namespace bloodmoon.mac.share
 
 /// The host, as launchd starts it. The code tells launchd whether to start it again: see `bloodmoon.mac.host.End`.
-pub fn be_host() -> u8 { 0 }
+pub fn be_host() -> u8 needs { Role } { Role.host(0).to_u8() }
+@c_fn("bloodmoon_mac_share_role_host")
+priv fn host_role(_unused: u64) -> u64 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.Unsafe, Own, HostEntry, bloodmoon.mac.threads.Threads, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System, bloodmoon.mac.decode.HostTime,
+        bloodmoon.mac.decode.MacClock
+    } {
+        // Without a home there is no wish.
+        let .Some(home) = std.sys.Env.var("HOME") else { return bloodmoon.mac.host.End.Unwished.code().to_u64() }
+        host_in(bloodmoon.mac.host.folder(home), bloodmoon.product.PORT, HostEntry.host()).to_u64()
+    }
+}
 
 /// The helper, as the host starts it.
-pub fn be_helper() -> u8 { 2 }
+pub fn be_helper() -> u8 needs { Role } { Role.helper(0).to_u8() }
+@c_fn("bloodmoon_mac_share_role_helper")
+priv fn helper_role(_unused: u64) -> u64 {
+    provide {
+        std.sys.SystemEnv, std.Unsafe, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Keys, bloodmoon.mac.sight.System, bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock
+    } {
+        let words = std.os.args()
+        if words.len() != 2 { return 2 }
+        let host = std.num.parse_u64(words[1]) ?? 0
+        if host == 0 || host > 0x7FFF_FFFF { return 2 }
+        bloodmoon.mac.inject.be_helper(host.to_i32())
+        0
+    }
+}
+
+pub extern service Role {
+    fn host(unused: u64) -> u64 = "bloodmoon_mac_share_role_host"
+    fn helper(unused: u64) -> u64 = "bloodmoon_mac_share_role_helper"
+}
+@target(os: "macos")
+priv shareable extern service HostEntry { @c_symbol("bloodmoon_mac_share_host") fn host() -> std.ffi.CFn<fn(u64) -> u64> }
+
+/// How the host begins: the wish, the hold, a first status, and only then anything of the system. `serving` is the thread that does the rest.
+priv fn host_in(folder: str, port: u16, serving: std.ffi.CFn<fn(u64) -> u64>) -> u8
+    needs {
+        std.sys.Fs, std.sys.Clock, std.sys.Process, std.Unsafe, Own, bloodmoon.mac.threads.Threads, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System,
+        bloodmoon.seams.PacketClock
+    } {
+    let .Some(life) = bloodmoon.mac.host.Life.begin(folder) else { return bloodmoon.mac.host.End.Unwished.code() }
+    let held = match (try bloodmoon.mac.host.hold_or_why(folder)) {
+        .Ok(held) => move held
+        .Err(.Taken) => return bloodmoon.mac.host.End.Second.code()
+        .Err(.NoFile) => return bloodmoon.mac.host.End.Mute.code()
+    }
+    // A program that another one starts hears of a broken pipe by an error, and not by its death.
+    std.sys.Process.ignore_sigpipe()
+    let code = provide { LogFile(log_file(folder)) } { serve_in(folder, port, serving, life) }
+    held.drop()
+    code
+}
+priv fn log_file(folder: str) -> str { "$folder/host.log" }
+
+priv fn serve_in(folder: str, port: u16, serving: std.ffi.CFn<fn(u64) -> u64>, life: bloodmoon.mac.host.Life) -> u8
+    needs {
+        std.sys.Fs, std.sys.Clock, std.sys.Process, std.Unsafe, Own, bloodmoon.mac.threads.Threads, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System, HostLog
+    } {
+    HostLog.note("begins, version ${bloodmoon.product.VERSION}")
+    if !bloodmoon.mac.host.put_status(folder, now_status(.Starting, false)) {
+        HostLog.note("the status can't be written, so nothing is shared")
+        return bloodmoon.mac.host.End.Mute.code()
+    }
+    let program: Option<str> = try std.sys.Process.self_path()
+    let job = Job { folder: folder.clone(), port, program: program ?? "", life: .Some(life.clone()) }
+    on_two_threads(serving, move job) ?? {
+        HostLog.note("no thread")
+        let _ = bloodmoon.mac.host.put_status(folder, now_status(.Failed, false))
+        bloodmoon.mac.host.End.Mute.code()
+    }
+}
+
+/// Counts this start. False after too many crashes: then it has waited here until the person switched off.
+priv fn may_work(folder: str, bell: u64) -> bool needs { Care, HostLog, std.sys.Fs, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    let crashes = count_start(folder)
+    if crashes != 0 { HostLog.note("the last one ended in no order, $crashes in a row") }
+    if crashes < MOST_CRASHES { return true }
+    stay_failed(bell)
+    false
+}
+/// The last status, and then the first thread hears that it is over. Only the first time counts.
+priv fn finish(q: u64) needs { Own, Care } {
+    if with_job<bool>(q, { mut j => j.over is .Some(_) }) { return }
+    let code = Care.last()
+    with_job<()>(q) { mut j => j.over = .Some(code) }
+}
+
+/// Whose Mac this is. `.None` when it is time to end.
+priv fn wait_for_owner(bell: u64) -> Option<bloodmoon.who.Owner>
+    needs { bloodmoon.mac.host.OwnerKept, Care, HostLog, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    let told = false
+    loop {
+        match bloodmoon.mac.host.OwnerKept.kept() {
+            .Owner(o) => return .Some(o)
+            kept => {
+                if !told { HostLog.note(if kept == .Closed { "the owner can't be read" } else { "no owner is kept" }) }
+                told = true
+                Care.say(.Failed)
+            }
+        }
+        if rest(bell, PORT_US) { return .None }
+    }
+}
+
+/// The real host, on the thread that serves. Its parts for the screen and the keys are only made once the permissions are there.
+@target(os: "macos")
+@c_fn("bloodmoon_mac_share_host")
+priv fn host_entry(q: u64) -> u64 {
+    provide {
+        std.Unsafe, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, Own, bloodmoon.mac.threads.Threads, bloodmoon.mac.net.HostSock, bloodmoon.mac.door.Entry,
+        bloodmoon.mac.decode.HostTime, bloodmoon.mac.decode.MacClock, bloodmoon.mac.host.Cg, bloodmoon.mac.host.Keys,
+        bloodmoon.mac.capture.Apple, bloodmoon.mac.capture.Kit, bloodmoon.mac.capture.PointerKit, bloodmoon.mac.encode.Apple, bloodmoon.mac.sight.System, bloodmoon.mac.inject.Lines,
+        bloodmoon.mac.inject.Keys, bloodmoon.mac.inject.Apps, JobSignals(q)
+    } {
+        let (folder, program, life) = with_job<(str, str, Option<bloodmoon.mac.host.Life>)>(q) { mut j => (j.folder.clone(), j.program.clone(), j.life.clone()) }
+        let (port, bell, lock, front) = with_job<(u16, u64, u64, u64)>(q) { mut j => (j.port, j.bell, j.lock, j.front) }
+        let .Some(life) = life else { with_job<()>(q) { mut j => j.over = .Some(0) }; return 0 }
+        provide {
+            LogFile(log_file(folder)), HostCare(folder, life), bloodmoon.mac.host.SystemRights(program.clone()), SystemAwake,
+            bloodmoon.mac.host.LoginKeychain(bloodmoon.mac.host.chest_name()), bloodmoon.mac.host.ChestKept
+        } {
+            if may_work(folder, bell) && wait_for_owner(bell) is .Some(owner) {
+                try {
+                    provide { bloodmoon.mac.door.DoorThread(bell, owner, "$folder/blocked.txt") } {
+                        let lost: Option<bloodmoon.app.Permission> = .None
+                        while wait_for_rights(folder, bell, lost) {
+                            lost = share_screen(port, bell, lock, front, program)
+                            if Care.round() { break }
+                        }
+                        // Before the door's end: that one may wait for a question to Tailscale, and the window waits only five seconds.
+                        finish(q)
+                    }
+                } catch { bloodmoon.mac.door.NoThread { code } => { HostLog.note("no thread for the door, code $code"); stay_failed(bell) } }
+            }
+            finish(q)
+        }
+    }
+    0
+}
+
+/// The real screen and the real hands. `program` is the one that becomes the helper.
+priv fn share_screen(port: u16, bell: u64, lock: u64, front: u64, program: str) -> Option<bloodmoon.app.Permission>
+    needs {
+        std.Unsafe, bloodmoon.seams.PacketClock, bloodmoon.seams.Doorman, bloodmoon.mac.door.HomeDesk, Care, bloodmoon.mac.host.Rights, Awake, HostLog, bloodmoon.mac.net.HostSock,
+        bloodmoon.mac.threads.Threads, std.sys.Random,
+        bloodmoon.mac.capture.Apple, bloodmoon.mac.capture.Kit, bloodmoon.mac.capture.PointerKit, bloodmoon.mac.encode.Apple, bloodmoon.mac.sight.System, bloodmoon.mac.inject.Lines,
+        bloodmoon.mac.inject.Keys, bloodmoon.mac.inject.Apps
+    } {
+    provide {
+        bloodmoon.mac.sight.SystemSession, bloodmoon.mac.sight.SystemSight(bloodmoon.mac.sight.System.me(), lock), bloodmoon.mac.capture.SystemScreens,
+        bloodmoon.mac.capture.ScreenCapture(bell), bloodmoon.mac.capture.SystemPointer, bloodmoon.mac.encode.VideoToolbox(bell), bloodmoon.mac.encode.MacSource(bell), RealEye,
+        bloodmoon.mac.inject.HelperGuard(program, bloodmoon.mac.inject.helper_arguments(program)), bloodmoon.mac.inject.FrontNews(front), bloodmoon.mac.inject.RealMacInjector,
+        bloodmoon.mac.hands.MacHands
+    } {
+        share(port, bell)
+    }
+}

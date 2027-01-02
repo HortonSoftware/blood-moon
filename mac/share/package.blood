@@ -1,5 +1,18 @@
-/// Mac: the host of a shared Mac, and the same as a program for the terminal. See `docs/MACHOST.md`.
+/// Mac: the host of a shared Mac. See `docs/MACHOST.md`.
 Package {
     name: "bloodmoon.mac.share"
-    deps: [Dep { name: "bloodmoon.mac.host" }]
+    deps: [
+        Dep { name: "bloodmoon.app", allow_ffi: true }, Dep { name: "bloodmoon.product" }, Dep { name: "bloodmoon.picture" }, Dep { name: "bloodmoon.wire" }, Dep { name: "bloodmoon.seams" },
+        Dep { name: "bloodmoon.session" }, Dep { name: "bloodmoon.host" }, Dep { name: "bloodmoon.who", allow_ffi: true }, Dep { name: "bloodmoon.stream" }, Dep { name: "bloodmoon.sim" }, Dep { name: "bloodmoon.view" },
+        Dep { name: "bloodmoon.mac.host", allow_ffi: true }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true }, Dep { name: "bloodmoon.mac.net", allow_ffi: true }, Dep { name: "bloodmoon.mac.door", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.decode", allow_ffi: true }, Dep { name: "bloodmoon.mac.sight", allow_ffi: true }, Dep { name: "bloodmoon.mac.hands", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.inject", allow_ffi: true }, Dep { name: "bloodmoon.mac.capture", allow_ffi: true }, Dep { name: "bloodmoon.mac.encode", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "bloodmoon_mac_share_role_host", "bloodmoon_mac_share_role_helper", "bloodmoon_mac_share_signals", "bloodmoon_mac_share_host", "bloodmoon_mac_share_dev", "bloodmoon_mac_share_trial", "bloodmoon_mac_share_viewer", "pthread_sigmask", "sigwait", "usleep",
+            "IOPSGetTimeRemainingEstimate", "IOPMAssertionCreateWithName", "IOPMAssertionRelease", "CFStringCreateWithCString", "CFRelease",
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "IOKit"] }
+    }
 }

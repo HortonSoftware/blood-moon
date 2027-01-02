@@ -1,0 +1,11 @@
+/// Mac: `mac/share` as a program for the terminal. For proofs, and not shipped.
+Package {
+    name: "bloodmoon.mac.shareproof"
+    entry: "bloodmoon.mac.shareproof.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bloodmoon.mac.share", allow_ffi: true }, Dep { name: "bloodmoon.mac.threads", allow_ffi: true }, Dep { name: "bloodmoon.mac.inject", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.sight", allow_ffi: true }, Dep { name: "bloodmoon.mac.net", allow_ffi: true }, Dep { name: "bloodmoon.mac.decode", allow_ffi: true },
+        Dep { name: "bloodmoon.mac.host", allow_ffi: true },
+    ]
+}

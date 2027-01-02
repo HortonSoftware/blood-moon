@@ -1,0 +1,117 @@
+/// What the host needs of the system itself. Facts are from the headers of the SDK of macOS 27: `signal.h`, `IOPMLib.h`, `IOPowerSources.h`, `CGWindow.h`, `CGEvent.h`.
+namespace bloodmoon.mac.share
+
+@derive(Copy) @repr(transparent)
+pub struct Thing { priv raw: u64 }
+
+@target(os: "macos")
+pub shareable extern service Own {
+    /// A `sigset_t` is one word with a bit for each signal.
+    fn mask(how: i32, mut set: u32, old: u64) -> i32 = "pthread_sigmask"
+    fn next_signal(mut set: u32, mut signal: i32) -> i32 = "sigwait"
+    fn pause(us: u32) -> i32 = "usleep"
+
+    /// -2 with power from outside, and else less than that or how long the battery lasts.
+    fn battery_seconds() -> f64 = "IOPSGetTimeRemainingEstimate"
+    fn keep_awake(kind: Thing, level: u32, name: Thing, mut id: u32) -> i32 = "IOPMAssertionCreateWithName"
+    fn let_sleep(id: u32) -> i32 = "IOPMAssertionRelease"
+    fn string(allocator: Option<Thing>, text: std.ffi.CStr, encoding: u32) -> Option<Thing> = "CFStringCreateWithCString"
+    fn release(o: Thing) = "CFRelease"
+
+    @c_symbol("bloodmoon_mac_share_signals") fn on_signals() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+// ---- Two threads
+
+/// What the first thread and the serving one know of each other. It lies in a shared box, whose number is all that a thread of the system is given.
+priv struct Job {
+    folder: str = "",
+    port: u16 = 0,
+    /// The words of the program for the terminal.
+    words: Vec<str> = [],
+    program: str,
+    life: Option<bloodmoon.mac.host.Life> = .None,
+    bell: u64 = 0,
+    lock: u64 = 0,
+    front: u64 = 0,
+    told: bool = false,
+    over: Option<u8> = .None,
+}
+
+priv fn with_job<R>(q: u64, f: (mut Job) -> R) -> R needs { Own } {
+    loop {
+        if std.hot.try_with_box_mut<Job, R>(q, f) is .Some(out) { return out }
+        let _ = Own.pause(20)
+    }
+}
+
+/// SIGHUP, SIGINT and SIGTERM.
+priv const ENDS: u32 = 0x4003
+
+/// The signals wait until this thread takes them, so nothing runs in a signal handler.
+@target(os: "macos")
+@c_fn("bloodmoon_mac_share_signals")
+priv fn signals_entry(q: u64) -> u64 {
+    provide { Own, bloodmoon.mac.threads.Threads } {
+        while true {
+            let set = ENDS
+            let signal: i32 = 0
+            if Own.next_signal(mut set, mut signal) != 0 { let _ = Own.pause(100_000); continue }
+            let bell = with_job<u64>(q) { mut j => j.told = true; j.bell }
+            let _ = bloodmoon.mac.threads.Threads.ring(bell)
+        }
+    }
+    0
+}
+
+/// `SIGTERM` as the box has it.
+priv layer JobSignals(q: u64): Signals needs { Own } { fn told() -> bool { with_job<bool>(q) { mut j => j.told } } }
+
+/// Runs `entry` on a thread of its own, and here, on the first thread, the main run loop, which brings the news of the lock and of the program in front. It comes back with the code
+/// that the other one left in the box, and may leave that thread behind in a question to Tailscale: the process ends right after. `.None` when there is no such thread.
+priv fn on_two_threads(entry: std.ffi.CFn<fn(u64) -> u64>, move job: Job) -> Option<u8>
+    needs { std.Unsafe, Own, bloodmoon.mac.threads.Threads, bloodmoon.mac.inject.Lines, bloodmoon.mac.inject.Apps, bloodmoon.mac.sight.System } {
+    // Before any other thread: each takes this over from the one that makes it.
+    let set = ENDS
+    let _ = Own.mask(1, mut set, 0)
+    job.bell = bloodmoon.mac.threads.Threads.new_bell(0)
+    job.lock = bloodmoon.mac.sight.new_news()
+    job.front = bloodmoon.mac.inject.new_front()
+    bloodmoon.mac.sight.watch(job.lock)
+    let _ = bloodmoon.mac.inject.watch(job.front)
+    let q = std.hot.box_new_shared<Job>(move job)
+    let thread: u64 = 0
+    if bloodmoon.mac.threads.Threads.create(mut thread, 0, Own.on_signals(), q) != 0 { return .None }
+    if bloodmoon.mac.threads.Threads.create(mut thread, 0, entry, q) != 0 { return .None }
+    loop {
+        if with_job<Option<u8>>(q, { mut j => j.over }) is .Some(code) { return .Some(code) }
+        // 3 is `kCFRunLoopRunTimedOut`. Else it had nothing to listen to and came back at once.
+        if bloodmoon.mac.inject.Lines.run_loop(bloodmoon.mac.inject.Lines.default_mode().read(), 0.1, false) != 3 { let _ = Own.pause(50_000) }
+    }
+}
+
+// ---- Awake
+
+/// While the port is open and the Mac has power, it doesn't go to sleep by itself: nobody could wake it from afar. The display may, and a closed lid still sleeps.
+pub service Awake { fn keep(on: bool); }
+
+pub layer SystemAwake: Awake needs { Own } {
+    let held: std.sync.Shared<std.sync.Mutex<Option<u32>>> = std.sync.Shared.new_mutex<Option<u32>>(.None)
+    defer sleep_again(held)
+    fn keep(on: bool) { std.sync.Shared.with_mutex<Option<u32>, ()>(held, { mut h => keep_it(mut h, on && Own.battery_seconds() == -2.0) }) }
+}
+priv fn sleep_again(held: std.sync.Shared<std.sync.Mutex<Option<u32>>>) needs { Own } { std.sync.Shared.with_mutex<Option<u32>, ()>(held, { mut h => keep_it(mut h, false) }) }
+priv fn keep_it(mut held: Option<u32>, on: bool) needs { Own } {
+    if held is .Some(id) {
+        if !on { let _ = Own.let_sleep(id); held = .None }
+        return
+    }
+    if !on { return }
+    let .Some(kind) = Own.string(.None, c"PreventUserIdleSystemSleep", UTF8) else { return }
+    defer Own.release(kind)
+    let .Some(name) = Own.string(.None, c"Shares this Mac with your other devices", UTF8) else { return }
+    defer Own.release(name)
+    let id: u32 = 0
+    if Own.keep_awake(kind, 255, name, mut id) == 0 { held = .Some(id) }
+}
+priv const UTF8: u32 = 0x0800_0100

@@ -1,0 +1,139 @@
+/// The host's work: find the address, open the port, serve, and begin again when the address is gone.
+namespace bloodmoon.mac.share
+
+/// The most that the encoder makes of a second. A slower connection and the viewer's settings bring it down.
+priv const BITS: u32 = 40_000_000
+/// How long the loop waits at most while a viewer is there. `MacSource` has things to do that ring no bell.
+priv const NAP_US: u64 = 4000
+/// How long until the port is tried again, and until Tailscale is asked again.
+priv const PORT_US: u64 = 5_000_000
+priv const ASK_US: u64 = 2_000_000
+
+priv bundle Around = {
+    bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, bloodmoon.host.Keeper, Place, Care, HostLog,
+    bloodmoon.mac.net.HostSock, bloodmoon.mac.threads.Threads,
+}
+
+/// Serves until the host has to end, or until a permission is gone, which it gives. Whoever calls it has both permissions.
+priv fn share(port: u16, bell: u64) -> Option<bloodmoon.app.Permission>
+    needs {
+        bloodmoon.seams.PacketClock, bloodmoon.seams.HostSource, bloodmoon.seams.HostInput, bloodmoon.seams.Doorman, Care, bloodmoon.mac.host.Rights, Eye, Awake, HostLog, bloodmoon.mac.hands.HandsCare,
+        bloodmoon.mac.door.HomeDesk, bloodmoon.mac.sight.Sight, bloodmoon.mac.net.HostSock, bloodmoon.mac.threads.Threads, std.sys.Random
+    } {
+    // It can take some tenths of a second, so it is asked before anybody can call.
+    let full = Eye.has_full_color()
+    HostLog.note("full colour: $full")
+    let settings = settings_for(full)
+    try {
+        provide { bloodmoon.mac.net.AddressWatch, Watch } {
+            loop {
+                let .Some(seed) = random_number() else { HostLog.note("no random numbers"); stay_failed(bell); break }
+                // One that said goodbye lets nobody in any more, so the next round has its own.
+                let h = bloodmoon.session.Host.new(settings, seed)
+                if !serve_one(mut h, port, bell) { break }
+            }
+            last_hands()
+            if Place.lost() is .Some(.Right(what)) { .Some(what) } else { Option<bloodmoon.app.Permission>.None }
+        }
+    } catch {
+        bloodmoon.mac.net.NoSocket { code } => {
+            HostLog.note("this Mac's addresses can't be watched, code $code")
+            stay_failed(bell)
+            .None
+        }
+    }
+}
+
+priv fn settings_for(full: bool) -> bloodmoon.session.HostSettings {
+    let codecs = bloodmoon.wire.CodecSet.new().with(.Hevc420)
+    if full { codecs = codecs.with(.Hevc444) }
+    // Without it a viewer sends a PC's keys.
+    bloodmoon.session.HostSettings { codecs, bits_per_second: BITS, computer: .Mac }
+}
+
+priv fn random_number() -> Option<u64> needs { std.sys.Random } {
+    let .Ok(bytes) = try std.sys.Random.bytes(8) else { return .None }
+    let n: u64 = 0
+    for b in bytes { n = (n << 8) | b.to_u64() }
+    .Some(n)
+}
+
+/// Why one socket came to its end.
+priv enum Shut { Told, NoAddress, NoSocket(i32) }
+
+/// True when this Mac belonged to somebody else for a while, and a new `Host` has to go on.
+priv fn serve_one(mut h: bloodmoon.session.Host, port: u16, bell: u64) -> bool needs { Around } {
+    loop {
+        let .Some(ip) = find_home(bell) else { return false }
+        let at = std.sys.SocketAddr.V4 { ip, port }
+        let shut: Shut = try {
+            provide { bloodmoon.mac.net.MacHostNet(at, bell) } {
+                Place.open(ip)
+                bloodmoon.host.serve_with(mut h, NAP_US)?
+            }
+            .Told
+        } catch {
+            bloodmoon.mac.net.NoSocket { code } => .NoSocket(code)
+            _ => .NoAddress
+        }
+        let wait = match shut {
+            .Told => {
+                let n = h.numbers()
+                HostLog.note("the port is shut: ${n.repeated} parts sent again, ${n.skipped} pictures not sent, ${n.bad_packets} packets refused, ${n.lowest_bits / 1000} kbit/s at the lowest, ${n.holds} waits")
+                return Place.lost() == .Some(.Home)
+            }
+            .NoAddress => { HostLog.note("the address is gone"); 0 }
+            .NoSocket(code) => {
+                HostLog.note("no port, code $code")
+                match code {
+                    48 => { Care.say(.PortTaken("")); PORT_US }
+                    49 => { Care.say(.NoTailscale); SECOND_US }
+                    // The next try may go well: the number says what it was.
+                    _ => { Care.say(.Failed); PORT_US }
+                }
+            }
+        }
+        if rest_here(bell, wait) { return false }
+    }
+}
+
+/// `rest` with the hands, which have to go on letting go.
+priv fn rest_here(bell: u64, us: u64) -> bool needs { bloodmoon.host.Keeper, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    let end = bloodmoon.seams.PacketClock.now_us() + us
+    loop {
+        if bloodmoon.host.Keeper.should_stop() { return true }
+        let now = bloodmoon.seams.PacketClock.now_us()
+        if now >= end { return false }
+        bloodmoon.mac.threads.wait_for(bell, std.num.min(50_000, end - now))
+    }
+}
+
+/// Where to listen, once Tailscale says both where and that this Mac still is the owner's. `.None` when it is time to stop.
+priv fn find_home(bell: u64) -> Option<std.sys.Ipv4Addr> needs { Around } {
+    loop {
+        Place.look()
+        let here = loop {
+            if Place.found() is .Some(here) { break here }
+            if rest_here(bell, 50_000) { return .None }
+        }
+        match here.belongs {
+            .Some(true) => { if here.address is .Some(ip) { return .Some(ip) }; Care.say(.NoTailscale) }
+            .Some(false) => Care.say(.OtherAccount)
+            .None => Care.say(.NoTailscale)
+        }
+        if rest_here(bell, ASK_US) { return .None }
+    }
+}
+
+/// Lets go of everything, and waits a moment until the Mac says that it worked. The window waits five seconds for the host's end.
+priv fn last_hands() needs { Care, bloodmoon.seams.HostInput, bloodmoon.mac.hands.HandsCare, bloodmoon.seams.PacketClock, bloodmoon.mac.threads.Threads } {
+    bloodmoon.seams.HostInput.release_all()
+    let end = bloodmoon.seams.PacketClock.now_us() + 1_000_000
+    let quiet = bloodmoon.mac.threads.Threads.new_bell(0)
+    defer bloodmoon.mac.threads.Threads.drop_bell(quiet)
+    while bloodmoon.mac.hands.HandsCare.counts().owed != 0 && bloodmoon.seams.PacketClock.now_us() < end {
+        bloodmoon.mac.hands.HandsCare.settle()
+        bloodmoon.mac.threads.wait_for(quiet, 20_000)
+    }
+    Care.key_down(bloodmoon.mac.hands.HandsCare.counts().owed != 0)
+}

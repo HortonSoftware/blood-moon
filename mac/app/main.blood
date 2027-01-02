@@ -40,8 +40,8 @@ priv struct App {
 pub fn main() -> u8 {
     // Before anything of a window is touched.
     let word = provide { std.sys.Host } { std.os.args() }.get_cloned(0) ?? ""
-    if word == bloodmoon.mac.host.WORD { return bloodmoon.mac.share.be_host() }
-    if word == bloodmoon.mac.inject.HELPER_WORD { return bloodmoon.mac.share.be_helper() }
+    if word == bloodmoon.mac.host.WORD { return provide { bloodmoon.mac.share.Role } { bloodmoon.mac.share.be_host() } }
+    if word == bloodmoon.mac.inject.HELPER_WORD { return provide { bloodmoon.mac.share.Role } { bloodmoon.mac.share.be_helper() } }
     if word == bloodmoon.mac.host.MAY_WORD { return provide { bloodmoon.mac.host.Cg } { bloodmoon.mac.host.be_may() } }
     provide {
         std.sys.Host, std.Unsafe, Threads, ui.WindowHost, bloodmoon.mac.show.Metal, bloodmoon.mac.show.Kit, bloodmoon.mac.show.Guest
