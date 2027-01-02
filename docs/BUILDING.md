@@ -110,6 +110,7 @@ The PC has one screen, one encoder in use and one port 24870, so only one checko
 | `mac/injectproof` | `bloodmoon.mac.injectproof` | Not shipped: host and helper as real processes that press nothing. `mac/injectproof/try.sh` | done |
 | `mac/share` | `bloodmoon.mac.share` | Sharing a Mac: what the host and the helper do, for `mac/app` | not proven with a real screen or real keys |
 | `mac/shareproof` | `bloodmoon.mac.shareproof` | Not shipped: `mac/share` in a terminal, with a made-up picture, a clip or the screen. `mac/shareproof/try.sh` | done |
+| `win/lookproof` | `bloodmoon.win.lookproof` | Not shipped: a viewer on Windows that shows nothing and counts the made-up picture of `mac/shareproof` | done |
 | `mac/door` | `bloodmoon.mac.door` | Sharing a Mac: the thread that asks Tailscale who is calling | done, no yes for a second device was seen yet |
 | `mac/host` | `bloodmoon.mac.host` | Sharing a Mac: the files between window and host, how the host ends, and the window's side of the switch | built, launchd was never asked |
 | `mac/capture` | `bloodmoon.mac.capture` | Sharing a Mac: screens, pictures and pointer | built, not run with a real picture |

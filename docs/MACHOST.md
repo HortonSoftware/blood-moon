@@ -1,6 +1,6 @@
 # Sharing a Mac
 
-**State: every part is built and joined** (section 10), and the switch is in the app (`bloodmoon.app.MACS_SHARE` is true). It was tested with made-up parts and, as real processes, with a made-up picture on one Mac. **No Mac has been shared yet:**
+**State: every part is built and joined** (section 10), and the switch is in the app (`bloodmoon.app.MACS_SHARE` is true). It was tested with made-up parts and, as real processes, with a made-up picture on one Mac and over Tailscale to a Windows PC. **No real screen has been shared yet:**
 nothing of ours has captured a real screen, pressed a real key or been started by launchd as the host. What section 12 leaves open falls on the safe side: nothing is shown and nothing pressed.
 **(Mac)** marks what only a Mac can prove. *(memory)* marks what nobody looked up. *(study)* marks a page that was read for this design but not opened a second time.
 
@@ -601,7 +601,7 @@ Tailscale comes in [three kinds](https://tailscale.com/docs/concepts/macos-varia
 - **A list of rights beyond the nine letters** (an ACL) that allows anybody anything counts as "others may write".
 - **Whose program:** Apple's own rule for it, as `codesign -d -r-` shows it: a Developer ID of team W5364U7YZB with the name `io.tailscale.ipn.macsys`, or the App Store's signature with the name `io.tailscale.ipn.macos`. In the store Apple signs for everybody, so there the name decides and not the team. That store apps are signed so was seen on seven others, not on Tailscale's.
 - **Weaker than on Windows:** `blocked.txt` belongs to the person, so each program that runs as the person can change it. SECURITY.md has to say so.
-- `Blood Moon block ADDRESS` in a terminal blocks a device, as on Windows.
+- `Blood Moon block ADDRESS` in a terminal, as on Windows, **isn't built.** Whoever wants it writes the device's stable ID into `blocked.txt`, or removes the device in Tailscale.
 
 ## 8. Permissions
 
@@ -740,11 +740,24 @@ First these two (the shared state is `bloodmoon.source.Turn`, and three of D1's 
 
 ### 3. Joined, one after the other
 
+**N1, N2 and O over Tailscale.** An M5 Max with macOS 27.2.1 shared on a port of its own, for a Windows PC with an NVIDIA card, over Tailscale, directly and not through a relay. Nothing was shown on either.
+
+| What | What happened |
+|---|---|
+| The real door and a real second device of the same person | Yes, 8 ms after the viewer's start. Put into `blocked.txt` during the session, the device heard `Blocked` and was out within about 2 seconds |
+| `SimSource`, 20 s | 1200 pictures, 60 a second, none of 8595 packets lost. On the way 3.1 ms in the middle, 25.7 ms for the slowest of a hundred, 91 ms at most |
+| The list on the PC | The Mac can be opened |
+| `ClipSource`, 19 s, today's Windows app and 0.4.1's | 1161 and 1173 pictures, 60 a second, no decode error, nothing lost |
+| The host stands still for 4 s | The viewer says lost after 2 s. Once the host goes on the same session does too, with a new stream, at once. The same with 0.4.1 |
+| The host is killed, and is back 10 s later | Lost after 2 s, and then a new session by itself, without a click. The same with 0.4.1. launchd was not part of it |
+
+On that PC and this Mac nothing got lost, so **how a Mac's host mends a loss over a real network is still open** (step P).
+
 | Step | Proven by | Needs |
 |---|---|---|
-| N1. `mac/share` with `SimSource` | `mac/share`, which says `computer: .Mac`: "a viewer on this Mac sees the pattern", with `SimSink` and a made-up `Door`, because the real one refuses this computer (`pkg/who/who.blood:52-54`). Then `mac/view count` from another Mac, if there is one. **Built**, and both on one Mac over 127.0.0.1. Another Mac wasn't tried | G, H, I |
-| N2. `mac/share` with `ClipSource` | The Mac app 0.4.0 and the Windows app 0.4.0 over Tailscale: **the list shows the Mac as open**, and the clip moves. **Built:** "a viewer on this Mac can read the clip". Not tried over Tailscale | N1, X |
-| O. Stop `mac/share` for 4 seconds | The same session goes on. **Done** on 127.0.0.1 by `mac/shareproof/try.sh` | N2 |
+| N1. `mac/share` with `SimSource` | `mac/share`, which says `computer: .Mac`: "a viewer on this Mac sees the pattern", with `SimSink` and a made-up `Door`, because the real one refuses this computer (`pkg/who/who.blood:52-54`). Then `mac/view count` from another Mac, if there is one. **Done** on one Mac, over 127.0.0.1 and at its Tailscale address with a door that lets in this Mac alone (`own`), and from a Windows PC with the real door (`win/lookproof`): below. Another Mac wasn't tried | G, H, I |
+| N2. `mac/share` with `ClipSource` | The Mac app 0.4.0 and the Windows app 0.4.0 over Tailscale: **the list shows the Mac as open**, and the clip moves. **Done** for the Windows app of 0.4.1 and of today, each built with another port and run with `check`, and for `mac/view offscreen` of both on the same Mac. Also "a viewer on this Mac can read the clip" | N1, X |
+| O. Stop `mac/share` for 4 seconds | The same session goes on. **Done** on 127.0.0.1 by `mac/shareproof/try.sh`, and over Tailscale from Windows | N2 |
 | P. The real screen, input noted | Windows viewer 0.4.0: picture, pointer, screens, loss, and a display that was asleep. Built, never run | N2, J, K, M, 0.6 |
 | Q. `--inject` | By hand in a test account: the table of section 6 from a PC and from a Mac. Command+C of the Mac app 0.4.0 in a terminal. Ctrl+C right after changing between a terminal and another program. Built, never run | P, B, C, L, 0.5 |
 | R. Agent, switch, permissions, lock, crash | Signed build: each row of sections 8 and 9 by hand, on 15, 26 and 27.3. `MACS_SHARE` becomes true only when all of it works. Also: an update while sharing; switched on again after launchd kept an agent whose host was gone; the window closed in the middle of switching off; stopped in the menu bar, then a new sign-in; Shift held, the host frozen, switched off; the port taken by another account | Q, F, 0.2, 0.3 |
@@ -770,7 +783,7 @@ Then the lead: everything once, on both computers, and the release.
 
 ## 12. Not proven
 
-**With a real screen, real keys, a real lock, launchd or a real network: everything.** What round 1 built was tested with made-up parts. The largest risks first:
+**With a real screen, real keys, a real lock or launchd: everything.** Over a real network only made-up pictures went: section 10, 3. The largest risks first:
 
 1. Apple's HEVC in our reader and in Windows' decoders: **answered, yes, for an M5 Max with macOS 27.2.1 and two NVIDIA cards**, colours included (`docs/proofs/macencode.md`). Open for other chips and for macOS 15 and 26.
 2. Permissions of an agent that is the bundle's own program (0.3). What macOS 26 and 27 do at the repeated question: whether the picture stops, and how often it comes. Whether the Remote Desktop pane helps.
@@ -783,8 +796,8 @@ Then the lead: everything once, on both computers, and the release.
 9. What keyboard type the Mac assumes for our events on European keyboards, and our marked repeats.
 10. `NSCursor.currentSystem` from an agent, and on 27.
 11. Two of the three kinds of Tailscale were never seen. **The App Store's:** that its program answers when it is started with nothing but `TAILSCALE_BE_CLI` and `PATH` around it, that macOS asks the person nothing then, its signature, and its times. **The open source one:** that `getpeereid` says root at its socket, and its times. By Tailscale's source (`ipn/ipnserver/server.go`) every person of the Mac may read there. Also open: Tailscale's own download for a person who isn't an administrator (1.104.6 has no password file for them, so its program is asked; here that was only played through by hiding the files), and what `tailscale switch` does to a round.
-12. `IP_BOUND_IF` on Tailscale's interface, and the firewall's question.
-13. That the shared packages link into one Mac program together. Each one's tests run on a Mac.
+12. The firewall's question: the Mac of the trials had its firewall off. `IP_BOUND_IF` on Tailscale's interface: **works** on 27.2.1.
+13. That the shared packages link into one Mac program together: **they do**, and its roles `host`, `helper` and `may` start and end as section 2 says, without a permission or an owner.
 14. The login Keychain's item between window and agent, who else can replace it, and the helper's permission (0.3).
 15. The pages of System Settings behind the switch's button. `Privacy_ScreenCapture` and `Privacy_Accessibility` are in the list of 27.2.1's own settings program, and were never opened. Apple documents none of them, except the call for Login Items.
 16. What launchd does with `register()` for an agent that it still has, after `unregister()` failed. The switch lets go of it first.

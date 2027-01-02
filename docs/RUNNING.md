@@ -142,7 +142,7 @@ Sit at the Mac. Each step needs your yes there.
 
 6. Wait until the line under the switch says **Ready while unlocked**. After a new permission that can take 10 seconds or more, because the part that shares starts again.
 
-The switch names the permission that is missing, and its button opens the page. If macOS asks nothing, open the page yourself, press + and choose Blood Moon in Applications. **Nothing is shared until both permissions are there.**
+The switch names the permission that is missing, and its button opens the page, or on 27.3 and later Privacy & Security, where the page is. If macOS asks nothing, open the page yourself, press + and choose Blood Moon in Applications. **Nothing is shared until both permissions are there.**
 
 If the Mac's firewall is on, macOS may ask whether Blood Moon may accept connections. Allow it.
 
@@ -153,10 +153,16 @@ Then click the Mac in the list on your other computer. If it isn't there, look a
 | It says | What to do |
 |---|---|
 | Ready while unlocked | Nothing |
+| ... is connected | Nothing. That device looks at this Mac now |
 | Starting | Wait, up to 15 seconds |
-| Doesn't start, or Doesn't answer | Turn it off and on. If it stays, look at the log |
+| Doesn't start, Doesn't answer, or Can't share: turn off and on | Turn it off and on. If it stays, look at the logs |
 | Waiting for Tailscale | Start Tailscale on the Mac and sign in |
-| Tailscale doesn't answer | The same, and turn the switch on again |
+| Open Tailscale, then turn it on | Tailscale didn't say whose Mac this is. Start it, sign in, and turn the switch on again |
+| Unlock the login Keychain first | In Keychain Access, unlock the keychain "login". Then turn the switch on again |
+| Keychain Access: delete Blood Moon | Another program's entry lies in the place of ours. Delete the entry "Blood Moon" in Keychain Access, then turn the switch on again |
+| Keychain error, or macOS error, with a number | Do what the line says. If it stays, the number helps whoever helps you |
+| Can't be saved, or Stopped. Is the disk full? | Make room on the disk, then turn the switch on or off again |
+| App is damaged: download it again | Replace the app in Applications |
 | First move it to Applications | Move the app, and open it from there |
 | New Tailscale user: turn off and on | The Mac is signed in to another Tailscale user than when you turned sharing on. Turn it off and on only if that is right |
 | ... uses port 24870 | Another program, or another person on this Mac who shares, has the port. End that one |
@@ -203,5 +209,7 @@ They are in your Library, in `~/Library/Application Support/bloodmoon`, and only
 | File | What it is |
 |---|---|
 | `host.log` | What the part that shares did, and why it stopped. It says no names, no addresses and no keys, and nothing about the screen, so you can send it to somebody who helps you |
-| `status`, `wish`, `running`, `registered` | How the window and the part that shares hear of each other. `status` can hold the name of the device that is connected, so don't send that one |
+| `window.log` | What the switch said, each time that it changed. The same goes for it |
+| `host.log.old`, `window.log.old` | What was in the two before, when they grew long |
+| `status`, `wish`, `running`, `registered`, `ask`, `renewed`, `trouble` | How the window and the part that shares hear of each other. `status` can hold the name of the device that is connected, so don't send that one |
 | `blocked.txt` | Only if you made it: devices that are refused, one stable ID of Tailscale's on each line. There is no command for it on a Mac. A list that can't be read lets nobody in |
